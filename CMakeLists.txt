@@ -573,7 +573,8 @@ if(GIT_EXECUTABLE)
     endif()
 endif()
 # The first venv python with pytest, else the first venv python at all (the
-# docs and boundary checks below need only the standard library), else
+# docs-reference and boundary checks below need only the standard library;
+# docs_build probes for the `docs` group itself), else
 # whatever `find_package` finds.
 set(_bench_py "")
 foreach(_venv_bin IN LISTS MIP_HEURISTICS_VENV_BINS)

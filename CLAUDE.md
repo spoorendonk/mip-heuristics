@@ -244,7 +244,7 @@ Custom MIP (Mixed-Integer Programming) heuristics integrated into the HiGHS solv
 - `docs/REPRODUCIBILITY.md` — what is reproducible and what is not, and the exact `mipfeas` reproduction protocol.
 - `docs/PARAMETERS.md` — every tunable `constexpr`. **Verified by ctest** (`docs_parameter_references`, via `bench/check_docs_refs.py`): renaming a documented constant fails the suite. Entries name symbols, **never line numbers** — line numbers drift on essentially every refactor. Don't reintroduce them.
 
-The README and `docs/*.md` (but `docs/README.md`) are also the documentation site, <https://spoorendonk.dk/mip-heuristics/>, which ctest's `docs_build` builds warning-free (needs `doxygen`). **A README link to a repository file that is not a page is an absolute GitHub URL**; a relative one fails the build. Details: `docs/DEVELOPMENT.md`, Documentation site.
+**A README link to a repository file that is not a site page is an absolute GitHub URL**, or `docs_build` fails (`docs/DEVELOPMENT.md`, Documentation site).
 
 ## Build Commands
 

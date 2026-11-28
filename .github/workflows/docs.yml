@@ -14,10 +14,13 @@ on:
     # does not apply the path filter below to tag pushes.
     tags: ["v[0-9]*"]
     # What the site is built from: the pages, the README they include, the
-    # C++ headers in conf.py's CPP_HEADERS, and this file.
+    # C++ headers in conf.py's CPP_HEADERS, the docs group's pins, and this
+    # file.
     paths:
       - "docs/**"
       - "README.md"
+      - "pyproject.toml"
+      - "uv.lock"
       - "src/heuristic_context.h"
       - "src/solution_sink.h"
       - "src/fj.h"
