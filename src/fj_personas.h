@@ -72,11 +72,11 @@ private:
 // the lane too (`lane_weight_policy`, `lane_move_policy`).  Rebuilt workers
 // restart from the pool as before.  Building a start is charged to FJ's
 // effort and polls the deadline, through a `StartBudget`; it is a few
-// passes over the rows, on
-// a model of at most `kPersonaNnzLimit` nonzeros, but lane 8's precedence
-// start, up to `kPrecedencePasses` passes bounded by `kPrecedenceEffortCap`,
-// and the affine start of lanes 2, 4 and 11, a descent that runs to its
-// cap (`affine_effort_cap`) unless it reaches a feasible point.
+// passes over the rows, on a model of at most `kPersonaNnzLimit` nonzeros,
+// but lane 8's precedence start, up to `kPrecedencePasses` passes bounded
+// by `kPrecedenceEffortCap`, and the affine start of lanes 2, 4 and 11, a
+// descent that runs to its cap (`affine_effort_cap`) unless it reaches a
+// feasible point.
 enum class FjPersona : uint8_t {
     // The plain start: the resolved point, else each column's bound.
     kSeeded,

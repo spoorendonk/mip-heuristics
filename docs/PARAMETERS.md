@@ -3124,8 +3124,10 @@ policy draws nothing and searches exactly as upstream does. The parts:
   then reset. A restore or restart writes the point wholesale and rebuilds
   the LHSs, moves and good set; the weights, tabu marks and objective weight
   stay, as cuOpt's do. The kick check runs before the restart check, both
-  on the count before this minimum raises it. A point with no row violated
-  clears the checkpoint but not the restore count.
+  on the count before this minimum raises it. The restore is not gated on a
+  feasible point, as cuOpt's is not. A point with no row violated clears the
+  checkpoint; the next infeasible minimum then improves on the cleared best
+  and so clears the restore count too.
 
 **Mapping notes**: cuOpt samples rows (`mtm_viol_samples` violated rows,
 `mtm_sat_samples` satisfied ones) and scores the columns in them; HiGHS's FJ

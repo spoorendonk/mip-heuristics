@@ -2259,7 +2259,6 @@ if(_fj_mp_found EQUAL -1)
     }
     kickPicks.clear();
     kickPicks.reserve(std::max(size_t{1}, policy.kickVars));
-    checkpoint.clear();
     if (policy.restoreWindow > 0) checkpoint.reserve(nVars);
     clearMoveState();
   }
@@ -2436,7 +2435,9 @@ if(_fj_mp_found EQUAL -1)
     nRestarts = 0;
   }
 
-  // cuOpt's `reset_infeasible_checkpoint`: the restore count stays.
+  // cuOpt's `reset_infeasible_checkpoint`.  It leaves the restore count,
+  // but with the best back at infinity the next infeasible local minimum
+  // improves on it and clears that too, as cuOpt's does.
   void resetCheckpoint() {
     checkpoint.clear();
     bestInfeasibleSeverity = std::numeric_limits<double>::infinity();
@@ -2454,7 +2455,8 @@ if(_fj_mp_found EQUAL -1)
   // whose restores are exhausted and whose count reached `restartWindow()`
   // randomizes; the count goes on; and past `restoreWindow` local minima a
   // severity worse than the best by more than `restoreDegrade` restores the
-  // checkpoint, unless the restores are exhausted.
+  // checkpoint, unless the restores are exhausted.  The restore is not
+  // gated on a feasible point, as cuOpt's is not.
   //
   // Deviation: cuOpt raises the count only after its exhausted-restores
   // return, and a restore zeroes it, so after the last restore the count is
