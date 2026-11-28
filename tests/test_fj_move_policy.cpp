@@ -107,6 +107,14 @@ const std::vector<Row> kRows = {
 
 constexpr size_t kSteps = 4000;
 
+// Integers in [0, `kCoverUb`] that can never meet both the covering row and
+// the caps: never feasible, and its local minima sit at many violations.
+const std::vector<double> kCoverCost = {1.0, 1.0, 1.0, 1.0};
+const std::vector<Row> kCoverRows = {{fj::RowType::Gte, 5.0, {0, 1, 2, 3}, {1.0, 2.0, 3.0, 0.5}},
+                                     {fj::RowType::Lte, 3.0, {0, 1, 2}, {2.0, 1.0, 4.0}},
+                                     {fj::RowType::Lte, 1.0, {0, 1, 2, 3}}};
+constexpr double kCoverUb = 4.0;
+
 void check_same_search(Harness& a, Harness& b) {
     a.run(kSteps);
     b.run(kSteps);
@@ -363,6 +371,11 @@ TEST_CASE("move policy: the lane table is cuOpt's", "[core][fj_move_policy]") {
         CHECK(p.kick_interval == interval);
         CHECK(p.kick_vars == 3 + (lane % 3));
         CHECK(p.directed_kick == directed);
+        // cuOpt's `restart` and `degrade` tables by `lane % 8` (#381).
+        constexpr std::array<size_t, 8> kRestart = {250, 130, 400, 250, 130, 500, 350, 250};
+        constexpr std::array<double, 8> kDegrade = {1.12, 1.04, 1.20, 1.12, 1.06, 1.25, 1.15, 1.12};
+        CHECK(p.restore_window == kRestart[policy]);
+        CHECK(p.restore_degrade == kDegrade[policy]);
         // The slot's lane is what counts, and the draw is the seed's.
         CHECK(lane_move_policy(lane + kLanePeriod, false, kSeed) == p);
         const auto in = [](size_t v, SampleRange r) { return v >= r.lo && v < r.hi; };
@@ -557,15 +570,12 @@ TEST_CASE("move policy: kicks fall on cuOpt's schedule", "[core][fj_move_policy]
 
 TEST_CASE("move policy: a directed kick takes the column that best meets its row",
           "[core][fj_move_policy]") {
-    // Integers in [0, 4] that can never meet both the covering row and the
-    // cap: every directed kick finds a column, and its choice is checked
-    // against cuOpt's rule, recomputed from the point the step started at.
-    const std::vector<double> cost = {1.0, 1.0, 1.0, 1.0};
-    const std::vector<Row> rows = {{fj::RowType::Gte, 5.0, {0, 1, 2, 3}, {1.0, 2.0, 3.0, 0.5}},
-                                   {fj::RowType::Lte, 3.0, {0, 1, 2}, {2.0, 1.0, 4.0}},
-                                   {fj::RowType::Lte, 1.0, {0, 1, 2, 3}}};
-    constexpr double kUb = 4.0;
-    Harness h(cost, rows, kUb);
+    // On `kCoverRows` every directed kick finds a column, and its choice is
+    // checked against cuOpt's rule, recomputed from the point the step
+    // started at.
+    const std::vector<Row>& rows = kCoverRows;
+    constexpr double kUb = kCoverUb;
+    Harness h(kCoverCost, rows, kUb);
     h.solver.setMovePolicy(Policy{.kickInterval = 1, .kickVars = 3, .directedKick = true});
     std::vector<double> before = values_of(h);
     size_t seen = 0;
@@ -627,4 +637,171 @@ TEST_CASE("move policy: a reset search kicks as a fresh one", "[core][fj_move_po
     reused.run(kSteps);
     CHECK(reused.solver.effort() == fresh.solver.effort());
     CHECK(reused.solver.numKicks() == fresh.solver.numKicks());
+}
+
+namespace {
+
+// An independent reading of cuOpt's `track_infeasible_checkpoint` with the
+// count raised before the exhausted-restores return (#381's recorded
+// deviation), on a model never feasible.  `at_minimum` takes the total
+// violation of the point a local minimum started at, and that point.
+struct CheckpointReference {
+    size_t kick_interval;
+    size_t window;
+    double degrade;
+    size_t restart_window;  // 4 x window x min(4, 1 + nnz / 80000)
+
+    double best = std::numeric_limits<double>::infinity();
+    double checkpoint_severity = std::numeric_limits<double>::infinity();
+    std::vector<double> snapshot;
+    size_t count = 0;
+    size_t streak = 0;
+    size_t kicks = 0;
+    size_t restores = 0;
+    size_t restarts = 0;
+    bool restored = false;
+
+    static constexpr size_t kMaxStreak = 20;
+    static constexpr double kRefresh = 0.99;
+
+    void clear_checkpoint() {
+        snapshot.clear();
+        best = std::numeric_limits<double>::infinity();
+        checkpoint_severity = std::numeric_limits<double>::infinity();
+        count = 0;
+    }
+
+    void at_minimum(double severity, const std::vector<double>& point) {
+        restored = false;
+        if (severity < best) {
+            best = severity;
+            count = 0;
+            streak = 0;
+            if (severity < checkpoint_severity * kRefresh) {
+                snapshot = point;
+                checkpoint_severity = severity;
+            }
+            return;
+        }
+        if (kick_interval > 0 && count > 0 && count % kick_interval == 0) {
+            ++kicks;
+        }
+        if (count >= restart_window && streak >= kMaxStreak) {
+            ++restarts;
+            clear_checkpoint();
+            streak = 0;
+            return;
+        }
+        ++count;
+        if (streak >= kMaxStreak || count < window || severity <= best * degrade ||
+            snapshot.empty()) {
+            return;
+        }
+        ++restores;
+        ++streak;
+        count = 0;
+        restored = true;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("move policy: restores and restarts fall on cuOpt's schedule", "[core][fj_move_policy]") {
+    // `kCoverRows` is never feasible, so every local minimum is before the
+    // first feasible point, and its minima climb above the best often.  A
+    // short window and no degrade slack reach the 20 restores and the
+    // restart window (4 x 2 x 1 on 11 nonzeros) quickly.
+    constexpr size_t kInterval = 3;
+    constexpr size_t kWindow = 2;
+    constexpr size_t kRestartSteps = 5 * kSteps;
+    for (const bool soft : {false, true}) {
+        CAPTURE(soft);
+        Harness h(kCoverCost, kCoverRows, kCoverUb);
+        h.solver.setMovePolicy(Policy{.kickInterval = kInterval,
+                                      .kickVars = 2,
+                                      .restoreWindow = kWindow,
+                                      .restoreDegrade = 1.0,
+                                      .softRestart = soft});
+        CheckpointReference ref{.kick_interval = kInterval,
+                                .window = kWindow,
+                                .degrade = 1.0,
+                                .restart_window = 4 * kWindow};
+        std::vector<double> before = values_of(h);
+        size_t bumps = 0;
+        h.run(kRestartSteps, [&] {
+            const size_t now = h.solver.numWeightBumps();
+            REQUIRE(now - bumps <= 1);
+            const std::vector<double> after = values_of(h);
+            if (now > bumps) {
+                double severity = 0.0;
+                for (const Row& r : kCoverRows) {
+                    severity += violation_of(r, before);
+                }
+                REQUIRE(severity > 0.0);
+                ref.at_minimum(severity, before);
+                if (ref.restored) {
+                    // The step goes on from the checkpoint to one move.
+                    size_t differ = 0;
+                    for (size_t col = 0; col < after.size(); ++col) {
+                        differ += after[col] != ref.snapshot[col] ? 1 : 0;
+                    }
+                    CHECK(differ <= 1);
+                }
+            }
+            bumps = now;
+            CHECK(h.solver.numKicks() == ref.kicks);
+            CHECK(h.solver.numRestores() == ref.restores);
+            CHECK(h.solver.numRestarts() == ref.restarts);
+            before = after;
+        });
+        CHECK(ref.kicks > 1);
+        CHECK(ref.restores > CheckpointReference::kMaxStreak);
+        CHECK(ref.restarts > 0);
+    }
+}
+
+TEST_CASE("move policy: a restore window alone tracks without kicking", "[core][fj_move_policy]") {
+    Harness upstream(kCoverCost, kCoverRows, kCoverUb);
+    Harness restoring(kCoverCost, kCoverRows, kCoverUb);
+    restoring.solver.setMovePolicy(Policy{.restoreWindow = 2, .restoreDegrade = 1.0});
+    upstream.run(kSteps);
+    restoring.run(kSteps);
+    CHECK(restoring.solver.numKicks() == 0);
+    CHECK(restoring.solver.numRestores() > 0);
+    CHECK(restoring.solver.effort() != upstream.solver.effort());
+}
+
+TEST_CASE("move policy: soft and hard restarts search apart", "[core][fj_move_policy]") {
+    const Policy hard_policy{
+        .kickInterval = 3, .kickVars = 3, .restoreWindow = 2, .restoreDegrade = 1.0};
+    Policy soft_policy = hard_policy;
+    soft_policy.softRestart = true;
+    Harness hard(kCoverCost, kCoverRows, kCoverUb);
+    Harness soft(kCoverCost, kCoverRows, kCoverUb);
+    hard.solver.setMovePolicy(hard_policy);
+    soft.solver.setMovePolicy(soft_policy);
+    hard.run(5 * kSteps);
+    soft.run(5 * kSteps);
+    REQUIRE(hard.solver.numRestarts() > 0);
+    REQUIRE(soft.solver.numRestarts() > 0);
+    CHECK(hard.solver.effort() != soft.solver.effort());
+}
+
+TEST_CASE("move policy: a reset search restores as a fresh one", "[core][fj_move_policy]") {
+    const Policy policy{.kickInterval = 3, .restoreWindow = 2, .restoreDegrade = 1.0};
+    Harness fresh(kCoverCost, kCoverRows, kCoverUb);
+    Harness reused(kCoverCost, kCoverRows, kCoverUb);
+    fresh.solver.setMovePolicy(policy);
+    reused.solver.setMovePolicy(policy);
+    reused.run(kSteps);
+    REQUIRE(reused.solver.numRestores() > 0);
+    reused.solver.resetWeights();
+    reused.solver.resetSearch(0);
+    CHECK(reused.solver.numRestores() == 0);
+    CHECK(reused.solver.numRestarts() == 0);
+    fresh.run(kSteps);
+    reused.run(kSteps);
+    CHECK(reused.solver.effort() == fresh.solver.effort());
+    CHECK(reused.solver.numRestores() == fresh.solver.numRestores());
+    CHECK(reused.solver.numRestarts() == fresh.solver.numRestarts());
 }

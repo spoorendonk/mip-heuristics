@@ -3108,6 +3108,24 @@ policy draws nothing and searches exactly as upstream does. The parts:
   columns, each a random column of a random violated row, uniformly in its
   bounds clamped to `kKickValueCap`, all drawn before any is applied. A
   reset clears the count, the best and the kicks with the tabu marks.
+- **Checkpoint restore and randomized restart** (#381; cuOpt's
+  `track_infeasible_checkpoint`, every lane but 0): the same tracking
+  snapshots the point when its total violation improves on the best and is
+  below the checkpoint's by `kCheckpointRefresh`, and an improvement also
+  clears the restore count. A local minimum that does not improve raises the
+  count; once it reaches the lane's `kLaneRestoreWindow` and the violation is
+  above the best times `kLaneRestoreDegrade`, the checkpoint is restored
+  (the count back to 0), at most `kRestoreMaxStreak` times per improvement.
+  Before the first feasible point, a lane with its restores exhausted whose
+  count reaches `kRestartMultiple x window x min(kRestartScaleMax, 1 + nnz /
+  kRestartNnzScale)` randomizes: on an even FJ seed, from the checkpoint with
+  each column redrawn with probability `kSoftRestartFraction`; on an odd
+  one, or with no checkpoint, every column; the checkpoint and restore count
+  then reset. A restore or restart writes the point wholesale and rebuilds
+  the LHSs, moves and good set; the weights, tabu marks and objective weight
+  stay, as cuOpt's do. The kick check runs before the restart check, both
+  on the count before this minimum raises it. A point with no row violated
+  clears the checkpoint but not the restore count.
 
 **Mapping notes**: cuOpt samples rows (`mtm_viol_samples` violated rows,
 `mtm_sat_samples` satisfied ones) and scores the columns in them; HiGHS's FJ
@@ -3131,7 +3149,13 @@ finds no move; upstream's random cell pick (`randomCellProbability`) skips
 the row scan's filters. A kicked column records no tabu mark, as cuOpt's
 kick records none; the kicks draw from upstream's FJ `rng` (`rng() %` for a
 row or a column, `uniform_real_distribution` for a value), not cuOpt's
-lane generator.
+lane generator, and so do the restarts. cuOpt raises the count only after
+its exhausted-restores return, and a restore zeroes it, so its count is
+stuck at 0 after the last restore and its randomized restart can never
+fire; here the count goes up before that return (cuOpt's evident intent,
+and its order until the restores run out), rather than a second count only
+the restart reads. cuOpt's soft restart reads its lane seed's parity; here
+the FJ worker's solver seed.
 
 ### `kLaneTabuMin`, `kLaneTabuMax`
 
@@ -3194,7 +3218,37 @@ lane generator.
 - **Default**: `1e7`
 - **Meaning**: cuOpt's `randomize_variable` clamp: a random kick draws a
   value in `[max(lb, -1e7), min(ub, 1e7)]`, then clamps it to the bounds; a
-  member of the patched `FeasibilityJumpSolver`.
+  member of the patched `FeasibilityJumpSolver`. A randomized restart draws
+  its values the same way.
+
+### `kLaneRestoreWindow`, `kLaneRestoreDegrade`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `{250, 130, 400, 250, 130, 500, 350, 250}`, `{1.12, 1.04,
+  1.20, 1.12, 1.06, 1.25, 1.15, 1.12}`
+- **Meaning**: cuOpt's `infeasible_restart_window` and
+  `infeasible_restart_degrade_ratio` by `lane % 8`: the local minima
+  without improvement before a restore, and how much worse than the best the
+  violation must be. Lane 0 is vanilla FJ.
+
+### `kRestoreMaxStreak`, `kCheckpointRefresh`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `20`, `0.99`
+- **Meaning**: cuOpt's `infeasible_restart_max_streak` (restores per
+  improvement) and `infeasible_checkpoint_refresh_ratio` (an improvement
+  snapshots only below the checkpoint's violation times this); members of
+  the patched `FeasibilityJumpSolver`.
+
+### `kRestartMultiple`, `kRestartScaleMax`, `kRestartNnzScale`, `kSoftRestartFraction`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `4`, `4`, `80000`, `0.3`
+- **Meaning**: cuOpt's `restart_window_multiple`,
+  `restart_window_scale_max` and `restart_window_nnz_scale` (the randomized
+  restart waits `4 x window x min(4, 1 + nnz / 80000)` local minima, integer
+  division), and the soft restart's per-column redraw probability; members
+  of the patched `FeasibilityJumpSolver`.
 
 ## FJ Exchange (issue #218)
 

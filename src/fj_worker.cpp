@@ -37,7 +37,10 @@ FeasibilityJumpSolver::WeightPolicy to_solver_policy(const FjWeightPolicy& p) {
     return out;
 }
 
-FeasibilityJumpSolver::MovePolicy to_solver_policy(const FjMovePolicy& p) {
+// `seed` is the solver's: cuOpt's soft restart is an even lane seed
+// (`settings.seed`, the caller's `lane_seed`), read here as the FJ solver
+// seed this worker searches with.
+FeasibilityJumpSolver::MovePolicy to_solver_policy(const FjMovePolicy& p, uint32_t seed) {
     FeasibilityJumpSolver::MovePolicy out;
     out.tabuTenureMin = p.tabu_min;
     out.tabuTenureMax = p.tabu_max;
@@ -48,6 +51,9 @@ FeasibilityJumpSolver::MovePolicy to_solver_policy(const FjMovePolicy& p) {
     out.kickInterval = p.kick_interval;
     out.kickVars = p.kick_vars;
     out.directedKick = p.directed_kick;
+    out.restoreWindow = p.restore_window;
+    out.restoreDegrade = p.restore_degrade;
+    out.softRestart = seed % 2 == 0;
     return out;
 }
 
@@ -104,7 +110,7 @@ void FjWorker::reset(std::span<const double> start, uint32_t seed, size_t total_
     first_solve_done_ = false;
     if (impl_) {
         impl_->solver.setWeightPolicy(to_solver_policy(weight_policy_));
-        impl_->solver.setMovePolicy(to_solver_policy(move_policy_));
+        impl_->solver.setMovePolicy(to_solver_policy(move_policy_, seed_));
         impl_->solver.resetWeights();
         impl_->solver.resetSearch(static_cast<int>(seed_));
     }
@@ -147,7 +153,7 @@ void FjWorker::build_model() {
     add_cutoff_row();
     add_exchange_groups();
     impl_->solver.setWeightPolicy(to_solver_policy(weight_policy_));
-    impl_->solver.setMovePolicy(to_solver_policy(move_policy_));
+    impl_->solver.setMovePolicy(to_solver_policy(move_policy_, seed_));
 }
 
 void FjWorker::set_weight_policy(const FjWeightPolicy& policy) {

@@ -68,9 +68,9 @@ private:
 // `apply_lane_diversification`): with `mip_heuristic_fj_personas`, FJ slot
 // `s` is cuOpt's lane `s % kLanePeriod`, and its first worker starts from a
 // point built for the structure the model has, instead of only from another
-// seed (`lane_persona`, `apply_lane_start`).  Starts only — the moves are
-// upstream FJ's, but for the exchange.  Rebuilt workers restart from the
-// pool as before.  Building a start is charged to FJ's effort and polls the
+// seed (`lane_persona`, `apply_lane_start`); its weights and moves follow
+// the lane too (`lane_weight_policy`, `lane_move_policy`).  Rebuilt workers
+// restart from the pool as before.  Building a start is charged to FJ's effort and polls the
 // deadline, through a `StartBudget`; it is a few passes over the rows, on
 // a model of at most `kPersonaNnzLimit` nonzeros, but lane 8's precedence
 // start, up to `kPrecedencePasses` passes bounded by `kPrecedenceEffortCap`,
@@ -346,9 +346,22 @@ struct FjMovePolicy {
     size_t kick_interval = 0;
     size_t kick_vars = 0;
     bool directed_kick = false;
+    // cuOpt's infeasible checkpoint restore and randomized restart (#381),
+    // `MovePolicy::restoreWindow` and `restoreDegrade`; the soft restart is
+    // the worker's seed's parity.
+    size_t restore_window = 0;
+    double restore_degrade = 1.0;
 
     bool operator==(const FjMovePolicy&) const = default;
 };
+
+// cuOpt's restart window and degrade ratio by `lane % 8`
+// (`infeasible_restart_window`, `infeasible_restart_degrade_ratio`); lane 0
+// stays vanilla FJ here.
+inline constexpr std::array<size_t, 8> kLaneRestoreWindow = {250, 130, 400, 250,
+                                                             130, 500, 350, 250};
+inline constexpr std::array<double, 8> kLaneRestoreDegrade = {1.12, 1.04, 1.20, 1.12,
+                                                              1.06, 1.25, 1.15, 1.12};
 
 // cuOpt's kick interval per lane after its overrides (lanes 0, 2, 8, 11
 // and 12 set theirs; 6 and 7 are forced to 0): from {40, 80, 150, 25, 60,

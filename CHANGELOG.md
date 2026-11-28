@@ -145,6 +145,17 @@ linked from each entry.
   cuOpt's `min(3 s, 0.3 × the time left)`. `[FjPersonas]` gains
   `slots_affine=` and `affine_rows=`. A default run is unchanged: the option
   stays off.
+- **FJ's lanes restore their best infeasible point, and restart** (#381,
+  part of #368): with `mip_heuristic_fj_personas` on, a worker on any lane
+  but 0 keeps a checkpoint of its least-violated point and, after cuOpt's
+  window of local minima without improvement at a clearly worse violation,
+  goes back to it, at most 20 times per improvement. Before its first
+  feasible point, a worker that used them all and waited four windows more
+  (longer on a large model) restarts at random: from the checkpoint with
+  30% of its columns redrawn on an even seed, from scratch on an odd one.
+  cuOpt's restart can never fire as written; this follows its evident
+  intent, recorded as a deviation in `docs/PARAMETERS.md`. A default run is
+  unchanged: the option stays off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper

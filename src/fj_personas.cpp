@@ -1418,6 +1418,8 @@ FjMovePolicy lane_move_policy(size_t slot, bool extreme_hub, uint64_t base_seed)
     p.kick_interval = kLaneKickInterval[lane];
     p.kick_vars = kKickVarsBase + (lane % 3);
     p.directed_kick = lane == 2 || lane == 8 || lane == 11 || lane == 12 || hub_lane;
+    p.restore_window = kLaneRestoreWindow[lane % 8];
+    p.restore_degrade = kLaneRestoreDegrade[lane % 8];
     return p;
 }
 

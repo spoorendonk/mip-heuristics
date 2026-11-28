@@ -269,7 +269,11 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 #
 # Version 58 adds the affine equality start of lanes 2, 4 and 11 to
 # `mip_heuristic_fj_personas` (#371).
-set(PATCH_VERSION "58")
+#
+# Version 59 adds cuOpt's infeasible checkpoint restore and randomized
+# restart to the move policy (#381): `MovePolicy::restoreWindow` /
+# `restoreDegrade` / `softRestart`, and `numRestores` / `numRestarts`.
+set(PATCH_VERSION "59")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -2094,7 +2098,9 @@ endif()
 # samples good columns where cuOpt's samples rows, so the reading is: one
 # good column per sampled row, `nnz_samples` capping the local-minimum row
 # scan (cuOpt's `find_mtm_move_viol(1, localmin)`).  The infeasible kicks
-# (#380; `search/escape.cpp` `infeasible_kick`) ride on the same policy.  A
+# (#380; `search/escape.cpp` `infeasible_kick`) and the checkpoint restore
+# and randomized restart (#381; `track_infeasible_checkpoint`) ride on the
+# same policy.  A
 # default `MovePolicy`, or none set, draws nothing and searches exactly as
 # upstream.  Pinned by `tests/test_fj_move_policy.cpp`.
 file(READ "${MIP_DIR}/feasibilityjump.hh" FJ_MP)
@@ -2141,6 +2147,19 @@ if(_fj_mp_found EQUAL -1)
     size_t kickInterval = 0;
     size_t kickVars = 0;
     bool directedKick = false;
+    // Above 0, cuOpt's infeasible checkpoint (#381;
+    // `track_infeasible_checkpoint`): after this many local minima without
+    // a better total violation, one worse than the best by more than
+    // `restoreDegrade` restores the checkpoint, at most `kRestoreMaxStreak`
+    // times per improvement; before the first feasible point, a search that
+    // exhausted them and waited `restartWindow()` local minima randomizes,
+    // soft (the checkpoint, `kSoftRestartFraction` of its columns redrawn)
+    // when `softRestart`, else hard (every column)
+    // (`infeasible_restart_window`, `infeasible_restart_degrade_ratio`; the
+    // seed's parity).
+    size_t restoreWindow = 0;
+    double restoreDegrade = 1.0;
+    bool softRestart = false;
   };
   // One column's tabu marks, in `moveClock` steps; `size_t(-1)` for a
   // direction it never moved in.
@@ -2187,6 +2206,23 @@ if(_fj_mp_found EQUAL -1)
   std::vector<std::pair<uint32_t, double>> kickPicks;
   // cuOpt's `randomize_variable` bound clamp.
   static constexpr double kKickValueCap = 1e7;
+  // cuOpt's infeasible checkpoint (#381): `restores_since_improvement`,
+  // `checkpoint_severity` and `h_best_infeasible_assignment` (empty for
+  // none), and this search's restores and randomized restarts.
+  size_t restoresSinceImprove = 0;
+  double checkpointSeverity = std::numeric_limits<double>::infinity();
+  std::vector<double> checkpoint;
+  size_t nRestores = 0;
+  size_t nRestarts = 0;
+  // cuOpt's `infeasible_restart_max_streak`, `infeasible_checkpoint_
+  // refresh_ratio`, `restart_window_nnz_scale`, `restart_window_scale_max`
+  // and `restart_window_multiple`, and its soft restart's 0.3.
+  static constexpr size_t kRestoreMaxStreak = 20;
+  static constexpr double kCheckpointRefresh = 0.99;
+  static constexpr size_t kRestartNnzScale = 80000;
+  static constexpr size_t kRestartScaleMax = 4;
+  static constexpr size_t kRestartMultiple = 4;
+  static constexpr double kSoftRestartFraction = 0.3;
 ]=])
     set(_fj_mp_api_old [=[
   double currentObjectiveWeight() const { return objectiveWeight; }
@@ -2222,14 +2258,19 @@ if(_fj_mp_found EQUAL -1)
     }
     kickPicks.clear();
     kickPicks.reserve(std::max(size_t{1}, policy.kickVars));
+    checkpoint.clear();
+    if (policy.restoreWindow > 0) checkpoint.reserve(nVars);
     clearMoveState();
   }
 
-  // Read by the tests (#367, #380): the clock, a column's marks, the
+  // Read by the tests (#367, #380, #381): the clock, a column's marks, the
   // good-column sample size the next step takes, this search's kicks (all,
-  // and the directed ones that found a column, with the last of those), and
-  // a column's current value.
+  // and the directed ones that found a column, with the last of those), its
+  // checkpoint restores and randomized restarts, and a column's current
+  // value.
   size_t currentMoveClock() const { return moveClock; }
+  size_t numRestores() const { return nRestores; }
+  size_t numRestarts() const { return nRestarts; }
   size_t numKicks() const { return nKicks; }
   size_t numDirectedKicks() const { return nDirectedKicks; }
   DirectedKick lastDirectedKick() const { return lastDirected; }
@@ -2377,32 +2418,56 @@ if(_fj_mp_found EQUAL -1)
     return filtersMoves() || movePolicy.nnzSamples > 0;
   }
 
-  // The clock, the tabu marks and the kicks' progress, as a fresh search's.
+  // The clock, the tabu marks, the kicks' progress and the checkpoint, as a
+  // fresh search's.
   void clearMoveState() {
     moveClock = 0;
     std::fill(tabuLastIncrease.begin(), tabuLastIncrease.end(), SIZE_MAX);
     std::fill(tabuLastDecrease.begin(), tabuLastDecrease.end(), SIZE_MAX);
     std::fill(tabuNoIncreaseUntil.begin(), tabuNoIncreaseUntil.end(), 0);
     std::fill(tabuNoDecreaseUntil.begin(), tabuNoDecreaseUntil.end(), 0);
-    bestInfeasibleSeverity = std::numeric_limits<double>::infinity();
-    itersSinceInfeasibleImprove = 0;
+    resetCheckpoint();
+    restoresSinceImprove = 0;
     nKicks = 0;
     nDirectedKicks = 0;
     lastDirected = DirectedKick{UINT_MAX, UINT_MAX, 0.0, 0.0};
+    nRestores = 0;
+    nRestarts = 0;
   }
 
-  // cuOpt's `track_infeasible_checkpoint`, the part a kick needs (#380), at
-  // every local minimum after the weights move: with no row violated the
-  // progress resets; a total violation (cuOpt's severity: unweighted, over
-  // the violated rows) below the best so far restarts the count; else,
-  // before this search's first feasible point, the count's positive
-  // multiples of `kickInterval` kick, and the count goes on.
+  // cuOpt's `reset_infeasible_checkpoint`: the restore count stays.
+  void resetCheckpoint() {
+    checkpoint.clear();
+    bestInfeasibleSeverity = std::numeric_limits<double>::infinity();
+    checkpointSeverity = std::numeric_limits<double>::infinity();
+    itersSinceInfeasibleImprove = 0;
+  }
+
+  // cuOpt's `track_infeasible_checkpoint` (#380, #381), at every local
+  // minimum after the weights move: with no row violated the checkpoint
+  // resets; a total violation (cuOpt's severity: unweighted, over the
+  // violated rows) below the best so far restarts the count and the
+  // restores, and snapshots the point when it is below the checkpoint's by
+  // `kCheckpointRefresh`.  Else, before this search's first feasible point,
+  // the count's positive multiples of `kickInterval` kick, and a search
+  // whose restores are exhausted and whose count reached `restartWindow()`
+  // randomizes; the count goes on; and past `restoreWindow` local minima a
+  // severity worse than the best by more than `restoreDegrade` restores the
+  // checkpoint, unless the restores are exhausted.
+  //
+  // Deviation: cuOpt raises the count only after its exhausted-restores
+  // return, and a restore zeroes it, so after the last restore the count is
+  // stuck at 0 until the severity improves, and the randomized restart,
+  // which needs it at `restartWindow()`, can never fire (nor the kicks).
+  // Here the count goes up before that return, which is cuOpt's evident
+  // intent and its order until the restores run out.  Rejected reading: a
+  // second count only the restart reads, state cuOpt has none of.
   void trackInfeasibleProgress() {
-    if (movePolicy.kickInterval == 0) return;
+    if (movePolicy.kickInterval == 0 && movePolicy.restoreWindow == 0)
+      return;
     const std::vector<uint32_t>& violated = problem.violatedConstraints;
     if (violated.empty()) {
-      bestInfeasibleSeverity = std::numeric_limits<double>::infinity();
-      itersSinceInfeasibleImprove = 0;
+      resetCheckpoint();
       return;
     }
     double severity = 0.0;
@@ -2414,13 +2479,83 @@ if(_fj_mp_found EQUAL -1)
     if (severity < bestInfeasibleSeverity) {
       bestInfeasibleSeverity = severity;
       itersSinceInfeasibleImprove = 0;
+      restoresSinceImprove = 0;
+      if (movePolicy.restoreWindow > 0 &&
+          severity < checkpointSeverity * kCheckpointRefresh) {
+        checkpoint = problem.incumbentAssignment;
+        checkpointSeverity = severity;
+        totalEffort += checkpoint.size();
+      }
       return;
     }
-    if (bestObjective == std::numeric_limits<double>::infinity() &&
-        itersSinceInfeasibleImprove > 0 &&
-        itersSinceInfeasibleImprove % movePolicy.kickInterval == 0)
-      infeasibleKick();
+    if (bestObjective == std::numeric_limits<double>::infinity()) {
+      if (movePolicy.kickInterval > 0 && itersSinceInfeasibleImprove > 0 &&
+          itersSinceInfeasibleImprove % movePolicy.kickInterval == 0)
+        infeasibleKick();
+      if (movePolicy.restoreWindow > 0 &&
+          itersSinceInfeasibleImprove >= restartWindow() &&
+          restoresSinceImprove >= kRestoreMaxStreak) {
+        randomizedRestart();
+        return;
+      }
+    }
     itersSinceInfeasibleImprove += 1;
+    if (movePolicy.restoreWindow == 0) return;
+    if (restoresSinceImprove >= kRestoreMaxStreak) return;
+    if (itersSinceInfeasibleImprove < movePolicy.restoreWindow) return;
+    // The severity is the local minimum's, from before any kick, as cuOpt's.
+    if (severity <= bestInfeasibleSeverity * movePolicy.restoreDegrade)
+      return;
+    if (checkpoint.empty()) return;
+    problem.incumbentAssignment = checkpoint;
+    totalEffort += checkpoint.size();
+    rebuildFromAssignment();
+    nRestores += 1;
+    restoresSinceImprove += 1;
+    itersSinceInfeasibleImprove = 0;
+  }
+
+  // cuOpt's restart threshold, `restart_window_multiple x window x
+  // min(restart_window_scale_max, 1 + nnz / restart_window_nnz_scale)`.
+  size_t restartWindow() const {
+    // Local copies: `std::min` binds by reference, which would odr-use the
+    // C++11 members that have no out-of-class definition.
+    const size_t scaleMax = kRestartScaleMax;
+    const size_t scale =
+        std::min(scaleMax, 1 + (problem.nNonzeros / kRestartNnzScale));
+    return kRestartMultiple * movePolicy.restoreWindow * scale;
+  }
+
+  // cuOpt's randomized restart: soft, from the checkpoint with each column
+  // redrawn with probability `kSoftRestartFraction` (the draw, then the
+  // value's, per column in order); hard, every column redrawn.  Then the
+  // checkpoint and the restores reset.
+  void randomizedRestart() {
+    const bool soft = movePolicy.softRestart && !checkpoint.empty();
+    if (soft) problem.incumbentAssignment = checkpoint;
+    const size_t nVars = problem.vars.size();
+    for (size_t idx = 0; idx < nVars; ++idx) {
+      if (!soft || std::uniform_real_distribution<double>(0., 1.)(rng) <
+                       kSoftRestartFraction)
+        problem.incumbentAssignment[idx] = randomValue(uint32_t(idx));
+    }
+    totalEffort += nVars;
+    rebuildFromAssignment();
+    resetCheckpoint();
+    restoresSinceImprove = 0;
+    nRestarts += 1;
+  }
+
+  // The LHSs, violated rows, objective, moves and good set from
+  // `problem.incumbentAssignment` as it now stands, as `init` builds them
+  // (cuOpt's `recompute_slack` and `invalidate_mtm_cache`).  The weights,
+  // tabu marks and objective weight stay.
+  void rebuildFromAssignment() {
+    problem.resetIncumbent(nullptr);
+    totalEffort += problem.nNonzeros;
+    goodVarsSet.clear();
+    std::fill(goodVarsSetIdx.begin(), goodVarsSetIdx.end(), -1);
+    for (size_t i = 0; i < problem.vars.size(); i += 1) resetMoves(i);
   }
 
   // cuOpt's `infeasible_kick`.  Directed: over a random violated row, each
