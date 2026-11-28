@@ -49,7 +49,9 @@
 //   `detect_structure`'s rows, so it is evaluated once per dispatch, and
 //   `lane_persona` seeds lane 8 rather than run it where the gate fails and
 //   the lane has no other start.  cuOpt's `low_latency` mode, which turns
-//   it off, has no counterpart here.
+//   it off, has no counterpart here.  It reads `feastol` where cuOpt reads
+//   its `row_tolerance`, 0.9 of its absolute tolerance, both for a row's
+//   deficit and for counting violated rows.
 // - No `cap_integer_domains` / `clamp_start_magnitude` (cuOpt's ±1e7 on
 //   integer domains and on every start), so a lock step can send a column
 //   to a far finite bound (#379).

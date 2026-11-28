@@ -2651,6 +2651,8 @@ units of its own charge, read at every row, where cuOpt reads a 0.05 s
 clock every 512 rows; its gate reads `detect_structure`'s row count, and a
 model with no rows, which cuOpt's gate passes, stays seeded on lane 8.
 cuOpt's `low_latency` mode, which turns it off, has no counterpart here.
+It reads `feastol` where cuOpt reads `row_tolerance`, 0.9 of its absolute
+tolerance, for a row's deficit and for its violated-row count.
 
 ### `mip_heuristic_fj_personas` — FJ's lane table
 

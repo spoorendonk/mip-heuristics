@@ -60,8 +60,9 @@ private:
 // seed (`lane_persona`, `apply_lane_start`).  Starts only — the moves are
 // upstream FJ's, but for the exchange.  Rebuilt workers restart from the
 // pool as before.  Building a start is charged to FJ's effort and polls the
-// deadline, through a `StartBudget`; it is a few passes over the rows,
-// capped by `kPersonaNnzLimit`.
+// deadline, through a `StartBudget`; it is a few passes over the rows, on
+// a model of at most `kPersonaNnzLimit` nonzeros, but lane 8's precedence
+// start, up to `kPrecedencePasses` passes bounded by `kPrecedenceEffortCap`.
 enum class FjPersona : uint8_t {
     // The plain start: the resolved point, else each column's bound.
     kSeeded,
