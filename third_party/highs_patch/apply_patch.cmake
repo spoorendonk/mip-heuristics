@@ -252,7 +252,13 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # Version 54 rewords `mip_heuristic_fj_personas` for the completion lanes
 # (#369: lanes 1, 9, 11, 12, 15) and `mip_heuristic_skip_submip_chain` for
 # the skip long-lived slots imply (#337, #378).
-set(PATCH_VERSION "54")
+#
+# Version 55 inserts cuOpt's per-lane tabu and move sampling into
+# `feasibilityjump.hh` (#367): `FeasibilityJumpSolver::setMovePolicy` (tabu
+# tenure, good-column sample sizes, the local-minimum row-scan cap, degree
+# balance), and `currentMoveClock` / `tabuMarks` / `goodSampleSize`.  With
+# no policy set the solver is upstream's.
+set(PATCH_VERSION "55")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -2067,6 +2073,400 @@ if(_fj_wp_found EQUAL -1)
     message(STATUS "Applied weight-policy patch to feasibilityjump.hh")
 else()
     message(STATUS "Weight-policy patch already applied to feasibilityjump.hh, skipping")
+endif()
+
+# --- FeasibilityJump: cuOpt's per-lane tabu and move sampling (#367) ---
+# cuOpt's CPU FJ lanes each draw a tabu tenure range and MTM sample sizes
+# (`portfolio.cpp` `apply_lane_diversification`; `search/update.hpp`'s tabu
+# update; `search/score.hpp` `tabu_check`; `search/moves.hpp`
+# `find_mtm_move`).  `setMovePolicy` carries one lane's.  HiGHS's engine
+# samples good columns where cuOpt's samples rows, so the reading is: one
+# good column per sampled row, `nnz_samples` capping the local-minimum row
+# scan (cuOpt's `find_mtm_move_viol(1, localmin)`).  A default
+# `MovePolicy`, or none set, draws nothing and searches exactly as
+# upstream.  Pinned by `tests/test_fj_move_policy.cpp`.
+file(READ "${MIP_DIR}/feasibilityjump.hh" FJ_MP)
+string(FIND "${FJ_MP}" "void setMovePolicy(" _fj_mp_found)
+if(_fj_mp_found EQUAL -1)
+    set(_fj_mp_member_old [=[
+  static constexpr double kObjectiveWeightCap = 64.0;
+]=])
+    set(_fj_mp_member_new [=[
+  static constexpr double kObjectiveWeightCap = 64.0;
+
+ public:
+  // mip-heuristics (#367): cuOpt's per-lane tabu and move sampling.  The
+  // default is upstream's search, draw for draw.
+  struct MovePolicy {
+    // Above 0, tabu: each move draws a tenure uniformly in
+    // [tabuTenureMin, tabuTenureMax) (cuOpt's `pcgenerator_t::uniform` is
+    // half-open); a decrease forbids increasing for the tenure and
+    // decreasing again for half of it, an increase the reverse
+    // (`tabu_tenure_min`, `tabu_tenure_max`).
+    size_t tabuTenureMin = 0;
+    size_t tabuTenureMax = 0;
+    // Good columns sampled per step while a row is violated, and while none
+    // is (`mtm_viol_samples`, `mtm_sat_samples`, one column per row
+    // cuOpt samples).  0: upstream's `maxMovesToEvaluate`.
+    size_t violatedSamples = 0;
+    size_t satisfiedSamples = 0;
+    // Above 0, the local-minimum row scan visits at most this many entries
+    // from a random one, each kept with probability this / (entries x mean
+    // column degree) when that is below 1 (`nnz_samples`).  0: the row.
+    size_t nnzSamples = 0;
+    // A column above `degreeCap` entries is skipped, in the good-column
+    // sample and the row scan, with probability 1 - cap / its degree
+    // (`degree_balance_mtm`).
+    bool degreeBalance = false;
+  };
+  // One column's tabu marks, in `moveClock` steps; `size_t(-1)` for a
+  // direction it never moved in.
+  struct TabuMarks {
+    size_t lastIncrease;
+    size_t lastDecrease;
+    size_t noIncreaseUntil;
+    size_t noDecreaseUntil;
+  };
+
+ private:
+  MovePolicy movePolicy;
+  // cuOpt's `iterations`: one tick per solve-loop step, before its move.
+  size_t moveClock = 0;
+  std::vector<size_t> tabuLastIncrease;
+  std::vector<size_t> tabuLastDecrease;
+  std::vector<size_t> tabuNoIncreaseUntil;
+  std::vector<size_t> tabuNoDecreaseUntil;
+  // cuOpt's mean reverse degree (nonzeros / columns) and its degree-balance
+  // cap, max(512, ceil(32 x mean)); set by `setMovePolicy`.
+  double meanColumnDegree = 0.0;
+  size_t degreeCap = 0;
+  static constexpr size_t kDegreeCapFloor = 512;
+  static constexpr double kDegreeCapPerMean = 32.0;
+  // Whether this step's selection reached the local-minimum branch.
+  bool stepAtLocalMinimum = false;
+]=])
+    set(_fj_mp_api_old [=[
+  double currentObjectiveWeight() const { return objectiveWeight; }
+]=])
+    set(_fj_mp_api_new [=[
+  double currentObjectiveWeight() const { return objectiveWeight; }
+
+  // mip-heuristics (#367): this solver's move policy, from its next search
+  // on.  Call after the columns and rows are added and before a `solve`
+  // that does not resume; it clears the tabu marks and the clock.
+  void setMovePolicy(const MovePolicy& policy) {
+    movePolicy = policy;
+    const size_t nVars = problem.vars.size();
+    meanColumnDegree =
+        nVars > 0 ? double(problem.nNonzeros) / double(nVars) : 0.0;
+    // A local copy: binding a `static constexpr` member to `std::max`'s
+    // reference odr-uses it in C++11, which this header builds as.
+    const size_t capFloor = kDegreeCapFloor;
+    degreeCap = std::max(
+        capFloor,
+        static_cast<size_t>(std::ceil(kDegreeCapPerMean * meanColumnDegree)));
+    if (tabuOn()) {
+      tabuLastIncrease.resize(nVars);
+      tabuLastDecrease.resize(nVars);
+      tabuNoIncreaseUntil.resize(nVars);
+      tabuNoDecreaseUntil.resize(nVars);
+    } else {
+      tabuLastIncrease.clear();
+      tabuLastDecrease.clear();
+      tabuNoIncreaseUntil.clear();
+      tabuNoDecreaseUntil.clear();
+    }
+    clearTabu();
+  }
+
+  // Read by the tests (#367): the clock, a column's marks, and the
+  // good-column sample size the next step takes.
+  size_t currentMoveClock() const { return moveClock; }
+  TabuMarks tabuMarks(int idx) const {
+    return TabuMarks{tabuLastIncrease[idx], tabuLastDecrease[idx],
+                     tabuNoIncreaseUntil[idx], tabuNoDecreaseUntil[idx]};
+  }
+  size_t goodSampleSize() const {
+    const size_t size = problem.violatedConstraints.empty()
+                            ? movePolicy.satisfiedSamples
+                            : movePolicy.violatedSamples;
+    return size > 0 ? size : maxMovesToEvaluate;
+  }
+]=])
+    set(_fj_mp_reset_old [=[
+    exchangeStep = 0;
+    nExchangeMoves = 0;
+  }
+]=])
+    set(_fj_mp_reset_new [=[
+    exchangeStep = 0;
+    nExchangeMoves = 0;
+    clearTabu();  // mip-heuristics (#367)
+  }
+]=])
+    set(_fj_mp_clock_old [=[
+      uint32_t var = selectVariable();
+]=])
+    set(_fj_mp_clock_new [=[
+      moveClock += 1;  // mip-heuristics (#367)
+      uint32_t var = selectVariable();
+]=])
+    # The periodic exchange asked whether the good set was non-empty, which
+    # was whether selection skipped the local-minimum branch; a filtered
+    # sample can now reach it with a non-empty set, so it asks that.
+    set(_fj_mp_periodic_old [=[
+    const bool hadGood = !goodVarsSet.empty();
+    const uint32_t var = selectScalarVariable();
+    // `UINT_MAX` is upstream's "no move" (a sample of only -inf scores),
+    // which ends the solve; it has no move to score against.
+    if (periodic && hadGood && var != UINT_MAX &&
+]=])
+    set(_fj_mp_periodic_new [=[
+    const uint32_t var = selectScalarVariable();
+    // `UINT_MAX` is upstream's "no move" (a sample of only -inf scores),
+    // which ends the solve; it has no move to score against.
+    if (periodic && !stepAtLocalMinimum && var != UINT_MAX &&
+]=])
+    set(_fj_mp_sample_old [=[
+  uint32_t selectScalarVariable() {
+    if (!goodVarsSet.empty()) {
+      if (std::uniform_real_distribution<double>(0., 1.)(rng) <
+          randomVarProbability)
+        return goodVarsSet[rng() % goodVarsSet.size()];
+
+      auto sampleSize = std::min(maxMovesToEvaluate, goodVarsSet.size());
+      totalEffort += sampleSize;
+
+      double bestScore = -std::numeric_limits<double>::infinity();
+      uint32_t bestVar = UINT_MAX;
+      for (size_t i = 0; i < sampleSize; i++) {
+        auto setidx = rng() % goodVarsSet.size();
+        auto varIdx = goodVarsSet[setidx];
+        Move move = bestMove(varIdx);
+        if (move.score > bestScore) {
+          bestScore = move.score;
+          bestVar = varIdx;
+        }
+      }
+      return bestVar;
+    }
+
+    // Local minimum, update weights.
+    updateWeights();
+]=])
+    set(_fj_mp_sample_new [=[
+  uint32_t selectScalarVariable() {
+    stepAtLocalMinimum = false;  // mip-heuristics (#367)
+    if (!goodVarsSet.empty()) {
+      // mip-heuristics (#367): the random walk is upstream's, which cuOpt
+      // has none of; under tabu, a forbidden pick goes on to the sample.
+      if (std::uniform_real_distribution<double>(0., 1.)(rng) <
+          randomVarProbability) {
+        const uint32_t pick = goodVarsSet[rng() % goodVarsSet.size()];
+        if (!tabuOn() || !tabuForbids(pick, bestMove(pick).value, false))
+          return pick;
+      }
+
+      // mip-heuristics (#367): the policy's sample size, tabu filter and
+      // degree balance; with none, upstream's 25 and no filter.
+      auto sampleSize = std::min(goodSampleSize(), goodVarsSet.size());
+      totalEffort += sampleSize;
+
+      double bestScore = -std::numeric_limits<double>::infinity();
+      uint32_t bestVar = UINT_MAX;
+      for (size_t i = 0; i < sampleSize; i++) {
+        auto setidx = rng() % goodVarsSet.size();
+        auto varIdx = goodVarsSet[setidx];
+        if (degreeBalanceSkips(varIdx)) continue;
+        Move move = bestMove(varIdx);
+        if (tabuForbids(varIdx, move.value, false)) continue;
+        if (move.score > bestScore) {
+          bestScore = move.score;
+          bestVar = varIdx;
+        }
+      }
+      // A sample the policy filtered to nothing is cuOpt's step with no
+      // improving move: a local minimum.  Unfiltered, upstream's (a sample
+      // of only -inf scores ends the solve).
+      if (bestVar != UINT_MAX || !filtersMoves()) return bestVar;
+    }
+
+    // Local minimum, update weights.
+    stepAtLocalMinimum = true;  // mip-heuristics (#367)
+    updateWeights();
+]=])
+    set(_fj_mp_scan_old [=[
+      double bestScore = -std::numeric_limits<double>::infinity();
+      uint32_t bestVarIdx = UINT_MAX;
+
+      for (auto& cell : constraint.coeffs) {
+]=])
+    set(_fj_mp_scan_new [=[
+      // mip-heuristics (#367): the policy's bounded, filtered scan.
+      if (filtersRowScan()) return localMinimumColumn(constraint);
+
+      double bestScore = -std::numeric_limits<double>::infinity();
+      uint32_t bestVarIdx = UINT_MAX;
+
+      for (auto& cell : constraint.coeffs) {
+]=])
+    set(_fj_mp_move_old [=[
+  // Set `varIdx` to `newValue` and update every move it touches: upstream's
+  // `doVariableMove` tail, shared with the exchange (#218).
+  void moveVariable(uint32_t varIdx, double newValue) {
+]=])
+    set(_fj_mp_move_new [=[
+  bool tabuOn() const { return movePolicy.tabuTenureMax > 0; }
+  bool filtersMoves() const { return tabuOn() || movePolicy.degreeBalance; }
+  bool filtersRowScan() const {
+    return filtersMoves() || movePolicy.nnzSamples > 0;
+  }
+
+  void clearTabu() {
+    moveClock = 0;
+    std::fill(tabuLastIncrease.begin(), tabuLastIncrease.end(), SIZE_MAX);
+    std::fill(tabuLastDecrease.begin(), tabuLastDecrease.end(), SIZE_MAX);
+    std::fill(tabuNoIncreaseUntil.begin(), tabuNoIncreaseUntil.end(), 0);
+    std::fill(tabuNoDecreaseUntil.begin(), tabuNoDecreaseUntil.end(), 0);
+  }
+
+  // cuOpt's `tabu_check` for moving `varIdx` to `value`, `localMinimum` its
+  // relaxed form: only reversing the previous step's move is forbidden.  A
+  // move to the current value counts as an increase, as cuOpt's delta 0
+  // does.  A column never moved in a direction has `SIZE_MAX` there, whose
+  // `+ 1` wraps to 0, which the clock never is during a solve.  Deviation:
+  // cuOpt starts those marks at 0 with its clock at 0, so its relaxed check
+  // forbids every unmoved column at its first step; that one-step artifact
+  // is not reproduced.
+  bool tabuForbids(uint32_t varIdx, double value, bool localMinimum) const {
+    if (!tabuOn()) return false;
+    const bool decrease = value < problem.incumbentAssignment[varIdx];
+    if (localMinimum) {
+      const size_t opposite =
+          decrease ? tabuLastIncrease[varIdx] : tabuLastDecrease[varIdx];
+      return moveClock == opposite + 1;
+    }
+    const size_t until =
+        decrease ? tabuNoDecreaseUntil[varIdx] : tabuNoIncreaseUntil[varIdx];
+    return moveClock < until;
+  }
+
+  // cuOpt's tabu update at every applied move (`update.hpp`), the tenure
+  // from this solver's rng.
+  void recordTabu(uint32_t varIdx, double newValue) {
+    if (!tabuOn()) return;
+    const size_t span = movePolicy.tabuTenureMax > movePolicy.tabuTenureMin
+                            ? movePolicy.tabuTenureMax - movePolicy.tabuTenureMin
+                            : 1;
+    const size_t tenure = movePolicy.tabuTenureMin + rng() % span;
+    if (newValue > problem.incumbentAssignment[varIdx]) {
+      tabuLastIncrease[varIdx] = moveClock;
+      tabuNoDecreaseUntil[varIdx] = moveClock + tenure;
+      tabuNoIncreaseUntil[varIdx] = moveClock + tenure / 2;
+    } else {
+      tabuLastDecrease[varIdx] = moveClock;
+      tabuNoIncreaseUntil[varIdx] = moveClock + tenure;
+      tabuNoDecreaseUntil[varIdx] = moveClock + tenure / 2;
+    }
+  }
+
+  // cuOpt's `degree_balance_mtm` skip; it draws only for a column above
+  // the cap, as cuOpt's does.
+  bool degreeBalanceSkips(uint32_t varIdx) {
+    if (!movePolicy.degreeBalance) return false;
+    const size_t degree = problem.vars[varIdx].coeffs.size();
+    if (degree <= degreeCap) return false;
+    return std::uniform_real_distribution<double>(0., 1.)(rng) >
+           double(degreeCap) / double(degree);
+  }
+
+  // cuOpt's local-minimum move, `find_mtm_move_viol(1, localmin)`, in
+  // HiGHS's scoring: over the violated row `constraint`, at most
+  // `nnzSamples` entries from a random one when it is wider, each kept with
+  // cuOpt's pick probability, degree-balanced and under the relaxed tabu,
+  // the best move's column whatever its score.  Upstream's row scan
+  // otherwise.  A scan that keeps nothing takes a random column of the row,
+  // upstream's random cell (cuOpt's applies a zero move to column 0).
+  uint32_t localMinimumColumn(const Constraint& constraint) {
+    const std::vector<IdxCoeff>& coeffs = constraint.coeffs;
+    const size_t width = coeffs.size();
+    const size_t cap =
+        movePolicy.nnzSamples > 0 ? movePolicy.nnzSamples : width;
+    const size_t visit = std::min(width, cap);
+    const size_t start = visit == width ? 0 : rng() % width;
+    double keep = 1.0;
+    const double nnzSum = double(visit) * meanColumnDegree;
+    if (movePolicy.nnzSamples > 0 && nnzSum > double(movePolicy.nnzSamples))
+      keep = double(movePolicy.nnzSamples) / nnzSum;
+
+    double bestScore = -std::numeric_limits<double>::infinity();
+    uint32_t bestVarIdx = UINT_MAX;
+    for (size_t q = 0, p = start; q < visit;
+         q += 1, p = p + 1 == width ? 0 : p + 1) {
+      const uint32_t idx = coeffs[p].idx;
+      if (degreeBalanceSkips(idx)) continue;
+      if (keep < 1.0 &&
+          std::uniform_real_distribution<double>(0., 1.)(rng) > keep)
+        continue;
+      Move move = bestMove(idx);
+      if (tabuForbids(idx, move.value, true)) continue;
+      if (move.score > bestScore) {
+        bestScore = move.score;
+        bestVarIdx = idx;
+      }
+    }
+    if (bestVarIdx != UINT_MAX) return bestVarIdx;
+    return coeffs[rng() % width].idx;
+  }
+
+  // Set `varIdx` to `newValue` and update every move it touches: upstream's
+  // `doVariableMove` tail, shared with the exchange (#218).
+  void moveVariable(uint32_t varIdx, double newValue) {
+    recordTabu(varIdx, newValue);  // mip-heuristics (#367)
+]=])
+    set(_fj_mp_exchange_old [=[
+        if (problem.incumbentAssignment[off] >= 0.5 &&
+            problem.vars[off].lb <= 0.0)
+          exchangeOffs.push_back(off);
+        const uint32_t on = exchangeMembers[begin + (onStart + i) % width];
+        if (problem.incumbentAssignment[on] < 0.5 && problem.vars[on].ub >= 1.0)
+          exchangeOns.push_back(on);
+]=])
+    set(_fj_mp_exchange_new [=[
+        // mip-heuristics (#367): cuOpt's relaxed tabu on both members.
+        if (problem.incumbentAssignment[off] >= 0.5 &&
+            problem.vars[off].lb <= 0.0 && !tabuForbids(off, 0.0, true))
+          exchangeOffs.push_back(off);
+        const uint32_t on = exchangeMembers[begin + (onStart + i) % width];
+        if (problem.incumbentAssignment[on] < 0.5 &&
+            problem.vars[on].ub >= 1.0 && !tabuForbids(on, 1.0, true))
+          exchangeOns.push_back(on);
+]=])
+    set(_fj_mp_exdoc_old [=[
+  // `kExchangeMaxPairs` scored per call.  Deviations: HiGHS's FJ has no
+  // tabu, so cuOpt's tabu filter and its age and objective tie-breaks are
+  // absent and the first best score wins; a column is moved only within its
+]=])
+    set(_fj_mp_exdoc_new [=[
+  // `kExchangeMaxPairs` scored per call.  cuOpt's relaxed tabu filters the
+  // members under a tabu `MovePolicy` (#367).  Deviations: cuOpt's age and
+  // objective tie-breaks are absent and the first best score wins; a column
+  // is moved only within its
+]=])
+    foreach(_a member api reset clock periodic sample scan move exchange exdoc)
+        string(FIND "${FJ_MP}" "${_fj_mp_${_a}_old}" _fj_mp_${_a}_at)
+        if(_fj_mp_${_a}_at EQUAL -1)
+            message(FATAL_ERROR
+                "feasibilityjump.hh patch failed: the #367 anchor '${_a}' no "
+                "longer matches (upstream reformat?). Re-anchor the block. "
+                "${CLEAN_REBUILD}")
+        endif()
+        string(REPLACE "${_fj_mp_${_a}_old}" "${_fj_mp_${_a}_new}" FJ_MP "${FJ_MP}")
+    endforeach()
+    file(WRITE "${MIP_DIR}/feasibilityjump.hh" "${FJ_MP}")
+    message(STATUS "Applied move-policy patch to feasibilityjump.hh")
+else()
+    message(STATUS "Move-policy patch already applied to feasibilityjump.hh, skipping")
 endif()
 
 # Note: upstream's standalone `feasibilityJump()` is *not* patched to charge

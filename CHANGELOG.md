@@ -110,6 +110,14 @@ linked from each entry.
   `[FjPersonas]` gains `slots_completion=`, `slots_covering_completion=`,
   `slots_ambiguous_lock=` and `slots_ordinal_midpoint=`. A default run is
   unchanged: the option stays off.
+- **FJ's lanes carry cuOpt's per-lane tabu and move sampling** (#367, part
+  of #312): with `mip_heuristic_fj_personas` on, every worker of a slot but
+  lane 0's moves under a tabu with its lane's tenure range, samples its
+  lane's number of good columns per step (fixed on lanes 7 and 8, small on
+  lane 9 of an extreme-hub model), caps the local-minimum row scan, and on
+  lane 5 (and lane 9 of an extreme hub) skips very high-degree columns at
+  random. The exchange's members (`mip_heuristic_fj_exchange`) respect the
+  tabu on those lanes. A default run is unchanged: the option stays off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper

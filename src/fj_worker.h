@@ -98,6 +98,8 @@ public:
     // attempt, and at every `reset`.  The default, which a worker starts
     // with, is upstream FJ's.
     void set_weight_policy(const FjWeightPolicy& policy);
+    // The move policy, likewise (#367; `lane_move_policy`).
+    void set_move_policy(const FjMovePolicy& policy);
 
     // Test hook (#323): FJ models built in this process so far, so a test
     // can tell a reset worker from a rebuilt one.
@@ -144,6 +146,7 @@ private:
     double cutoff_;
     const std::span<const ExactKRow> exchange_rows_;
     FjWeightPolicy weight_policy_;
+    FjMovePolicy move_policy_;
     std::vector<double> best_found_;
     double best_found_objective_ = std::numeric_limits<double>::infinity();
 

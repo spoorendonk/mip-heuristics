@@ -37,6 +37,17 @@ FeasibilityJumpSolver::WeightPolicy to_solver_policy(const FjWeightPolicy& p) {
     return out;
 }
 
+FeasibilityJumpSolver::MovePolicy to_solver_policy(const FjMovePolicy& p) {
+    FeasibilityJumpSolver::MovePolicy out;
+    out.tabuTenureMin = p.tabu_min;
+    out.tabuTenureMax = p.tabu_max;
+    out.violatedSamples = p.violated_samples;
+    out.satisfiedSamples = p.satisfied_samples;
+    out.nnzSamples = p.nnz_samples;
+    out.degreeBalance = p.degree_balance;
+    return out;
+}
+
 }  // namespace
 
 struct FjWorker::Impl {
@@ -90,6 +101,7 @@ void FjWorker::reset(std::span<const double> start, uint32_t seed, size_t total_
     first_solve_done_ = false;
     if (impl_) {
         impl_->solver.setWeightPolicy(to_solver_policy(weight_policy_));
+        impl_->solver.setMovePolicy(to_solver_policy(move_policy_));
         impl_->solver.resetWeights();
         impl_->solver.resetSearch(static_cast<int>(seed_));
     }
@@ -132,10 +144,15 @@ void FjWorker::build_model() {
     add_cutoff_row();
     add_exchange_groups();
     impl_->solver.setWeightPolicy(to_solver_policy(weight_policy_));
+    impl_->solver.setMovePolicy(to_solver_policy(move_policy_));
 }
 
 void FjWorker::set_weight_policy(const FjWeightPolicy& policy) {
     weight_policy_ = policy;
+}
+
+void FjWorker::set_move_policy(const FjMovePolicy& policy) {
+    move_policy_ = policy;
 }
 
 bool FjWorker::add_columns() {

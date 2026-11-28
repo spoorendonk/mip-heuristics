@@ -574,6 +574,63 @@ bool continuous_objective_model(const ProblemView& problem) {
            10 * objective_cols >= int64_t{problem.ncol};
 }
 
+FjMovePolicy lane_move_policy(size_t slot, bool extreme_hub, uint64_t base_seed) {
+    const size_t lane = lane_of(slot);
+    if (lane == 0) {
+        return {};
+    }
+    // cuOpt's `pcgenerator_t(base_seed, lane)`: a stream per (seed, lane).
+    Rng rng((base_seed << 4) | lane);
+    const auto draw = [&](SampleRange r) {
+        return r.lo + static_cast<size_t>(rng() % (r.hi - r.lo));
+    };
+    FjMovePolicy p{.tabu_min = kLaneTabuMin[lane % 8], .tabu_max = kLaneTabuMax[lane % 8]};
+    p.violated_samples = draw(kLaneViolatedSamples);
+    p.satisfied_samples = draw(kLaneSatisfiedSamples);
+    p.nnz_samples = draw(kLaneNnzSamples);
+    // cuOpt's `perturb_interval`, drawn here so lanes 11 and 12 redraw from
+    // where cuOpt's do; the perturbation that reads it is not ported (#368).
+    static_cast<void>(draw(kLanePerturbInterval));
+    const auto take_sizes = [&](const FjMovePolicy& fixed) {
+        p.violated_samples = fixed.violated_samples;
+        p.satisfied_samples = fixed.satisfied_samples;
+        p.nnz_samples = fixed.nnz_samples;
+    };
+    if (lane == 7 || lane == 8) {
+        take_sizes(kWideSampling);
+    }
+    if (lane == 12) {
+        p.violated_samples = draw(kLane12ViolatedSamples);
+        p.satisfied_samples = draw(kLane12SatisfiedSamples);
+    }
+    if (lane == 11) {
+        p.violated_samples = draw(kLane11ViolatedSamples);
+        p.satisfied_samples = draw(kLane11SatisfiedSamples);
+    }
+    const bool hub_lane = lane == 9 && extreme_hub;
+    if (hub_lane) {
+        take_sizes(kHubSampling);
+    }
+    // cuOpt's `lane == 5 || lane == 6 || (lane == 9 && extreme_hub)`, with
+    // lane 6 forced off.
+    p.degree_balance = lane == 5 || hub_lane;
+    return p;
+}
+
+bool extreme_hub_model(const ProblemView& problem) {
+    if (problem.ncol == 0) {
+        return false;
+    }
+    std::vector<HighsInt> degree(static_cast<size_t>(problem.ncol), 0);
+    const std::vector<HighsInt>& index = *problem.ar_index;
+    for (size_t k = 0; k < problem.nnz; ++k) {
+        ++degree[static_cast<size_t>(index[k])];
+    }
+    const auto max_degree = static_cast<double>(std::ranges::max(degree));
+    const double mean_degree = static_cast<double>(problem.nnz) / static_cast<double>(problem.ncol);
+    return max_degree > kHubDegreeFloor && max_degree > kHubDegreePerMean * mean_degree;
+}
+
 void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
                       const RowStructure& structure, uint32_t seed, std::vector<double>& start,
                       StartBudget& budget) {

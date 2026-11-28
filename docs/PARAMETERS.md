@@ -2637,7 +2637,8 @@ finite bound (#379).
 - **Meaning**: `HeuristicBudget::fj_personas`, read by `fj::run` and
   `fj::run_until_stopped`: each FJ slot's first worker starts as its lane
   (`lane_persona`, `apply_lane_start`), and every worker of the slot
-  searches with its lane's weight policy (`lane_weight_policy`, #366).
+  searches with its lane's weight policy (`lane_weight_policy`, #366) and
+  move policy (`lane_move_policy`, #367).
 
 ### `kLanePersonas`
 
@@ -2868,6 +2869,110 @@ cuOpt's lane 0 takes smoothing `0.0003` and floor 2.
 - **Meaning**: cuOpt's `obj_weight_incumbent_bump` and
   `obj_weight_incumbent_cap`, applied at each improving feasible point.
 
+## FJ Lane Move Policy (issue #367)
+
+With `mip_heuristic_fj_personas` on, every worker of an FJ slot also moves
+by its lane's tabu and sampling, cuOpt's `apply_lane_diversification`
+(`feasibility_jump/cpu/portfolio.cpp`; `search/update.hpp`'s tabu update,
+`search/moves.hpp` `find_mtm_move`, `search/loop.cpp`).
+`lane_move_policy` builds the lane's `FjMovePolicy`;
+`FjWorker::set_move_policy` hands it to the patched
+`FeasibilityJumpSolver::setMovePolicy` at each build and reset, which
+clears the marks and the step clock. Lane 0 is vanilla FJ, and the default
+policy draws nothing and searches exactly as upstream does. The parts:
+
+- **Tabu** (every lane but 0): each applied move draws a tenure in
+  `[kLaneTabuMin, kLaneTabuMax)` by `lane % 8`; an increase forbids
+  decreasing for the tenure and increasing again for half of it, a decrease
+  the reverse. A good-column step skips a forbidden move; at a local
+  minimum, and for the exchange's two members (#218), only the reverse of
+  the previous step's move is forbidden (cuOpt's relaxed check). The clock
+  is cuOpt's `iterations`, one tick per step of the solve loop.
+- **Sample sizes**: the good-column sample is the violated size while a row
+  is violated and the satisfied size while none is, in place of upstream's
+  25. Every lane draws both, the nnz cap and the perturbation interval, in
+  that order, from an `Rng` seeded by (`base_seed`, lane)
+  (`kLaneViolatedSamples`, `kLaneSatisfiedSamples`, `kLaneNnzSamples`,
+  `kLanePerturbInterval`); lanes 11 and 12 then redraw the two sizes
+  (`kLane11*`, `kLane12*`), lanes 7 and 8 take `kWideSampling`, and lane 9
+  of an extreme hub `kHubSampling`. The perturbation interval is drawn only
+  to keep the stream in cuOpt's order.
+- **Row-scan cap**: the local-minimum scan of a violated row visits at most
+  `nnz_samples` entries from a random one, each kept with probability
+  `nnz_samples / (entries x mean column degree)` when that is below 1, and
+  takes the best move whatever its score; one that keeps nothing takes a
+  random column of the row.
+- **Degree balance** (lane 5, and lane 9 of an extreme hub): in the sample
+  and the row scan, a column of degree above
+  `max(kDegreeCapFloor, ceil(kDegreeCapPerMean x mean degree))` is skipped
+  with probability `1 - cap / degree`. The extreme-hub test
+  (`extreme_hub_model`) is one read of every nonzero, charged to the
+  dispatch's total, and runs only when a slot is lane 9 (`lane_reads_hub`),
+  skipped past the deadline.
+
+**Mapping notes**: cuOpt samples rows (`mtm_viol_samples` violated rows,
+`mtm_sat_samples` satisfied ones) and scores the columns in them; HiGHS's FJ
+keeps a good-column set, so the sizes count columns sampled from it. A
+local minimum is HiGHS's empty good set, or a sample the policy filtered to
+nothing (cuOpt: no improving sampled move). A move to the current value
+counts as an increase in the check and as a decrease in the update, as
+cuOpt's delta 0 does. The lane stream is this repo's `Rng`, seeded
+`(base_seed << 4) | lane`, not cuOpt's `pcgenerator_t(base_seed, lane)`,
+so the draws follow cuOpt's order, not its values.
+
+**Deviations** (beside the code in the patch's #367 block): upstream's
+random walk (`randomVarProbability`) stays, which cuOpt has none of, and a
+pick the tabu forbids goes on to the sample; lane 0 is vanilla FJ (cuOpt's
+draws its own sizes); cuOpt's breakthrough moves, move batching and its
+zero move to column 0 when a scan keeps nothing are not here. A sample the
+filters empty is a local minimum even at a feasible point, and with no row
+violated it takes upstream's random-column fallback, where cuOpt runs its
+satisfied-row sample under the relaxed tabu and applies nothing if that
+finds no move; upstream's random cell pick (`randomCellProbability`) skips
+the row scan's filters.
+
+### `kLaneTabuMin`, `kLaneTabuMax`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `{3, 1, 5, 3, 2, 6, 4, 3}`, `{13, 7, 21, 13, 10, 25, 17, 13}`
+- **Meaning**: cuOpt's `tabu_tenure_min` and `tabu_tenure_max` by
+  `lane % 8`; the tenure is drawn half-open from them.
+
+### `kLaneViolatedSamples`, `kLaneSatisfiedSamples`, `kLaneNnzSamples`, `kLanePerturbInterval`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `[10, 81)`, `[5, 51)`, `[1000, 20001)`, `[10, 2001)`
+- **Meaning**: every lane's draws of `mtm_viol_samples`, `mtm_sat_samples`,
+  `nnz_samples` and `perturb_interval`, in that order.
+
+### `kLane11ViolatedSamples`, `kLane11SatisfiedSamples`, `kLane12ViolatedSamples`, `kLane12SatisfiedSamples`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `[30, 101)`, `[15, 51)`, `[50, 121)`, `[25, 71)`
+- **Meaning**: lanes 11 and 12's redraws of the two sample sizes.
+
+### `kWideSampling`, `kHubSampling`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `192 / 64 / 100000`, `8 / 3 / 2000` (violated, satisfied,
+  nnz cap)
+- **Meaning**: cuOpt's fixed sizes on lanes 7 and 8, and on lane 9 of an
+  extreme hub.
+
+### `kHubDegreeFloor`, `kHubDegreePerMean`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `512`, `64`
+- **Meaning**: cuOpt's extreme hub: the largest column degree is above the
+  floor and above this many times the mean.
+
+### `kDegreeCapFloor`, `kDegreeCapPerMean`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `512`, `32`
+- **Meaning**: `degree_balance_mtm`'s cap, `max(512, ceil(32 x mean
+  degree))`, members of the patched `FeasibilityJumpSolver`.
+
 ## FJ Exchange (issue #218)
 
 cuOpt's cardinality exchange (`feasibility_jump/cpu/loop.cpp`,
@@ -2889,9 +2994,9 @@ reads each drawn group once for its members at 1 and at 0, then scores
 pairs; it is charged to FJ's effort per row entry and member read. Off, the solver is upstream's
 draw for draw. The `[FjPersonas]` line's `slots_exchange=` counts the slots.
 
-**Deviations** (beside the code in `apply_patch.cmake`): HiGHS's FJ has no
-tabu, so cuOpt's tabu filter and its age and objective tie-breaks are gone
-and the first best pair wins; scores are FJ's real-valued ones, not cuOpt's
+**Deviations** (beside the code in `apply_patch.cmake`): cuOpt's relaxed
+tabu filters the members only under a tabu lane move policy (#367), and its
+age and objective tie-breaks are gone, so the first best pair wins; scores are FJ's real-valued ones, not cuOpt's
 integer-weighted ones; a column moves only within its FJ bounds, so a
 column fixed in or out of its row is never exchanged.
 

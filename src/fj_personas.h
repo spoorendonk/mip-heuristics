@@ -247,6 +247,69 @@ constexpr bool lane_reads_objective(size_t slot) {
     return lane == 3 || lane == 9 || lane == 15;
 }
 
+// One lane's tabu and move sampling (#367; cuOpt's
+// `apply_lane_diversification`), for the patched
+// `FeasibilityJumpSolver::setMovePolicy`, whose `MovePolicy` documents each
+// field and the reading of cuOpt's row samples as HiGHS's good-column ones.
+// The default is upstream's search.  Its own type for the reason
+// `FjWeightPolicy` is.
+struct FjMovePolicy {
+    size_t tabu_min = 0;
+    size_t tabu_max = 0;
+    size_t violated_samples = 0;
+    size_t satisfied_samples = 0;
+    size_t nnz_samples = 0;
+    bool degree_balance = false;
+
+    bool operator==(const FjMovePolicy&) const = default;
+};
+
+// cuOpt's tabu tenure range per lane, by `lane % 8`, drawn half-open.
+inline constexpr std::array<size_t, 8> kLaneTabuMin = {3, 1, 5, 3, 2, 6, 4, 3};
+inline constexpr std::array<size_t, 8> kLaneTabuMax = {13, 7, 21, 13, 10, 25, 17, 13};
+
+// A sample-size range, half-open, as cuOpt's `rng.uniform` draws it.
+struct SampleRange {
+    size_t lo;
+    size_t hi;
+};
+// cuOpt's draws for every lane, and lanes 11 and 12's own: violated-row
+// samples, satisfied-row samples, the nnz cap (lanes 11 and 12 keep the
+// common one), and the perturbation interval, drawn for the stream's order.
+inline constexpr SampleRange kLaneViolatedSamples = {10, 81};
+inline constexpr SampleRange kLaneSatisfiedSamples = {5, 51};
+inline constexpr SampleRange kLaneNnzSamples = {1000, 20001};
+inline constexpr SampleRange kLanePerturbInterval = {10, 2001};
+inline constexpr SampleRange kLane11ViolatedSamples = {30, 101};
+inline constexpr SampleRange kLane11SatisfiedSamples = {15, 51};
+inline constexpr SampleRange kLane12ViolatedSamples = {50, 121};
+inline constexpr SampleRange kLane12SatisfiedSamples = {25, 71};
+// cuOpt's fixed sizes on lanes 7 and 8, and on lane 9 of an extreme hub.
+inline constexpr FjMovePolicy kWideSampling = {
+    .violated_samples = 192, .satisfied_samples = 64, .nnz_samples = 100'000};
+inline constexpr FjMovePolicy kHubSampling = {
+    .violated_samples = 8, .satisfied_samples = 3, .nnz_samples = 2000};
+
+// The move policy of slot `slot`'s lane, every worker of the slot (#367):
+// the tabu tenure range by `lane % 8` (`kLaneTabuMin`, `kLaneTabuMax`); the
+// sample sizes drawn from an `Rng` seeded by (`base_seed`, lane) in cuOpt's
+// order (`kLane*Samples`), fixed on lanes 7 and 8 (`kWideSampling`) and on
+// lane 9 of an extreme hub (`kHubSampling`); degree balance on lane 5 and on
+// lane 9 of an extreme hub.  Lane 0 is vanilla FJ, as in
+// `lane_weight_policy`: the default.
+FjMovePolicy lane_move_policy(size_t slot, bool extreme_hub, uint64_t base_seed);
+
+// Whether lane 9's policy reads `extreme_hub_model`.
+constexpr bool lane_reads_hub(size_t slot) {
+    return lane_of(slot) == 9;
+}
+
+// cuOpt's "extreme hub": the largest column degree is above 512 and above 64
+// times the mean.  One read of the row-wise column indices.
+inline constexpr double kHubDegreeFloor = 512.0;
+inline constexpr double kHubDegreePerMean = 64.0;
+bool extreme_hub_model(const ProblemView& problem);
+
 // cuOpt's "continuous objective model": a column of nonzero cost exists, at
 // least 90% of them are continuous, and they are at least 10% of the
 // columns.  One read of the costs.

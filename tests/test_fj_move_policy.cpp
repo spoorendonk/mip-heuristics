@@ -1,0 +1,371 @@
+// cuOpt's per-lane tabu and move sampling in HiGHS's vendored
+// FeasibilityJump (#367): `FeasibilityJumpSolver::setMovePolicy` as
+// `apply_patch.cmake` inserts it, and the lane table that sets it
+// (`lane_move_policy`).
+//
+// The tabu tests read the marks the solver records at each move, and the
+// filter test watches the search one step at a time: a callback at every
+// step, which sees each move as a change in a column's marks and each local
+// minimum as a weight bump.
+
+#include "core_test_support.h"
+#include "fj_personas.h"
+#include "io/HighsIO.h"
+#include "mip/feasibilityjump.hh"
+
+#include <catch2/catch_test_macros.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <set>
+#include <vector>
+
+namespace {
+
+namespace fj = external_feasibilityjump;
+using Policy = fj::FeasibilityJumpSolver::MovePolicy;
+using Marks = fj::FeasibilityJumpSolver::TabuMarks;
+
+constexpr double kTolerance = 1e-5;
+
+struct SilentLog {
+    bool output_flag = false;
+    bool log_to_console = false;
+    HighsInt log_dev_level = 0;
+    HighsLogOptions options;
+
+    SilentLog() {
+        options.output_flag = &output_flag;
+        options.log_to_console = &log_to_console;
+        options.log_dev_level = &log_dev_level;
+    }
+};
+
+struct Row {
+    fj::RowType sense;
+    double rhs;
+    std::vector<int> index;
+};
+
+// A binary model with unit coefficients, and a solver over it.
+struct Harness {
+    SilentLog log;
+    fj::FeasibilityJumpSolver solver{log.options, 0, kTolerance, kTolerance};
+    std::vector<double> start;
+
+    Harness(const std::vector<double>& cost, const std::vector<Row>& rows) {
+        for (const double c : cost) {
+            solver.addVar(fj::VarType::Integer, 0.0, 1.0, c);
+        }
+        for (const Row& r : rows) {
+            const std::vector<double> value(r.index.size(), 1.0);
+            solver.addConstraint(r.sense, r.rhs, static_cast<int>(r.index.size()), r.index.data(),
+                                 value.data(), 0);
+        }
+        start.assign(cost.size(), 0.0);
+        // A callback at every step that spends effort.
+        solver.setCallbackEffort(0);
+    }
+
+    // Runs `steps` callbacks, `each` called at every one.
+    template <class Each>
+    void run(size_t steps, Each&& each) {
+        size_t calls = 0;
+        solver.solve(start.data(), [&](fj::FJStatus) {
+            ++calls;
+            each();
+            return calls >= steps ? fj::CallbackControlFlow::Terminate
+                                  : fj::CallbackControlFlow::Continue;
+        });
+    }
+    void run(size_t steps) {
+        run(steps, [] {});
+    }
+};
+
+// Ten columns, an objective that pulls them all to 1, and rows that cap
+// pairs and never let the model be feasible: many good-column steps, and
+// local minima between them.
+const std::vector<double> kCost = {-1.0, -2.0, -1.0, -3.0, -1.0, -2.0, -1.0, -1.0, -2.0, -1.0};
+const std::vector<Row> kRows = {
+    {fj::RowType::Lte, 1.0, {0, 1, 2}}, {fj::RowType::Lte, 1.0, {2, 3, 4}},
+    {fj::RowType::Lte, 1.0, {4, 5, 6}}, {fj::RowType::Lte, 1.0, {6, 7, 8}},
+    {fj::RowType::Gte, 2.0, {8, 9, 0}}, {fj::RowType::Gte, 2.0, {1, 3, 5}},
+    {fj::RowType::Gte, 4.0, {0, 9}}};
+
+constexpr size_t kSteps = 4000;
+
+void check_same_search(Harness& a, Harness& b) {
+    a.run(kSteps);
+    b.run(kSteps);
+    CHECK(a.solver.effort() == b.solver.effort());
+    CHECK(a.solver.numWeightBumps() == b.solver.numWeightBumps());
+    const auto nrow = static_cast<int>(kRows.size());
+    for (int r = 0; r < nrow; ++r) {
+        CHECK(a.solver.constraintWeight(r) == b.solver.constraintWeight(r));
+    }
+}
+
+// Every column's marks now: the baseline a step's change is read against.
+std::vector<Marks> marks_of(const Harness& h) {
+    std::vector<Marks> marks;
+    marks.reserve(h.start.size());
+    const auto ncol = static_cast<int>(h.start.size());
+    for (int col = 0; col < ncol; ++col) {
+        marks.push_back(h.solver.tabuMarks(col));
+    }
+    return marks;
+}
+
+bool moved_up(const Marks& before, const Marks& after) {
+    return after.lastIncrease != before.lastIncrease;
+}
+bool moved_down(const Marks& before, const Marks& after) {
+    return after.lastDecrease != before.lastDecrease;
+}
+
+}  // namespace
+
+TEST_CASE("move policy: the default policy is upstream's search, draw for draw",
+          "[core][fj_move_policy]") {
+    Harness upstream(kCost, kRows);
+    Harness defaulted(kCost, kRows);
+    defaulted.solver.setMovePolicy(Policy{});
+    check_same_search(upstream, defaulted);
+    // Lane 0, and every slot with the option off, take the default.
+    CHECK(lane_move_policy(0, true, 7) == FjMovePolicy{});
+    CHECK(lane_move_policy(kLanePeriod, false, 7) == FjMovePolicy{});
+}
+
+TEST_CASE(
+    "move policy: a row-scan cap no row reaches, or degree balance with no hub, draws as "
+    "upstream",
+    "[core][fj_move_policy]") {
+    Harness upstream(kCost, kRows);
+    Harness capped(kCost, kRows);
+    // 3 entries x mean degree 2 is below the cap, so nothing is skipped and
+    // the scan starts at the row's first entry.
+    capped.solver.setMovePolicy(Policy{.nnzSamples = 1000});
+    check_same_search(upstream, capped);
+
+    Harness upstream2(kCost, kRows);
+    Harness balanced(kCost, kRows);
+    balanced.solver.setMovePolicy(Policy{.degreeBalance = true});
+    check_same_search(upstream2, balanced);
+}
+
+TEST_CASE("move policy: a tight row-scan cap changes the search", "[core][fj_move_policy]") {
+    Harness upstream(kCost, kRows);
+    Harness capped(kCost, kRows);
+    capped.solver.setMovePolicy(Policy{.nnzSamples = 1});
+    upstream.run(kSteps);
+    capped.run(kSteps);
+    CHECK(capped.solver.effort() != upstream.solver.effort());
+}
+
+TEST_CASE("move policy: a move marks its column for the tenure, its reverse for half",
+          "[core][fj_move_policy]") {
+    Harness h(kCost, kRows);
+    // [6, 7): every tenure is 6.
+    h.solver.setMovePolicy(Policy{.tabuTenureMin = 6, .tabuTenureMax = 7});
+    h.run(kSteps);
+    size_t moved = 0;
+    const auto ncol = static_cast<int>(kCost.size());
+    for (int col = 0; col < ncol; ++col) {
+        const Marks m = h.solver.tabuMarks(col);
+        const bool up = m.lastIncrease != SIZE_MAX;
+        const bool down = m.lastDecrease != SIZE_MAX;
+        if (!up && !down) {
+            continue;
+        }
+        ++moved;
+        const bool last_up = up && (!down || m.lastIncrease > m.lastDecrease);
+        if (last_up) {
+            CHECK(m.noDecreaseUntil == m.lastIncrease + 6);
+            CHECK(m.noIncreaseUntil == m.lastIncrease + 3);
+        } else {
+            CHECK(m.noIncreaseUntil == m.lastDecrease + 6);
+            CHECK(m.noDecreaseUntil == m.lastDecrease + 3);
+        }
+    }
+    CHECK(moved > 0);
+}
+
+TEST_CASE("move policy: tenures are drawn half-open from the policy's range",
+          "[core][fj_move_policy]") {
+    Harness h(kCost, kRows);
+    h.solver.setMovePolicy(Policy{.tabuTenureMin = 3, .tabuTenureMax = 13});
+    std::vector<Marks> before = marks_of(h);
+    std::set<size_t> tenures;
+    const auto ncol = static_cast<int>(kCost.size());
+    h.run(kSteps, [&] {
+        for (int col = 0; col < ncol; ++col) {
+            const Marks now = h.solver.tabuMarks(col);
+            if (moved_up(before[col], now)) {
+                tenures.insert(now.noDecreaseUntil - now.lastIncrease);
+            } else if (moved_down(before[col], now)) {
+                tenures.insert(now.noIncreaseUntil - now.lastDecrease);
+            }
+            before[col] = now;
+        }
+    });
+    REQUIRE(tenures.size() > 1);
+    CHECK(*tenures.begin() >= 3);
+    CHECK(*tenures.rbegin() <= 12);
+}
+
+TEST_CASE("move policy: no good-column step takes a move its column's tabu forbids",
+          "[core][fj_move_policy]") {
+    // `kRows` without its row no point satisfies, which leaves the search
+    // almost no improving move: the weight bumps then make good columns.
+    const std::vector<Row> rows(kRows.begin(), kRows.end() - 1);
+    Harness h(kCost, rows);
+    h.solver.setMovePolicy(Policy{.tabuTenureMin = 4, .tabuTenureMax = 5});
+    const auto ncol = static_cast<int>(kCost.size());
+    std::vector<Marks> before = marks_of(h);
+    size_t bumps = 0;
+    size_t checked = 0;
+    h.run(kSteps, [&] {
+        // Between two callbacks the solver ran one step, at the clock now.
+        const size_t clock = h.solver.currentMoveClock();
+        const bool local_minimum = h.solver.numWeightBumps() != bumps;
+        bumps = h.solver.numWeightBumps();
+        for (int col = 0; col < ncol; ++col) {
+            const Marks now = h.solver.tabuMarks(col);
+            if (!local_minimum) {
+                if (moved_up(before[col], now)) {
+                    CHECK(clock >= before[col].noIncreaseUntil);
+                    ++checked;
+                } else if (moved_down(before[col], now)) {
+                    CHECK(clock >= before[col].noDecreaseUntil);
+                    ++checked;
+                }
+            }
+            before[col] = now;
+        }
+    });
+    CHECK(checked > 50);
+}
+
+TEST_CASE("move policy: the good-column sample is the violated or satisfied size",
+          "[core][fj_move_policy]") {
+    // Row 0 holds at the zero start; row 1 does not.
+    Harness h({0.0, 0.0}, {{fj::RowType::Lte, 1.0, {0, 1}}, {fj::RowType::Gte, 1.0, {0, 1}}});
+    CHECK(h.solver.goodSampleSize() == 25);
+    h.solver.setMovePolicy(Policy{.violatedSamples = 40, .satisfiedSamples = 7});
+    // One search, to the first feasible point, one move away: a second
+    // `solve` that does not resume needs a `resetSearch` first.
+    size_t calls = 0;
+    size_t at_start = 0;
+    h.solver.solve(h.start.data(), [&](fj::FJStatus status) {
+        if (++calls == 1) {
+            at_start = h.solver.goodSampleSize();
+        }
+        return status.solution != nullptr || calls > 100 ? fj::CallbackControlFlow::Terminate
+                                                         : fj::CallbackControlFlow::Continue;
+    });
+    CHECK(at_start == 40);
+    CHECK(h.solver.goodSampleSize() == 7);
+}
+
+TEST_CASE("move policy: degree balance changes the search on a hub column",
+          "[core][fj_move_policy]") {
+    // Column 0 is in every one of 600 rows `x0 + x_i >= 1`, far above the
+    // cap of 512; its cost keeps it at 0 against them.
+    std::vector<double> cost(601, 1.0);
+    cost[0] = 1000.0;
+    std::vector<Row> rows;
+    for (int i = 1; i <= 600; ++i) {
+        rows.push_back({fj::RowType::Gte, 1.0, {0, i}});
+    }
+    Harness upstream(cost, rows);
+    Harness balanced(cost, rows);
+    balanced.solver.setMovePolicy(Policy{.degreeBalance = true});
+    upstream.run(kSteps);
+    balanced.run(kSteps);
+    CHECK((balanced.solver.effort() != upstream.solver.effort() ||
+           balanced.solver.numWeightBumps() != upstream.solver.numWeightBumps()));
+}
+
+TEST_CASE("move policy: the lane table is cuOpt's", "[core][fj_move_policy]") {
+    constexpr uint64_t kSeed = 12345;
+    for (size_t lane = 1; lane < kLanePeriod; ++lane) {
+        const FjMovePolicy p = lane_move_policy(lane, false, kSeed);
+        CAPTURE(lane);
+        CHECK(p.tabu_min == kLaneTabuMin[lane % 8]);
+        CHECK(p.tabu_max == kLaneTabuMax[lane % 8]);
+        CHECK(p.degree_balance == (lane == 5));
+        // The slot's lane is what counts, and the draw is the seed's.
+        CHECK(lane_move_policy(lane + kLanePeriod, false, kSeed) == p);
+        const auto in = [](size_t v, SampleRange r) { return v >= r.lo && v < r.hi; };
+        if (lane == 7 || lane == 8) {
+            CHECK(p.violated_samples == 192);
+            CHECK(p.satisfied_samples == 64);
+            CHECK(p.nnz_samples == 100'000);
+        } else if (lane == 11) {
+            CHECK(in(p.violated_samples, kLane11ViolatedSamples));
+            CHECK(in(p.satisfied_samples, kLane11SatisfiedSamples));
+            CHECK(in(p.nnz_samples, kLaneNnzSamples));
+        } else if (lane == 12) {
+            CHECK(in(p.violated_samples, kLane12ViolatedSamples));
+            CHECK(in(p.satisfied_samples, kLane12SatisfiedSamples));
+            CHECK(in(p.nnz_samples, kLaneNnzSamples));
+        } else {
+            CHECK(in(p.violated_samples, kLaneViolatedSamples));
+            CHECK(in(p.satisfied_samples, kLaneSatisfiedSamples));
+            CHECK(in(p.nnz_samples, kLaneNnzSamples));
+        }
+    }
+    // Lane 9 on an extreme hub: fixed sizes and degree balance; another lane
+    // ignores the hub.
+    const FjMovePolicy hub = lane_move_policy(9, true, kSeed);
+    CHECK(hub.violated_samples == 8);
+    CHECK(hub.satisfied_samples == 3);
+    CHECK(hub.nnz_samples == 2000);
+    CHECK(hub.degree_balance);
+    CHECK(lane_move_policy(3, true, kSeed) == lane_move_policy(3, false, kSeed));
+    // Lanes draw apart, and so do seeds.
+    std::set<size_t> sizes;
+    for (size_t lane = 1; lane < kLanePeriod; ++lane) {
+        sizes.insert(lane_move_policy(lane, false, kSeed).nnz_samples);
+    }
+    CHECK(sizes.size() > 5);
+    CHECK(lane_move_policy(3, false, kSeed) != lane_move_policy(3, false, kSeed + 1));
+}
+
+TEST_CASE("move policy: an extreme hub is a column above 512 and 64 times the mean",
+          "[core][fj_move_policy]") {
+    SilentLog log;
+    // `hub_col_rows` rows `x0 + x_i >= 1` over a hub column and one other each.
+    const auto star = [](HighsInt hub_col_rows) {
+        HighsLp lp;
+        lp.num_col_ = hub_col_rows + 1;
+        lp.num_row_ = hub_col_rows;
+        lp.col_cost_.assign(lp.num_col_, 1.0);
+        lp.col_lower_.assign(lp.num_col_, 0.0);
+        lp.col_upper_.assign(lp.num_col_, 1.0);
+        lp.integrality_.assign(lp.num_col_, HighsVarType::kInteger);
+        lp.row_lower_.assign(lp.num_row_, 1.0);
+        lp.row_upper_.assign(lp.num_row_, kHighsInf);
+        lp.a_matrix_.format_ = MatrixFormat::kColwise;
+        lp.a_matrix_.num_col_ = lp.num_col_;
+        lp.a_matrix_.num_row_ = lp.num_row_;
+        lp.a_matrix_.start_ = {0};
+        for (HighsInt r = 0; r < hub_col_rows; ++r) {
+            lp.a_matrix_.index_.push_back(r);
+            lp.a_matrix_.value_.push_back(1.0);
+        }
+        lp.a_matrix_.start_.push_back(hub_col_rows);
+        for (HighsInt c = 1; c <= hub_col_rows; ++c) {
+            lp.a_matrix_.index_.push_back(c - 1);
+            lp.a_matrix_.value_.push_back(1.0);
+            lp.a_matrix_.start_.push_back(hub_col_rows + c);
+        }
+        return lp;
+    };
+    const HighsLp wide = star(600);
+    const HighsLp narrow = star(500);
+    const core_test::Setup hub(wide, log.options);
+    const core_test::Setup no_hub(narrow, log.options);
+    CHECK(extreme_hub_model(hub.problem));
+    CHECK_FALSE(extreme_hub_model(no_hub.problem));
+}

@@ -358,7 +358,8 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
     const uint32_t seed = s.exec.base_seed - kBaseSeedOffset;
     SolutionSink scratch(*s.problem.integrality, 0);
     // Each slot's first attempt as the dispatch books it, with its lane's
-    // weight policy (#366).
+    // weight policy (#366) and move policy (#367; no slot is lane 9's, so
+    // the hub is never read).
     std::array<size_t, kSlots> booked{};
     for (int slot = 0; slot < kSlots; ++slot) {
         const uint32_t slot_seed = seed + static_cast<uint32_t>(slot);
@@ -367,6 +368,8 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
             FjWorker worker(s.problem, s.exec, scratch, kLarge, kLarge, slot_seed, {},
                             WorkerTrace{slot, 0});
             worker.set_weight_policy(lane_weight_policy(static_cast<size_t>(slot), false));
+            worker.set_move_policy(
+                lane_move_policy(static_cast<size_t>(slot), false, s.exec.base_seed));
             booked[slot] = worker.run_attempt(1).effort;
             continue;
         }
