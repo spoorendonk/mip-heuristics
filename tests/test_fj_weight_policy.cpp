@@ -191,6 +191,15 @@ TEST_CASE("weight policy: the first feasible point raises the objective weight t
                                 {0.0, 0.0}) == 64.0);
     // A feasible start: the floor alone.
     CHECK(weight_at_first_point(floor8, {1.0, 0.0}) == 8.0);
+
+    // Costs of 1000: cuOpt's `obj_magnitude` is 1000, so every objective
+    // weight of the policy is per 1000 of objective here.
+    Harness scaled({1000.0, 1000.0}, cover);
+    scaled.solver.setWeightPolicy(
+        {.objectiveFloor = true, .objectiveWeightFloor = 8.0, .initialObjectiveWeight = 2.0});
+    CHECK(scaled.solver.currentObjectiveWeight() == 2.0 / 1000.0);
+    scaled.run(kSteps, /*to_feasible=*/true);
+    CHECK(std::abs(scaled.solver.currentObjectiveWeight() - (12.0 / 1000.0)) < 1e-15);
 }
 
 TEST_CASE("weight policy: every improving feasible point bumps the objective weight again",

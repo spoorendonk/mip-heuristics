@@ -2733,20 +2733,31 @@ exactly what upstream does. The policy has four parts:
 
 **Mapping notes**: cuOpt's weights count its +1 bump, which here is
 `weightUpdateIncrement`: 1 at the decay of 1 every caller of this repo uses,
-and rescaled with the weights, so every constant counts increments. A local
-minimum is HiGHS FJ's empty good-move set (cuOpt: no improving sampled
-move). Donation's "first feasible point" and the gate's "improving" are
-the search's own best: `resetSearch` re-arms them, so a rebuilt or reset
-worker donates and crosses the gate again. HiGHS FJ splits a
-ranged row into two one-sided rows, each weighted on its own; cuOpt keeps
-one.
+and rescaled with the weights, so every constant counts increments. The
+objective weight's (floor, bump, cap, initial value, smoothing's decay)
+count increments per cuOpt's `obj_magnitude`, the mean |cost| over the
+columns with one: cuOpt's objective term is the weight times
+`|Δobj| / obj_magnitude`, HiGHS's the weight times `Δobj`, so the patch
+divides the policy's objective weights by that mean (`objectiveMagnitude`,
+read once by `setWeightPolicy`). A local minimum is HiGHS FJ's empty
+good-move set (cuOpt: no improving sampled move). Donation's "first
+feasible point" and the gate's "improving" are the search's own best:
+`resetSearch` re-arms them, so a rebuilt or reset worker donates and
+crosses the gate again. The gate fires where upstream records a new best,
+past its relative-improvement filter (`kMinRelativeObjectiveImprovement`),
+where cuOpt's fires on any strict improvement past
+`breakthrough_move_epsilon`.
 
 **Deviations** (beside the code in the patch's #366 block): smoothing
 replaces the whole update, the increment's decay included (cuOpt's bump has
 no decay to skip); `kSapsWeightCap` applies on the SAPS lane only (cuOpt
 caps every lane's weights, and its weight escalation is not ported); SAPS's
 rounding is kept although HiGHS's scores are not integral, so the
-trajectory is cuOpt's.
+trajectory is cuOpt's; cuOpt clamps a move's `|Δobj| / obj_magnitude` to
+`[0.25, 4]` where the move changes a row's feasibility, and takes the
+weight alone where it does not, and HiGHS's linear objective term keeps
+neither; lane 0 is vanilla FJ, the lane table's convention (#365), where
+cuOpt's lane 0 takes smoothing `0.0003` and floor 2.
 
 ### `kLaneSmoothing`
 

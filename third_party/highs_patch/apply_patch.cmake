@@ -1730,8 +1730,9 @@ if(_fj_wp_found EQUAL -1)
   // mip-heuristics (#366): cuOpt's per-lane weight policy.  cuOpt's weights
   // are in units of its +1 bump, which here is `weightUpdateIncrement`: 1 at
   // the decay of 1 every caller of this repo uses, and rescaled with the
-  // weights.  So every constant below counts increments.  The default is
-  // upstream's search, draw for draw.
+  // weights.  So every constant below counts increments, and the objective
+  // weight's count increments per `objectiveMagnitude` of objective.  The
+  // default is upstream's search, draw for draw.
   struct WeightPolicy {
     // Per local minimum, the chance the weight update is a smoothing
     // instead (`weight_smoothing_probability`).  0 draws nothing.
@@ -1762,6 +1763,16 @@ if(_fj_wp_found EQUAL -1)
   // across a resumed `solve`, which a callback can force before step 0's
   // incumbent check.
   bool startUnmoved = false;
+  // cuOpt's `obj_magnitude`, the mean |cost| over the columns with one, or
+  // 1: cuOpt's objective term is the weight times |change| / this, where
+  // HiGHS's is the weight times the change, so the policy's objective
+  // weights count increments per this much objective.  Read by
+  // `setWeightPolicy` from the columns added so far, for a policy that
+  // touches the objective weight.
+  double objectiveMagnitude = 1.0;
+  double objectiveUnit() const {
+    return weightUpdateIncrement / objectiveMagnitude;
+  }
   // cuOpt's SAPS smoothing factor and `weight_cap`; `weight_donor_samples`
   // and `weight_donation_floor`; `obj_weight_incumbent_bump` and
   // `obj_weight_incumbent_cap`.
@@ -1780,7 +1791,7 @@ if(_fj_wp_found EQUAL -1)
     set(_fj_wp_reset_new [=[
   void resetWeights() {
     for (auto& c : problem.constraints) c.weight = 1.0;
-    objectiveWeight = weightPolicy.initialObjectiveWeight;
+    objectiveWeight = weightPolicy.initialObjectiveWeight / objectiveMagnitude;
 ]=])
     set(_fj_wp_api_old [=[
   void setConstraintRhs(int idx, double rhs) {
@@ -1793,11 +1804,23 @@ if(_fj_wp_found EQUAL -1)
   }
 
   // mip-heuristics (#366): this solver's weight policy, from its next search
-  // on.  Call before a `solve` that does not resume; the objective weight
-  // starts at the policy's, and `resetWeights` restores that one too.
+  // on.  Call after the columns are added and before a `solve` that does
+  // not resume; the objective weight starts at the policy's, and
+  // `resetWeights` restores that one too.
   void setWeightPolicy(const WeightPolicy& policy) {
     weightPolicy = policy;
-    objectiveWeight = policy.initialObjectiveWeight;
+    objectiveMagnitude = 1.0;
+    if (policy.objectiveFloor || policy.initialObjectiveWeight > 0.0) {
+      double sum = 0.0;
+      size_t count = 0;
+      for (const auto& var : problem.vars) {
+        if (var.objectiveCoeff == 0.0) continue;
+        sum += std::fabs(var.objectiveCoeff);
+        count += 1;
+      }
+      if (sum > 0.0) objectiveMagnitude = sum / double(count);
+    }
+    objectiveWeight = policy.initialObjectiveWeight / objectiveMagnitude;
   }
 
   // Row `idx`'s weight, read by the next `solve` that does not resume
@@ -1953,9 +1976,10 @@ if(_fj_wp_found EQUAL -1)
                                                 1.0))
               : std::max(0.0, c.weight - unit);
     }
+    const double objUnit = objectiveUnit();
     if (objectiveWeight > 0.0 && problem.incumbentObjective >= bestObjective)
-      objectiveWeight = std::max(weightPolicy.objectiveWeightFloor * unit,
-                                 objectiveWeight - unit);
+      objectiveWeight = std::max(weightPolicy.objectiveWeightFloor * objUnit,
+                                 objectiveWeight - objUnit);
     totalEffort += problem.constraints.size();
     for (size_t i = 0; i < problem.vars.size(); i += 1) resetMoves(i);
   }
@@ -2005,7 +2029,7 @@ if(_fj_wp_found EQUAL -1)
   // `kObjectiveWeightCap` unless the point is the unmoved start, and every
   // move's objective term with it.
   void crossObjectiveFloor(bool feasibleStart) {
-    const double unit = weightUpdateIncrement;
+    const double unit = objectiveUnit();
     double weight =
         std::max(objectiveWeight, weightPolicy.objectiveWeightFloor * unit);
     if (!feasibleStart)
