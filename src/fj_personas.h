@@ -352,6 +352,9 @@ struct FjMovePolicy {
     // the worker's seed's parity.
     size_t restore_window = 0;
     double restore_degrade = 1.0;
+    // cuOpt's feasible-stall perturbation (#382),
+    // `MovePolicy::perturbInterval`.
+    size_t perturb_interval = 0;
 
     bool operator==(const FjMovePolicy&) const = default;
 };
@@ -385,7 +388,7 @@ struct SampleRange {
 };
 // cuOpt's draws for every lane, and lanes 11 and 12's own: violated-row
 // samples, satisfied-row samples, the nnz cap (lanes 11 and 12 keep the
-// common one), and the perturbation interval, drawn for the stream's order.
+// common one), and the feasible-stall perturbation's interval (#382).
 inline constexpr SampleRange kLaneViolatedSamples = {10, 81};
 inline constexpr SampleRange kLaneSatisfiedSamples = {5, 51};
 inline constexpr SampleRange kLaneNnzSamples = {1000, 20001};

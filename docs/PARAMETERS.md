@@ -3076,8 +3076,8 @@ policy draws nothing and searches exactly as upstream does. The parts:
   (`kLaneViolatedSamples`, `kLaneSatisfiedSamples`, `kLaneNnzSamples`,
   `kLanePerturbInterval`); lanes 11 and 12 then redraw the two sizes
   (`kLane11*`, `kLane12*`), lanes 7 and 8 take `kWideSampling`, and lane 9
-  of an extreme hub `kHubSampling`. The perturbation interval is drawn only
-  to keep the stream in cuOpt's order.
+  of an extreme hub `kHubSampling`. The perturbation interval is the
+  feasible-stall perturbation's (#382, below).
 - **Row-scan cap**: the local-minimum scan of a violated row visits at most
   `nnz_samples` entries from a random one, each kept with probability
   `nnz_samples / (entries x mean column degree)` when that is below 1, and
@@ -3128,6 +3128,20 @@ policy draws nothing and searches exactly as upstream does. The parts:
   feasible point, as cuOpt's is not. A point with no row violated clears the
   checkpoint; the next infeasible minimum then improves on the cleared best
   and so clears the restore count too.
+- **Feasible-stall perturbation** (#382; cuOpt's `search/escape.cpp`
+  `perturb` and `loop.cpp` `should_perturb`, every lane but 0): a step
+  that selects at a point with no row violated, more than the lane's
+  `kLanePerturbInterval` draw of steps after the step that found the
+  search's best (FJ's own gate: a feasible point improving on it by more
+  than its relative tolerance) or after the last perturbation, is a local
+  minimum: the weights move and the checkpoint resets, then the point goes
+  back to the best and `min(kPerturbEscalateCap, kPerturbVars + streak)`
+  distinct random columns with a cost are redrawn in their bounds as a
+  random kick draws them; the LHSs, moves and good set are rebuilt, and the
+  step makes its local-minimum move (no exchange). The streak counts
+  perturbations since the best. cuOpt counts steps, not local minima. The
+  best point is copied at each new best only when a perturbation interval
+  is set.
 
 **Mapping notes**: cuOpt samples rows (`mtm_viol_samples` violated rows,
 `mtm_sat_samples` satisfied ones) and scores the columns in them; HiGHS's FJ
@@ -3160,7 +3174,15 @@ the restart reads. cuOpt's soft restart reads the parity of a seed it
 draws per lane; here the FJ worker's solver seed, so a slot's first worker
 (`random_seed + slot`) restarts soft on every other slot and a rebuilt
 worker on its drawn seed's parity. The restart window's nonzeros are the
-solver's, a cutoff row's included, as the mean column degree's are.
+solver's, a cutoff row's included, as the mean column degree's are. cuOpt
+finds a perturbation step's move and then drops it; here it is not
+searched for, which changes only the draws the step takes. cuOpt shuffles
+every column with a cost and takes the first ones; here a partial
+Fisher-Yates draws the same uniform sample, from upstream's FJ `rng`. Left
+out of the perturbation: cuOpt's shared-incumbent adoption (no shared
+incumbent inside the solver; #376 is related) and its continuous and
+categorical variants, which it turns on only for an all-continuous
+objective over certified big-M geometry.
 
 ### `kLaneTabuMin`, `kLaneTabuMax`
 
@@ -3254,6 +3276,16 @@ solver's, a cutoff row's included, as the mean column degree's are.
   restart waits `4 x window x min(4, 1 + nnz / 80000)` local minima, integer
   division), and the soft restart's per-column redraw probability; members
   of the patched `FeasibilityJumpSolver`.
+
+### `kPerturbVars`, `kPerturbEscalateCap`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `2`, `24`
+- **Meaning**: cuOpt's `perturb_vars` and `perturb_escalate_cap` (#382): a
+  feasible-stall perturbation redraws `min(24, 2 + streak)` columns with a
+  cost, the streak counting perturbations since the search's best; members
+  of the patched `FeasibilityJumpSolver`. The interval is the lane's
+  `kLanePerturbInterval` draw.
 
 ## FJ Exchange (issue #218)
 

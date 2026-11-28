@@ -273,7 +273,11 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # Version 59 adds cuOpt's infeasible checkpoint restore and randomized
 # restart to the move policy (#381): `MovePolicy::restoreWindow` /
 # `restoreDegrade` / `softRestart`, and `numRestores` / `numRestarts`.
-set(PATCH_VERSION "59")
+#
+# Version 60 adds cuOpt's feasible-stall perturbation to the move policy
+# (#382): `MovePolicy::perturbInterval`, the best point kept at each new
+# best (`recordBest`), and `numPerturbs`.
+set(PATCH_VERSION "60")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -2098,11 +2102,12 @@ endif()
 # samples good columns where cuOpt's samples rows, so the reading is: one
 # good column per sampled row, `nnz_samples` capping the local-minimum row
 # scan (cuOpt's `find_mtm_move_viol(1, localmin)`).  The infeasible kicks
-# (#380; `search/escape.cpp` `infeasible_kick`) and the checkpoint restore
-# and randomized restart (#381; `track_infeasible_checkpoint`) ride on the
-# same policy.  A
-# default `MovePolicy`, or none set, draws nothing and searches exactly as
-# upstream.  Pinned by `tests/test_fj_move_policy.cpp`.
+# (#380; `search/escape.cpp` `infeasible_kick`), the checkpoint restore and
+# randomized restart (#381; `track_infeasible_checkpoint`) and the
+# feasible-stall perturbation (#382; `perturb`, `loop.cpp` `should_perturb`)
+# ride on the same policy.  A default `MovePolicy`, or none set, draws
+# nothing and searches exactly as upstream.  Pinned by
+# `tests/test_fj_move_policy.cpp`.
 file(READ "${MIP_DIR}/feasibilityjump.hh" FJ_MP)
 string(FIND "${FJ_MP}" "void setMovePolicy(" _fj_mp_found)
 if(_fj_mp_found EQUAL -1)
@@ -2160,6 +2165,14 @@ if(_fj_mp_found EQUAL -1)
     size_t restoreWindow = 0;
     double restoreDegrade = 1.0;
     bool softRestart = false;
+    // Above 0, cuOpt's feasible-stall perturbation (#382; `perturb`,
+    // `should_perturb`): a step with no row violated and more than this
+    // many steps since this search's best (or its last perturbation) is a
+    // local minimum that goes back to the best point and redraws
+    // min(`kPerturbEscalateCap`, `kPerturbVars` + streak) random objective
+    // columns in their bounds, the streak counting perturbations since the
+    // best (`perturb_interval`).
+    size_t perturbInterval = 0;
   };
   // One column's tabu marks, in `moveClock` steps; `size_t(-1)` for a
   // direction it never moved in.
@@ -2223,6 +2236,19 @@ if(_fj_mp_found EQUAL -1)
   static constexpr size_t kRestartScaleMax = 4;
   static constexpr size_t kRestartMultiple = 4;
   static constexpr double kSoftRestartFraction = 0.3;
+  // cuOpt's feasible-stall perturbation (#382): `iterations_since_best` (in
+  // steps, cuOpt's iterations), `perturb_streak`, `h_best_assignment`
+  // (empty before a best, and with no perturbation set), the objective
+  // columns it draws from (`h_objective_vars`, in index order at each fresh
+  // search) and this search's perturbations.
+  size_t stepsSinceBest = 0;
+  size_t perturbStreak = 0;
+  std::vector<double> bestAssignment;
+  std::vector<uint32_t> objectiveVars;
+  size_t nPerturbs = 0;
+  // cuOpt's `perturb_vars` and `perturb_escalate_cap`.
+  static constexpr size_t kPerturbVars = 2;
+  static constexpr size_t kPerturbEscalateCap = 24;
 ]=])
     set(_fj_mp_api_old [=[
   double currentObjectiveWeight() const { return objectiveWeight; }
@@ -2233,8 +2259,8 @@ if(_fj_mp_found EQUAL -1)
   // mip-heuristics (#367): this solver's move policy, from its next search
   // on.  Call after the columns and rows are added and before a `solve`
   // that does not resume; it clears the tabu marks, the clock, the kicks'
-  // progress (#380) and the checkpoint with its restore and restart counts
-  // (#381).
+  // progress (#380), the checkpoint with its restore and restart counts
+  // (#381) and the perturbation's best, streak and count (#382).
   void setMovePolicy(const MovePolicy& policy) {
     movePolicy = policy;
     const size_t nVars = problem.vars.size();
@@ -2260,15 +2286,20 @@ if(_fj_mp_found EQUAL -1)
     kickPicks.clear();
     kickPicks.reserve(std::max(size_t{1}, policy.kickVars));
     if (policy.restoreWindow > 0) checkpoint.reserve(nVars);
+    if (policy.perturbInterval > 0) {
+      bestAssignment.reserve(nVars);
+      objectiveVars.reserve(nVars);
+    }
     clearMoveState();
   }
 
-  // Read by the tests (#367, #380, #381): the clock, a column's marks, the
-  // good-column sample size the next step takes, this search's kicks (all,
-  // and the directed ones that found a column, with the last of those), its
-  // checkpoint restores and randomized restarts, and a column's current
-  // value.
+  // Read by the tests (#367, #380, #381, #382): the clock, a column's marks,
+  // the good-column sample size the next step takes, this search's kicks
+  // (all, and the directed ones that found a column, with the last of
+  // those), its checkpoint restores, randomized restarts and perturbations,
+  // and a column's current value.
   size_t currentMoveClock() const { return moveClock; }
+  size_t numPerturbs() const { return nPerturbs; }
   size_t numRestores() const { return nRestores; }
   size_t numRestarts() const { return nRestarts; }
   size_t numKicks() const { return nKicks; }
@@ -2304,7 +2335,17 @@ if(_fj_mp_found EQUAL -1)
 ]=])
     set(_fj_mp_clock_new [=[
       moveClock += 1;  // mip-heuristics (#367)
+      stepsSinceBest += 1;  // mip-heuristics (#382)
       uint32_t var = selectVariable();
+]=])
+    # cuOpt's incumbent gate (`update.hpp`) records the best point and
+    # clears the steps since it and the perturbation streak (#382).
+    set(_fj_mp_best_old [=[
+          bestObjective = problem.incumbentObjective;
+]=])
+    set(_fj_mp_best_new [=[
+          bestObjective = problem.incumbentObjective;
+          recordBest();  // mip-heuristics (#382)
 ]=])
     # The periodic exchange asked whether the good set was non-empty, which
     # was whether selection skipped the local-minimum branch; a filtered
@@ -2352,7 +2393,9 @@ if(_fj_mp_found EQUAL -1)
     set(_fj_mp_sample_new [=[
   uint32_t selectScalarVariable() {
     stepAtLocalMinimum = false;  // mip-heuristics (#367)
-    if (!goodVarsSet.empty()) {
+    // mip-heuristics (#382): a perturbation step is a local minimum.
+    const bool perturbing = perturbDue();
+    if (!perturbing && !goodVarsSet.empty()) {
       // mip-heuristics (#367): the random walk is upstream's, which cuOpt
       // has none of; under tabu, a forbidden pick goes on to the sample.
       if (std::uniform_real_distribution<double>(0., 1.)(rng) <
@@ -2390,6 +2433,16 @@ if(_fj_mp_found EQUAL -1)
     stepAtLocalMinimum = true;  // mip-heuristics (#367)
     updateWeights();
     trackInfeasibleProgress();  // mip-heuristics (#380)
+    if (perturbing) perturb();  // mip-heuristics (#382)
+]=])
+    # cuOpt runs no 2-opt on a perturbation step (#382).
+    set(_fj_mp_lmexchange_old [=[
+    if (!exchangeSeen.empty() && tryExchange(0.0)) return kExchangeMoved;
+]=])
+    set(_fj_mp_lmexchange_new [=[
+    // mip-heuristics (#382): none on a perturbation step, as cuOpt's.
+    if (!perturbing && !exchangeSeen.empty() && tryExchange(0.0))
+      return kExchangeMoved;
 ]=])
     set(_fj_mp_scan_old [=[
       double bestScore = -std::numeric_limits<double>::infinity();
@@ -2418,8 +2471,8 @@ if(_fj_mp_found EQUAL -1)
     return filtersMoves() || movePolicy.nnzSamples > 0;
   }
 
-  // The clock, the tabu marks, the kicks' progress and the checkpoint, as a
-  // fresh search's.
+  // The clock, the tabu marks, the kicks' progress, the checkpoint and the
+  // perturbation's state, as a fresh search's.
   void clearMoveState() {
     moveClock = 0;
     std::fill(tabuLastIncrease.begin(), tabuLastIncrease.end(), SIZE_MAX);
@@ -2433,6 +2486,16 @@ if(_fj_mp_found EQUAL -1)
     lastDirected = DirectedKick{UINT_MAX, UINT_MAX, 0.0, 0.0};
     nRestores = 0;
     nRestarts = 0;
+    stepsSinceBest = 0;
+    perturbStreak = 0;
+    bestAssignment.clear();
+    nPerturbs = 0;
+    objectiveVars.clear();
+    if (movePolicy.perturbInterval > 0) {
+      for (size_t idx = 0; idx < problem.vars.size(); ++idx)
+        if (problem.vars[idx].objectiveCoeff != 0.0)
+          objectiveVars.push_back(uint32_t(idx));
+    }
   }
 
   // cuOpt's `reset_infeasible_checkpoint`.  It leaves the restore count,
@@ -2549,6 +2612,65 @@ if(_fj_mp_found EQUAL -1)
     resetCheckpoint();
     restoresSinceImprove = 0;
     nRestarts += 1;
+  }
+
+  // cuOpt's incumbent gate (#382): a new best clears the steps since it and
+  // the streak, and, with a perturbation set, is kept to go back to.
+  void recordBest() {
+    stepsSinceBest = 0;
+    perturbStreak = 0;
+    if (movePolicy.perturbInterval == 0) return;
+    bestAssignment = problem.incumbentAssignment;
+    totalEffort += bestAssignment.size();
+  }
+
+  // cuOpt's `should_perturb`: no row violated and more steps since the best
+  // than the interval.  The count restarts here, so the next perturbation
+  // waits a full interval.  cuOpt finds this step's move first and then
+  // drops it; it is not searched for here, a reading that changes only
+  // which draws the step takes.
+  bool perturbDue() {
+    if (movePolicy.perturbInterval == 0 ||
+        !problem.violatedConstraints.empty() ||
+        stepsSinceBest <= movePolicy.perturbInterval)
+      return false;
+    stepsSinceBest = 0;
+    return true;
+  }
+
+  // cuOpt's `perturb`, after the weights move and the checkpoint resets:
+  // back to the best point, then min(`kPerturbEscalateCap`, max(1,
+  // `kPerturbVars` + streak)) distinct random objective columns, each
+  // redrawn as a random kick draws (`randomValue`), and the LHSs, moves and
+  // good set rebuilt; the step goes on to its local-minimum move.  cuOpt
+  // shuffles every objective column and takes the first ones; a partial
+  // Fisher-Yates over `objectiveVars` draws the same uniform ordered sample,
+  // and in place, so the next one starts from this order.  Left out (#382):
+  // cuOpt's shared-incumbent adoption, and its continuous (radius-bounded,
+  // objective-directed) and categorical variants, which it turns on only on
+  // an all-continuous objective over certified big-M geometry.
+  void perturb() {
+    if (!bestAssignment.empty()) {
+      problem.incumbentAssignment = bestAssignment;
+      totalEffort += bestAssignment.size();
+    }
+    // Local copies: `std::min` and `std::max` bind by reference, which
+    // would odr-use the C++11 members that have no out-of-class definition.
+    const size_t cap = kPerturbEscalateCap;
+    const size_t base = kPerturbVars;
+    const size_t kick = std::min(cap, std::max(size_t{1}, base + perturbStreak));
+    const size_t nObj = objectiveVars.size();
+    const size_t picks = std::min(kick, nObj);
+    for (size_t i = 0; i < picks; ++i)
+      std::swap(objectiveVars[i], objectiveVars[i + rng() % (nObj - i)]);
+    for (size_t i = 0; i < picks; ++i) {
+      const uint32_t idx = objectiveVars[i];
+      problem.incumbentAssignment[idx] = randomValue(idx);
+    }
+    totalEffort += picks;
+    perturbStreak += 1;
+    nPerturbs += 1;
+    rebuildFromAssignment();
   }
 
   // The LHSs, violated rows, objective, moves and good set from
@@ -2782,7 +2904,7 @@ if(_fj_mp_found EQUAL -1)
 
   Problem(double equalityTolerance, double violationTolerance)
 ]=])
-    foreach(_a member api reset clock periodic sample scan move exchange exdoc tolerance)
+    foreach(_a member api reset clock best periodic sample lmexchange scan move exchange exdoc tolerance)
         string(FIND "${FJ_MP}" "${_fj_mp_${_a}_old}" _fj_mp_${_a}_at)
         if(_fj_mp_${_a}_at EQUAL -1)
             message(FATAL_ERROR

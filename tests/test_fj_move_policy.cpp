@@ -1,5 +1,5 @@
-// cuOpt's per-lane tabu, move sampling and infeasible kicks in HiGHS's
-// vendored FeasibilityJump (#367, #380): `FeasibilityJumpSolver::
+// cuOpt's per-lane tabu, move sampling and escapes in HiGHS's vendored
+// FeasibilityJump (#367, #380, #381, #382): `FeasibilityJumpSolver::
 // setMovePolicy` as `apply_patch.cmake` inserts it, and the lane table that
 // sets it (`lane_move_policy`).
 //
@@ -376,6 +376,9 @@ TEST_CASE("move policy: the lane table is cuOpt's", "[core][fj_move_policy]") {
         constexpr std::array<double, 8> kDegrade = {1.12, 1.04, 1.20, 1.12, 1.06, 1.25, 1.15, 1.12};
         CHECK(p.restore_window == kRestart[policy]);
         CHECK(p.restore_degrade == kDegrade[policy]);
+        // cuOpt's `perturb_interval` draw (#382).
+        CHECK(p.perturb_interval >= 10);
+        CHECK(p.perturb_interval < 2001);
         // The slot's lane is what counts, and the draw is the seed's.
         CHECK(lane_move_policy(lane + kLanePeriod, false, kSeed) == p);
         const auto in = [](size_t v, SampleRange r) { return v >= r.lo && v < r.hi; };
@@ -831,4 +834,129 @@ TEST_CASE("move policy: a reset search restores as a fresh one", "[core][fj_move
     CHECK(reused.solver.effort() == fresh.solver.effort());
     CHECK(reused.solver.numRestores() == fresh.solver.numRestores());
     CHECK(reused.solver.numRestarts() == fresh.solver.numRestarts());
+}
+
+namespace {
+
+// Twelve integers in [0, 3]: eight with a cost, pulled up against a
+// capacity, and four without, two of which a row keeps off 0.  Feasible, and
+// the search stalls at its feasible points (#382).
+const std::vector<double> kKnapCost = {-3.0, -2.0, -4.0, -1.0, -5.0, -2.0,
+                                       -3.0, -2.0, 0.0,  0.0,  0.0,  0.0};
+const std::vector<Row> kKnapRows = {{fj::RowType::Lte,
+                                     10.0,
+                                     {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11},
+                                     {3.0, 2.0, 4.0, 1.0, 5.0, 2.0, 3.0, 2.0, 1.0, 1.0, 1.0, 1.0}},
+                                    {fj::RowType::Gte, 1.0, {8, 9}}};
+constexpr double kKnapUb = 3.0;
+
+bool satisfies(const std::vector<Row>& rows, const std::vector<double>& x) {
+    return std::ranges::all_of(rows,
+                               [&](const Row& r) { return violation_of(r, x) <= kTolerance; });
+}
+
+}  // namespace
+
+TEST_CASE("move policy: perturbations fall on cuOpt's schedule, from the best point",
+          "[core][fj_move_policy]") {
+    // An independent reading of `should_perturb` and `perturb`: a step that
+    // selects at a point with no row violated, more than the interval after
+    // the step that found the best or the last perturbation, perturbs; the
+    // point it leaves is the best but for at most min(24, 2 + streak)
+    // objective columns and the step's one move.
+    constexpr size_t kInterval = 5;
+    Harness h(kKnapCost, kKnapRows, kKnapUb);
+    h.solver.setMovePolicy(Policy{.perturbInterval = kInterval});
+    std::vector<double> best;
+    std::vector<double> before;
+    std::optional<size_t> last_clock;
+    size_t anchor = 0;
+    size_t streak = 0;
+    size_t perturbs = 0;
+    size_t widest = 0;
+    size_t max_streak = 0;
+    size_t calls = 0;
+    h.solver.solve(h.start.data(), [&](fj::FJStatus status) {
+        ++calls;
+        const size_t clock = h.solver.currentMoveClock();
+        const std::vector<double> now = values_of(h);
+        if (last_clock && clock != *last_clock) {
+            // Step `clock` selected at `before` and left `now`.
+            REQUIRE(clock == *last_clock + 1);
+            const bool due = satisfies(kKnapRows, before) && clock - anchor > kInterval;
+            const size_t n = h.solver.numPerturbs();
+            CHECK(n == perturbs + (due ? 1 : 0));
+            if (n > perturbs) {
+                REQUIRE(best.size() == now.size());
+                const size_t kick = std::min<size_t>(24, 2 + streak);
+                size_t off = 0;
+                size_t off_free = 0;
+                for (size_t col = 0; col < now.size(); ++col) {
+                    if (now[col] != best[col]) {
+                        ++off;
+                        off_free += kKnapCost[col] == 0.0 ? 1 : 0;
+                    }
+                }
+                CHECK(off <= kick + 1);
+                CHECK(off_free <= 1);
+                widest = std::max(widest, off);
+                anchor = clock;
+                ++streak;
+                max_streak = std::max(max_streak, streak);
+            }
+            perturbs = n;
+        }
+        if (status.solution != nullptr) {
+            best = now;
+            anchor = clock;
+            streak = 0;
+        }
+        last_clock = clock;
+        before = now;
+        return calls >= kSteps ? fj::CallbackControlFlow::Terminate
+                               : fj::CallbackControlFlow::Continue;
+    });
+    CHECK(perturbs > 2);
+    // The streak widens the kick past `kPerturbVars` and the move.
+    CHECK(max_streak > 2);
+    CHECK(widest > 3);
+}
+
+TEST_CASE("move policy: no perturbation while a row is violated", "[core][fj_move_policy]") {
+    // `kRows` is never feasible: the shortest interval leaves the search
+    // upstream's, draw for draw.
+    Harness upstream(kCost, kRows);
+    Harness perturbing(kCost, kRows);
+    perturbing.solver.setMovePolicy(Policy{.perturbInterval = 1});
+    check_same_search(upstream, perturbing);
+    CHECK(perturbing.solver.numPerturbs() == 0);
+}
+
+TEST_CASE("move policy: a feasible stall perturbs and changes the search",
+          "[core][fj_move_policy]") {
+    Harness upstream(kKnapCost, kKnapRows, kKnapUb);
+    Harness perturbing(kKnapCost, kKnapRows, kKnapUb);
+    perturbing.solver.setMovePolicy(Policy{.perturbInterval = 10});
+    upstream.run(kSteps);
+    perturbing.run(kSteps);
+    CHECK(upstream.solver.numPerturbs() == 0);
+    CHECK(perturbing.solver.numPerturbs() > 0);
+    CHECK(perturbing.solver.effort() != upstream.solver.effort());
+}
+
+TEST_CASE("move policy: a reset search perturbs as a fresh one", "[core][fj_move_policy]") {
+    const Policy policy{.perturbInterval = 5};
+    Harness fresh(kKnapCost, kKnapRows, kKnapUb);
+    Harness reused(kKnapCost, kKnapRows, kKnapUb);
+    fresh.solver.setMovePolicy(policy);
+    reused.solver.setMovePolicy(policy);
+    reused.run(kSteps);
+    REQUIRE(reused.solver.numPerturbs() > 0);
+    reused.solver.resetWeights();
+    reused.solver.resetSearch(0);
+    CHECK(reused.solver.numPerturbs() == 0);
+    fresh.run(kSteps);
+    reused.run(kSteps);
+    CHECK(reused.solver.effort() == fresh.solver.effort());
+    CHECK(reused.solver.numPerturbs() == fresh.solver.numPerturbs());
 }

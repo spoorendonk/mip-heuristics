@@ -1387,9 +1387,8 @@ FjMovePolicy lane_move_policy(size_t slot, bool extreme_hub, uint64_t base_seed)
     p.violated_samples = draw(kLaneViolatedSamples);
     p.satisfied_samples = draw(kLaneSatisfiedSamples);
     p.nnz_samples = draw(kLaneNnzSamples);
-    // cuOpt's `perturb_interval`, drawn here so lanes 11 and 12 redraw from
-    // where cuOpt's do; the perturbation that reads it is not ported (#368).
-    static_cast<void>(draw(kLanePerturbInterval));
+    // cuOpt's `perturb_interval` (#382), before lanes 11 and 12 redraw.
+    p.perturb_interval = draw(kLanePerturbInterval);
     const auto take_sizes = [&](const FjMovePolicy& fixed) {
         p.violated_samples = fixed.violated_samples;
         p.satisfied_samples = fixed.satisfied_samples;

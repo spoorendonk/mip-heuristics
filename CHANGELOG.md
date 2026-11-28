@@ -156,6 +156,12 @@ linked from each entry.
   cuOpt's restart can never fire as written; this follows its evident
   intent, recorded as a deviation in `docs/PARAMETERS.md`. A default run is
   unchanged: the option stays off.
+- **FJ's lanes perturb a stalled feasible search** (#382, part of #368):
+  with `mip_heuristic_fj_personas` on, a worker on any lane but 0 that sits
+  at a feasible point more than its lane's interval (cuOpt's draw, 10 to
+  2000 steps) after its best goes back to that best and redraws a few
+  random columns with a cost, more on each perturbation since the best, up
+  to 24. A default run is unchanged: the option stays off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper
