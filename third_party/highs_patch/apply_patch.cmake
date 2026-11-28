@@ -242,7 +242,13 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # Version 52 rewords `mip_heuristic_fj_personas` and
 # `mip_heuristic_fj_exchange` for FJ's lane table (#365): every FJ slot,
 # long-lived ones included, is cuOpt's lane `slot % 16`.
-set(PATCH_VERSION "52")
+#
+# Version 53 inserts cuOpt's per-lane weight policy into `feasibilityjump.hh`
+# (#366): `FeasibilityJumpSolver::setWeightPolicy` (smoothing, SAPS, weight
+# donation, the objective-weight floor and initial weight), and
+# `setConstraintWeight` / `constraintWeight` / `currentObjectiveWeight` /
+# `numWeightBumps`.  With no policy set the solver is upstream's.
+set(PATCH_VERSION "53")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -1696,6 +1702,321 @@ if(_fj_re_found EQUAL -1)
     message(STATUS "Applied reusable-model patch to feasibilityjump.hh")
 else()
     message(STATUS "Reusable-model patch already applied to feasibilityjump.hh, skipping")
+endif()
+
+# --- FeasibilityJump: cuOpt's per-lane weight policy (#366) ---
+# cuOpt gives each CPU FJ lane its own weight dynamics (`portfolio.cpp`
+# `apply_lane_diversification`; `search/score.hpp` `update_weights`,
+# `smooth_weights`, `donate_row_weight`; `search/update.hpp`'s incumbent
+# gate; `loop.cpp`'s feasible start).  `setWeightPolicy` carries one lane's:
+# smoothing at a local minimum, SAPS's multiplicative bump, weight donation
+# before the first feasible point, and the objective weight's floor, bump
+# and initial value.  A default `WeightPolicy`, or none set, draws nothing
+# and computes exactly what upstream does.  The weight accessors are for the
+# tests and for a caller that hands a search learned weights (#376).
+# Pinned by `tests/test_fj_weight_policy.cpp`.
+file(READ "${MIP_DIR}/feasibilityjump.hh" FJ_WP)
+string(FIND "${FJ_WP}" "void setWeightPolicy(" _fj_wp_found)
+if(_fj_wp_found EQUAL -1)
+    set(_fj_wp_member_old [=[
+  double weightUpdateDecay;
+  double weightUpdateIncrement = 1.0;
+]=])
+    set(_fj_wp_member_new [=[
+  double weightUpdateDecay;
+  double weightUpdateIncrement = 1.0;
+
+ public:
+  // mip-heuristics (#366): cuOpt's per-lane weight policy.  cuOpt's weights
+  // are in units of its +1 bump, which here is `weightUpdateIncrement`: 1 at
+  // the decay of 1 every caller of this repo uses, and rescaled with the
+  // weights.  So every constant below counts increments.  The default is
+  // upstream's search, draw for draw.
+  struct WeightPolicy {
+    // Per local minimum, the chance the weight update is a smoothing
+    // instead (`weight_smoothing_probability`).  0 draws nothing.
+    double smoothingProbability = 0.0;
+    // Above 0, SAPS: a violated row's weight becomes
+    // `round(max(w + 1, sapsMultiplier * w))`, capped at `kSapsWeightCap`,
+    // and smoothing pulls a satisfied row toward 1 by `kSapsSmoothing`
+    // (`use_multiplicative_weights`, `saps_multiplier`).  0: upstream's +1.
+    double sapsMultiplier = 0.0;
+    // Before the first feasible point, each violated row's bump is taken
+    // from a satisfied neighbour row (`use_weight_donation`).
+    bool donation = false;
+    // The first feasible point sets the objective weight to
+    // `min(kObjectiveWeightCap, max(w, floor) + kObjectiveWeightBump)`, a
+    // feasible start to `max(w, floor)`; smoothing decays it to no less than
+    // the floor (`objective_weight_floor`).  Off: upstream's.
+    bool objectiveFloor = false;
+    double objectiveWeightFloor = 0.0;
+    // The objective weight a search starts from, upstream's 0
+    // (`h_objective_weight`'s lane value).
+    double initialObjectiveWeight = 0.0;
+  };
+
+ private:
+  WeightPolicy weightPolicy;
+  // cuOpt's SAPS smoothing factor and `weight_cap`; `weight_donor_samples`
+  // and `weight_donation_floor`; `obj_weight_incumbent_bump` and
+  // `obj_weight_incumbent_cap`.
+  static constexpr double kSapsSmoothing = 0.8;
+  static constexpr double kSapsWeightCap = 1.0e5;
+  static constexpr size_t kDonorSamples = 4;
+  static constexpr double kDonationFloor = 1.0;
+  static constexpr double kObjectiveWeightBump = 4.0;
+  static constexpr double kObjectiveWeightCap = 64.0;
+]=])
+    set(_fj_wp_reset_old [=[
+  void resetWeights() {
+    for (auto& c : problem.constraints) c.weight = 1.0;
+    objectiveWeight = 0.0;
+]=])
+    set(_fj_wp_reset_new [=[
+  void resetWeights() {
+    for (auto& c : problem.constraints) c.weight = 1.0;
+    objectiveWeight = weightPolicy.initialObjectiveWeight;
+]=])
+    set(_fj_wp_api_old [=[
+  void setConstraintRhs(int idx, double rhs) {
+    problem.constraints[idx].rhs = rhs;
+  }
+]=])
+    set(_fj_wp_api_new [=[
+  void setConstraintRhs(int idx, double rhs) {
+    problem.constraints[idx].rhs = rhs;
+  }
+
+  // mip-heuristics (#366): this solver's weight policy, from its next search
+  // on.  Call before a `solve` that does not resume; the objective weight
+  // starts at the policy's, and `resetWeights` restores that one too.
+  void setWeightPolicy(const WeightPolicy& policy) {
+    weightPolicy = policy;
+    objectiveWeight = policy.initialObjectiveWeight;
+  }
+
+  // Row `idx`'s weight, read by the next `solve` that does not resume
+  // (#366, #376); `resetWeights` puts it back to 1.
+  void setConstraintWeight(int idx, double weight) {
+    problem.constraints[idx].weight = weight;
+  }
+  double constraintWeight(int idx) const {
+    return problem.constraints[idx].weight;
+  }
+  double currentObjectiveWeight() const { return objectiveWeight; }
+  // Local minima this search reached, each a weight update or a smoothing.
+  size_t numWeightBumps() const { return nBumps; }
+]=])
+    set(_fj_wp_cross_old [=[
+          effortAtLastImprovement = totalEffort;
+          bestObjective = problem.incumbentObjective;
+]=])
+    set(_fj_wp_cross_new [=[
+          effortAtLastImprovement = totalEffort;
+          // mip-heuristics (#366): cuOpt's incumbent gate, at this search's
+          // first feasible point; a start that is feasible gets the floor
+          // alone (`loop.cpp`).
+          if (weightPolicy.objectiveFloor &&
+              bestObjective == std::numeric_limits<double>::infinity())
+            crossObjectiveFloor(!resume && step == 0);
+          bestObjective = problem.incumbentObjective;
+]=])
+    set(_fj_wp_smooth_old [=[
+    nBumps += 1;
+    bool rescaleAllWeights = false;
+    size_t dt = 0;
+]=])
+    set(_fj_wp_smooth_new [=[
+    nBumps += 1;
+    // mip-heuristics (#366): cuOpt's smoothing replaces the update, the
+    // increment's decay included (cuOpt's bump has none).
+    if (weightPolicy.smoothingProbability > 0.0 &&
+        std::uniform_real_distribution<double>(0., 1.)(rng) <=
+            weightPolicy.smoothingProbability) {
+      smoothWeights();
+      return;
+    }
+    bool rescaleAllWeights = false;
+    size_t dt = 0;
+]=])
+    set(_fj_wp_bump_old [=[
+        auto& constraint = problem.constraints[cIdx];
+        constraint.weight += weightUpdateIncrement;
+        if (constraint.weight > 1.0e20) rescaleAllWeights = true;
+]=])
+    set(_fj_wp_bump_new [=[
+        auto& constraint = problem.constraints[cIdx];
+        // mip-heuristics (#366): upstream's increment, or SAPS's.
+        const double increment = rowWeightIncrement(constraint.weight);
+        constraint.weight += increment;
+        if (constraint.weight > 1.0e20) rescaleAllWeights = true;
+]=])
+    set(_fj_wp_diff_old [=[
+            double diff = weightUpdateIncrement *
+                          (constraint.score(candidateLhs) -
+                           constraint.score(constraint.incumbentLhs));
+            move.score += diff;
+          });
+
+          updateGoodMoves(cell.idx);
+        }
+      }
+    }
+]=])
+    set(_fj_wp_diff_new [=[
+            double diff = increment *
+                          (constraint.score(candidateLhs) -
+                           constraint.score(constraint.incumbentLhs));
+            move.score += diff;
+          });
+
+          updateGoodMoves(cell.idx);
+        }
+        // mip-heuristics (#366): cuOpt donates only before this search's
+        // first feasible point.
+        if (weightPolicy.donation &&
+            bestObjective == std::numeric_limits<double>::infinity())
+          dt += donateRowWeight(cIdx, increment);
+      }
+    }
+]=])
+    set(_fj_wp_helpers_old [=[
+      for (auto& c : problem.constraints) c.weight *= 1.0e-20;
+      dt += problem.constraints.size();
+
+      for (size_t i = 0; i < problem.vars.size(); i += 1) resetMoves(i);
+    }
+
+    totalEffort += dt;
+  }
+]=])
+    set(_fj_wp_helpers_new [=[
+      for (auto& c : problem.constraints) c.weight *= 1.0e-20;
+      dt += problem.constraints.size();
+
+      for (size_t i = 0; i < problem.vars.size(); i += 1) resetMoves(i);
+    }
+
+    totalEffort += dt;
+  }
+
+  // mip-heuristics (#366): the weight policy's steps.
+
+  // A violated row's bump: upstream's increment, or SAPS's
+  // `round(max(w + 1, m w))` capped at `kSapsWeightCap`, less `w`.  cuOpt
+  // rounds because its scores are integral; the rounding is kept, as the
+  // trajectory is cuOpt's.
+  double rowWeightIncrement(double weight) const {
+    const double unit = weightUpdateIncrement;
+    if (weightPolicy.sapsMultiplier <= 0.0) return unit;
+    const double units = weight / unit;
+    const double next = std::min(
+        kSapsWeightCap,
+        std::round(std::max(units + 1.0, weightPolicy.sapsMultiplier * units)));
+    return unit * next - weight;
+  }
+
+  // cuOpt's `smooth_weights`: every satisfied row's weight down by 1 to no
+  // less than 0, or under SAPS toward 1 by `kSapsSmoothing`, rounded; and
+  // the objective weight down by 1 to no less than the floor while the
+  // incumbent is no better than this search's best.  Every move is scored
+  // again, as a rescale does.
+  void smoothWeights() {
+    const double unit = weightUpdateIncrement;
+    for (auto& c : problem.constraints) {
+      if (c.violatedIdx != -1) continue;
+      c.weight =
+          weightPolicy.sapsMultiplier > 0.0
+              ? unit * std::max(1.0, std::round((c.weight / unit - 1.0) *
+                                                    kSapsSmoothing +
+                                                1.0))
+              : std::max(0.0, c.weight - unit);
+    }
+    if (objectiveWeight > 0.0 && problem.incumbentObjective >= bestObjective)
+      objectiveWeight = std::max(weightPolicy.objectiveWeightFloor * unit,
+                                 objectiveWeight - unit);
+    totalEffort += problem.constraints.size();
+    for (size_t i = 0; i < problem.vars.size(); i += 1) resetMoves(i);
+  }
+
+  // cuOpt's `donate_row_weight`: of `kDonorSamples` rows, each one of a
+  // random column's rows for a random column of row `cIdx`, the heaviest
+  // satisfied one that keeps `kDonationFloor` after giving `delta` gives
+  // it, and its columns' moves are scored again.  Returns the effort.
+  size_t donateRowWeight(uint32_t cIdx, double delta) {
+    const std::vector<IdxCoeff>& row = problem.constraints[cIdx].coeffs;
+    size_t dt = kDonorSamples;
+    if (row.empty()) return dt;
+    const double donorMinimum = kDonationFloor * weightUpdateIncrement + delta;
+    int64_t donor = -1;
+    double donorWeight = 0.0;
+    for (size_t sample = 0; sample < kDonorSamples; sample += 1) {
+      const std::vector<IdxCoeff>& column =
+          problem.vars[row[rng() % row.size()].idx].coeffs;
+      if (column.empty()) continue;
+      const uint32_t candidate = column[rng() % column.size()].idx;
+      const Constraint& c = problem.constraints[candidate];
+      if (candidate == cIdx || c.violatedIdx != -1) continue;
+      if (c.weight < donorMinimum) continue;
+      if (donor >= 0 && c.weight <= donorWeight) continue;
+      donor = candidate;
+      donorWeight = c.weight;
+    }
+    if (donor < 0) return dt;
+    Constraint& d = problem.constraints[donor];
+    d.weight -= delta;
+    dt += d.coeffs.size();
+    for (auto& cell : d.coeffs) {
+      forEachMove(cell.idx, [&](Move& move) {
+        double candidateLhs =
+            d.incumbentLhs +
+            cell.coeff * (move.value - problem.incumbentAssignment[cell.idx]);
+        move.score -=
+            delta * (d.score(candidateLhs) - d.score(d.incumbentLhs));
+      });
+      updateGoodMoves(cell.idx);
+    }
+    return dt;
+  }
+
+  // cuOpt's incumbent gate: the objective weight to `max(w, floor)`, plus
+  // `kObjectiveWeightBump` up to `kObjectiveWeightCap` unless the start was
+  // feasible, and every move's objective term with it.
+  void crossObjectiveFloor(bool feasibleStart) {
+    const double unit = weightUpdateIncrement;
+    double weight =
+        std::max(objectiveWeight, weightPolicy.objectiveWeightFloor * unit);
+    if (!feasibleStart)
+      weight = std::min(kObjectiveWeightCap * unit,
+                        weight + kObjectiveWeightBump * unit);
+    const double delta = weight - objectiveWeight;
+    objectiveWeight = weight;
+    if (delta == 0.0) return;
+    totalEffort += problem.vars.size();
+    for (size_t varIdx = 0; varIdx < problem.vars.size(); varIdx += 1) {
+      forEachMove(varIdx, [&](Move& move) {
+        // -= to align objective minimization with score maximization
+        move.score -= delta * problem.vars[varIdx].objectiveCoeff *
+                      (move.value - problem.incumbentAssignment[varIdx]);
+      });
+      updateGoodMoves(varIdx);
+    }
+  }
+]=])
+    foreach(_a member reset api cross smooth bump diff helpers)
+        string(FIND "${FJ_WP}" "${_fj_wp_${_a}_old}" _fj_wp_${_a}_at)
+        if(_fj_wp_${_a}_at EQUAL -1)
+            message(FATAL_ERROR
+                "feasibilityjump.hh patch failed: the #366 anchor '${_a}' no "
+                "longer matches (upstream reformat?). Re-anchor the block. "
+                "${CLEAN_REBUILD}")
+        endif()
+        string(REPLACE "${_fj_wp_${_a}_old}" "${_fj_wp_${_a}_new}" FJ_WP "${FJ_WP}")
+    endforeach()
+    file(WRITE "${MIP_DIR}/feasibilityjump.hh" "${FJ_WP}")
+    message(STATUS "Applied weight-policy patch to feasibilityjump.hh")
+else()
+    message(STATUS "Weight-policy patch already applied to feasibilityjump.hh, skipping")
 endif()
 
 # Note: upstream's standalone `feasibilityJump()` is *not* patched to charge

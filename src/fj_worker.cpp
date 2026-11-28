@@ -24,6 +24,21 @@ using external_feasibilityjump::FJStatus;
 using external_feasibilityjump::RowType;
 using external_feasibilityjump::VarType;
 
+namespace {
+
+FeasibilityJumpSolver::WeightPolicy to_solver_policy(const FjWeightPolicy& p) {
+    FeasibilityJumpSolver::WeightPolicy out;
+    out.smoothingProbability = p.smoothing;
+    out.sapsMultiplier = p.saps;
+    out.donation = p.donation;
+    out.objectiveFloor = p.objective_floor;
+    out.objectiveWeightFloor = p.floor;
+    out.initialObjectiveWeight = p.initial_objective_weight;
+    return out;
+}
+
+}  // namespace
+
 struct FjWorker::Impl {
     FeasibilityJumpSolver solver;
     std::vector<double> col_value;
@@ -74,6 +89,7 @@ void FjWorker::reset(std::span<const double> start, uint32_t seed, size_t total_
     base_.finished = problem_.degenerate() || (initialized_ && !impl_) || cutoff_kind_changed;
     first_solve_done_ = false;
     if (impl_) {
+        impl_->solver.setWeightPolicy(to_solver_policy(weight_policy_));
         impl_->solver.resetWeights();
         impl_->solver.resetSearch(static_cast<int>(seed_));
     }
@@ -115,6 +131,11 @@ void FjWorker::build_model() {
     // per-row scratch from the rows present.
     add_cutoff_row();
     add_exchange_groups();
+    impl_->solver.setWeightPolicy(to_solver_policy(weight_policy_));
+}
+
+void FjWorker::set_weight_policy(const FjWeightPolicy& policy) {
+    weight_policy_ = policy;
 }
 
 bool FjWorker::add_columns() {

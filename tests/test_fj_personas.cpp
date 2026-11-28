@@ -310,9 +310,10 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
     // x0 + x1 >= 1 and x0 + x1 <= 0 over binaries: a covering row, and no
     // feasible point, so nothing reaches the pool and every slot's first
     // attempt is the same whatever the threads do.  Covering is lane 3, so
-    // four slots.  A search total of one unit lets each slot that starts
-    // before the first attempt ends build its worker and run that attempt
-    // alone, so the dispatch's effort is the structure pass plus the first
+    // four slots.  A search total of one unit past the structure pass and
+    // lane 3's read of the costs (#366) lets each slot that starts before the
+    // first attempt ends build its worker and run that attempt alone, so the
+    // dispatch's effort is that pass and that read plus the first
     // attempts of the slots that built one: slots 0 to 2's, computed here by
     // workers built as `fj::run` builds them, and slot 3's, its start's
     // charge alone, since that fills the one-unit cap.  This pins the pass
@@ -333,7 +334,7 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
     REQUIRE(lane_persona(structure, s.problem.nnz, 3) == FjPersona::kCovering);
 
     constexpr size_t kLarge = size_t{1} << 40;
-    const HeuristicBudget budget{.total = s.problem.nnz + 1,
+    const HeuristicBudget budget{.total = s.problem.nnz + static_cast<size_t>(s.problem.ncol) + 1,
                                  .per_worker = kLarge,
                                  .attempt_cap = kLarge,
                                  .stale = kLarge,
@@ -348,11 +349,13 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
 
     const uint32_t seed = s.exec.base_seed - kBaseSeedOffset;
     SolutionSink scratch(*s.problem.integrality, 0);
-    // Each slot's first attempt as the dispatch books it.
+    // Each slot's first attempt as the dispatch books it, with its lane's
+    // weight policy (#366).
     std::array<size_t, kSlots> booked{};
     for (int slot = 0; slot + 1 < kSlots; ++slot) {
         FjWorker worker(s.problem, s.exec, scratch, kLarge, kLarge,
                         seed + static_cast<uint32_t>(slot), {}, WorkerTrace{slot, 0});
+        worker.set_weight_policy(lane_weight_policy(static_cast<size_t>(slot), false));
         booked[slot] = worker.run_attempt(1).effort;
     }
     booked[3] = start_effort;
@@ -361,7 +364,9 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
     SolutionSink sink(*s.problem.integrality, 0);
     StartLog log;
     const DispatchOutcome outcome = fj::run(s.problem, budget, s.exec, sink);
-    size_t expected = s.problem.nnz;
+    // The structure pass, and lane 3's read of the costs.
+    REQUIRE(lane_reads_objective(3));
+    size_t expected = s.problem.nnz + static_cast<size_t>(s.problem.ncol);
     for (const fj::WorkerStartForTest& start : log.starts) {
         REQUIRE_FALSE(start.rebuild);
         expected += booked[static_cast<size_t>(start.slot)];

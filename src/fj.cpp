@@ -42,8 +42,10 @@ struct FjState {
     WorkerTrace trace;
     // The start the slot's first worker takes (#206); rebuilds ignore it.
     FjPersona persona = FjPersona::kSeeded;
-    // Every worker of the slot searches with the exchange (#218).
+    // Every worker of the slot searches with the exchange (#218), and with
+    // its lane's weight policy (#366).
     bool exchange = false;
+    FjWeightPolicy weights;
     // `run_until_stopped`'s lane plan and first start, built with the slot
     // and booked by its first attempt.
     StartCharge pending;
@@ -60,7 +62,11 @@ struct Lanes {
     size_t first = 0;
     std::vector<FjPersona> persona;
     std::vector<uint8_t> exchange;
-    // The detection pass's charge (#326): one read of every nonzero.
+    // `continuous_objective_model`, read for the lanes' weight policy (#366)
+    // only if a slot in the range is one of `lane_reads_objective`'s.
+    bool continuous_objective = false;
+    // The detection pass's charge (#326), one read of every nonzero, and the
+    // objective's, one read of every cost.
     size_t effort = 0;
     bool detected = false;
 };
@@ -75,8 +81,14 @@ Lanes plan_lanes(const ProblemView& problem, const HeuristicBudget& budget,
                (budget.fj_exchange && is_exchange_slot(slot));
     };
     bool needed = false;
-    for (size_t slot = first; slot < first + count && !needed; ++slot) {
-        needed = lane_needs_pass(slot);
+    bool reads_objective = false;
+    for (size_t slot = first; slot < first + count; ++slot) {
+        needed = needed || lane_needs_pass(slot);
+        reads_objective = reads_objective || (budget.fj_personas && lane_reads_objective(slot));
+    }
+    if (reads_objective && !exec.past_deadline()) {
+        out.continuous_objective = continuous_objective_model(problem);
+        out.effort += static_cast<size_t>(problem.ncol);
     }
     // `kPersonaNnzLimit` bounds the pass for the exchange as well: it is one
     // pass, charged to FJ's effort, and not cut short by the deadline, which
@@ -85,7 +97,7 @@ Lanes plan_lanes(const ProblemView& problem, const HeuristicBudget& budget,
         return out;
     }
     out.structure = detect_structure(problem);
-    out.effort = problem.nnz;
+    out.effort += problem.nnz;
     out.detected = true;
     for (size_t i = 0; i < count; ++i) {
         const size_t slot = first + i;
@@ -132,7 +144,10 @@ FjState make_state(const ExecutionContext& exec, const HeuristicBudget& budget, 
     return FjState{.initial_seed = random_seed_opp + static_cast<uint32_t>(worker_idx),
                    .trace = WorkerTrace{.worker = worker_idx, .lane = lane},
                    .persona = lanes.persona[i],
-                   .exchange = lanes.exchange[i] != 0};
+                   .exchange = lanes.exchange[i] != 0,
+                   .weights = budget.fj_personas
+                                  ? lane_weight_policy(slot, lanes.continuous_objective)
+                                  : FjWeightPolicy{}};
 }
 
 // An attempt of at most `run_cap` that first books `start`.  A start the
@@ -231,6 +246,7 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
     state.worker = std::make_unique<FjWorker>(
         problem, exec, sink, per_worker, budget.worker_stale, seed, std::move(start), state.trace,
         std::numeric_limits<double>::infinity(), exchange_rows);
+    state.worker->set_weight_policy(state.weights);
     return charge;
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "fj_personas.h"
 #include "heuristic_context.h"
 #include "structure.h"
 #include "worker_base.h"
@@ -92,6 +93,12 @@ public:
     // holds (#323).
     void hold_to_budget(bool hold = true) { hold_to_budget_ = hold; }
 
+    // The weight policy of this worker's searches (#366; the lane table's
+    // `lane_weight_policy`), taken when FJ's model is built, at the first
+    // attempt, and at every `reset`.  The default, which a worker starts
+    // with, is upstream FJ's.
+    void set_weight_policy(const FjWeightPolicy& policy);
+
     // Test hook (#323): FJ models built in this process so far, so a test
     // can tell a reset worker from a rebuilt one.
     [[nodiscard]] static size_t models_built();
@@ -136,6 +143,7 @@ private:
     uint32_t seed_;
     double cutoff_;
     const std::span<const ExactKRow> exchange_rows_;
+    FjWeightPolicy weight_policy_;
     std::vector<double> best_found_;
     double best_found_objective_ = std::numeric_limits<double>::infinity();
 

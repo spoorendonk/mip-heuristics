@@ -127,6 +127,92 @@ constexpr bool is_exchange_slot(size_t slot) {
     return lane == 1 || lane == 7 || lane == 11 || lane == 15;
 }
 
+// One lane's weight dynamics (#366; cuOpt's `apply_lane_diversification`),
+// for the patched `FeasibilityJumpSolver::setWeightPolicy`, whose
+// `WeightPolicy` documents each field.  The default is upstream's search.
+struct FjWeightPolicy {
+    double smoothing = 0.0;
+    double saps = 0.0;
+    bool donation = false;
+    bool objective_floor = false;
+    double floor = 0.0;
+    double initial_objective_weight = 0.0;
+
+    bool operator==(const FjWeightPolicy&) const = default;
+};
+
+// cuOpt's smoothing probability per local minimum, by `lane % 8`.
+inline constexpr std::array<double, 8> kLaneSmoothing = {0.0003, 0.0,    0.001, 0.003,
+                                                         0.0001, 0.0006, 0.002, 0.0003};
+// cuOpt's lane 6: SAPS's multiplier, and its own smoothing probability.
+inline constexpr double kSapsMultiplier = 1.3;
+inline constexpr double kSapsSmoothingProbability = 0.01;
+// cuOpt's post-crossing objective-weight floor, by `lane % 4`, where no
+// lane-specific one applies.
+inline constexpr std::array<double, 4> kLaneObjectiveFloor = {2.0, 8.0, 32.0, 1.0};
+
+// The weight policy of slot `slot`'s lane, every worker of the slot (#366):
+// smoothing by `lane % 8` (`kLaneSmoothing`), SAPS on lane 6, donation on
+// lanes 5, 13 and 14, the objective floor (32, 8, 16, 8 on lanes 1, 4, 5,
+// 15, else `kLaneObjectiveFloor`), and, on a model whose objective is
+// continuous (`continuous_objective_model`), an initial objective weight of
+// 4, 8 and 16 on lanes 3, 9 and 15.  Lane 0 is vanilla FJ: the default.
+constexpr FjWeightPolicy lane_weight_policy(size_t slot, bool continuous_objective) {
+    const size_t lane = lane_of(slot);
+    if (lane == 0) {
+        return {};
+    }
+    FjWeightPolicy p{.smoothing = kLaneSmoothing[lane % 8], .objective_floor = true};
+    if (lane == 6) {
+        p.saps = kSapsMultiplier;
+        p.smoothing = kSapsSmoothingProbability;
+    }
+    // cuOpt's `lane % 8 == 5 || lane % 8 == 6`, with lanes 6 and 7 forced off.
+    p.donation = lane == 5 || lane == 13 || lane == 14;
+    switch (lane) {
+        case 1:
+            p.floor = 32.0;
+            break;
+        case 4:
+        case 15:
+            p.floor = 8.0;
+            break;
+        case 5:
+            p.floor = 16.0;
+            break;
+        default:
+            p.floor = kLaneObjectiveFloor[lane % 4];
+    }
+    if (continuous_objective) {
+        switch (lane) {
+            case 3:
+                p.initial_objective_weight = 4.0;
+                break;
+            case 9:
+                p.initial_objective_weight = 8.0;
+                break;
+            case 15:
+                p.initial_objective_weight = 16.0;
+                break;
+            default:
+                break;
+        }
+    }
+    return p;
+}
+
+// Whether the lanes with an initial objective weight read
+// `continuous_objective_model`: 3, 9 and 15.
+constexpr bool lane_reads_objective(size_t slot) {
+    const size_t lane = lane_of(slot);
+    return lane == 3 || lane == 9 || lane == 15;
+}
+
+// cuOpt's "continuous objective model": a column of nonzero cost exists, at
+// least 90% of them are continuous, and they are at least 10% of the
+// columns.  One read of the costs.
+bool continuous_objective_model(const ProblemView& problem);
+
 // FJ's own start for a column with no point to take: its lower bound, else
 // its upper, else 0.  `FjWorker` and the personas share it.
 inline double fj_bound_start(double lower, double upper) {

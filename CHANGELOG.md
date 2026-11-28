@@ -88,6 +88,14 @@ linked from each entry.
   long-lived FJ slots too, each slot its own lane. `[HeurSol]` gains
   `lane=` (`-1` with the table off). A default run is unchanged: both
   options stay off.
+- **FJ's lanes carry cuOpt's per-lane weight policy** (#366, part of #312):
+  with `mip_heuristic_fj_personas` on, every worker of a slot searches with
+  its lane's weight dynamics — smoothing at a local minimum, SAPS on lane
+  6, weight donation on lanes 5, 13 and 14 before the first feasible
+  point, and an objective-weight floor and bump at it, with a raised
+  initial objective weight on lanes 3, 9 and 15 of continuous-objective
+  models. Lane 0 stays vanilla FJ. A default run is unchanged: the option
+  stays off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper

@@ -302,6 +302,20 @@ FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot) {
     return covering ? FjPersona::kCovering : FjPersona::kSeeded;
 }
 
+bool continuous_objective_model(const ProblemView& problem) {
+    // Integer arithmetic, as cuOpt's `10 c >= 9 n` and `10 n >= ncol`.
+    int64_t objective_cols = 0;
+    int64_t continuous = 0;
+    for (HighsInt col = 0; col < problem.ncol; ++col) {
+        if ((*problem.col_cost)[col] != 0.0) {
+            ++objective_cols;
+            continuous += (*problem.integrality)[col] == HighsVarType::kContinuous ? 1 : 0;
+        }
+    }
+    return objective_cols > 0 && 10 * continuous >= 9 * objective_cols &&
+           10 * objective_cols >= int64_t{problem.ncol};
+}
+
 void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
                       const RowStructure& structure, std::vector<double>& start,
                       StartBudget& budget) {

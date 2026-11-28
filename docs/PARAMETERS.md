@@ -2606,7 +2606,8 @@ row sum.
 - **Default**: `false`
 - **Meaning**: `HeuristicBudget::fj_personas`, read by `fj::run` and
   `fj::run_until_stopped`: each FJ slot's first worker starts as its lane
-  (`lane_persona`, `apply_lane_start`).
+  (`lane_persona`, `apply_lane_start`), and every worker of the slot
+  searches with its lane's weight policy (`lane_weight_policy`, #366).
 
 ### `kLanePersonas`
 
@@ -2693,6 +2694,100 @@ row sum.
   lane reads the LP solution `fpr_lp`'s arms read (`lp_ptr`), so no LP is
   solved for it — the root's at the first dive, a dive node's at later
   ones.
+
+## FJ Lane Weight Policy (issue #366)
+
+With `mip_heuristic_fj_personas` on, every worker of an FJ slot searches
+with its lane's weight dynamics, cuOpt's `apply_lane_diversification`
+(`feasibility_jump/cpu/portfolio.cpp`; `search/score.hpp`
+`update_weights`, `smooth_weights`, `donate_row_weight`;
+`search/update.hpp`'s incumbent gate). `lane_weight_policy` builds the
+lane's `FjWeightPolicy`; `FjWorker::set_weight_policy` hands it to the
+patched `FeasibilityJumpSolver::setWeightPolicy` at each build and reset.
+Lane 0 is vanilla FJ, and a default policy draws nothing and computes
+exactly what upstream does. The policy has four parts:
+
+- **Smoothing**: at a local minimum, with the lane's probability
+  (`kLaneSmoothing`), the weight update is a smoothing instead: every
+  satisfied row's weight down by one unit to no less than 0, and the
+  objective weight down by one unit to no less than the floor while the
+  incumbent is no better than the search's best.
+- **SAPS** (lane 6): a violated row's weight becomes
+  `round(max(w + 1, kSapsMultiplier · w))`, capped at `kSapsWeightCap`, and
+  smoothing (probability `kSapsSmoothingProbability`) pulls a satisfied
+  row toward 1 by `kSapsSmoothing`.
+- **Donation** (lanes 5, 13, 14): before the search's first feasible point,
+  each violated row's bump is taken from the heaviest satisfied row among
+  `kDonorSamples` sampled through its columns that keeps `kDonationFloor`.
+- **Objective floor** (every lane but 0): at the search's first feasible
+  point the objective weight becomes `max(w, floor)` plus
+  `kObjectiveWeightBump`, at most `kObjectiveWeightCap`; a feasible start
+  gets the floor alone. The floor is 32, 8, 16 and 8 on lanes 1, 4, 5 and
+  15, else `kLaneObjectiveFloor`. On a model whose objective is continuous
+  (`continuous_objective_model`: some cost is nonzero, at least 90% of those
+  columns are continuous, and they are at least 10% of the columns), lanes 3,
+  9 and 15 start the objective weight at 4, 8 and 16 instead of 0. That test
+  is one read of the costs, charged to the dispatch's total, and runs only
+  when a slot is one of those lanes (`lane_reads_objective`), skipped past
+  the deadline.
+
+**Mapping notes**: cuOpt's weights count its +1 bump, which here is
+`weightUpdateIncrement`: 1 at the decay of 1 every caller of this repo uses,
+and rescaled with the weights, so every constant counts increments. A local
+minimum is HiGHS FJ's empty good-move set (cuOpt: no improving sampled
+move). "First feasible point" is the search's own: `resetSearch` re-arms
+it, so a rebuilt or reset worker crosses the gate again. HiGHS FJ splits a
+ranged row into two one-sided rows, each weighted on its own; cuOpt keeps
+one.
+
+**Deviations** (beside the code in the patch's #366 block): smoothing
+replaces the whole update, the increment's decay included (cuOpt's bump has
+no decay to skip); `kSapsWeightCap` applies on the SAPS lane only (cuOpt
+caps every lane's weights, and its weight escalation is not ported); SAPS's
+rounding is kept although HiGHS's scores are not integral, so the
+trajectory is cuOpt's.
+
+### `kLaneSmoothing`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `{0.0003, 0, 0.001, 0.003, 0.0001, 0.0006, 0.002, 0.0003}`
+- **Meaning**: cuOpt's `weight_smoothing_probability` per local minimum, by
+  `lane % 8`. 0 draws nothing.
+
+### `kSapsMultiplier`, `kSapsSmoothingProbability`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1.3`, `0.01`
+- **Meaning**: cuOpt's lane 6: `saps_multiplier`, and the lane's own
+  smoothing probability in place of `kLaneSmoothing`.
+
+### `kLaneObjectiveFloor`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `{2, 8, 32, 1}`
+- **Meaning**: cuOpt's `objective_weight_floor` by `lane % 4`, where no
+  lane-specific floor (lanes 1, 4, 5, 15) applies.
+
+### `kSapsSmoothing`, `kSapsWeightCap`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `0.8`, `1e5`
+- **Meaning**: SAPS's smoothing factor toward 1 and cuOpt's `weight_cap`,
+  members of the patched `FeasibilityJumpSolver`.
+
+### `kDonorSamples`, `kDonationFloor`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `4`, `1`
+- **Meaning**: cuOpt's `weight_donor_samples` and `weight_donation_floor`:
+  rows sampled for a donor, and the weight a donor keeps after giving.
+
+### `kObjectiveWeightBump`, `kObjectiveWeightCap`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `4`, `64`
+- **Meaning**: cuOpt's `obj_weight_incumbent_bump` and
+  `obj_weight_incumbent_cap`, applied at the search's first feasible point.
 
 ## FJ Exchange (issue #218)
 
