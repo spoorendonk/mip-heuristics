@@ -130,6 +130,8 @@ constexpr bool is_exchange_slot(size_t slot) {
 // One lane's weight dynamics (#366; cuOpt's `apply_lane_diversification`),
 // for the patched `FeasibilityJumpSolver::setWeightPolicy`, whose
 // `WeightPolicy` documents each field.  The default is upstream's search.
+// Its own type, not the solver's, so this header and its constexpr lane
+// table stay free of `feasibilityjump.hh`; `FjWorker` maps it across.
 struct FjWeightPolicy {
     double smoothing = 0.0;
     double saps = 0.0;

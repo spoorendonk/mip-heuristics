@@ -278,9 +278,10 @@ DispatchOutcome run(const ProblemView& problem, const HeuristicBudget& budget,
     // precompute variable orders ahead of it and therefore can (#117).
     // The lane plan above (#206, #365) is the one exception, and not worth a
     // bail: one O(nnz) classification pass, only with
-    // `mip_heuristic_fj_personas` or `mip_heuristic_fj_exchange` on, skipped
-    // past the deadline, and charged to this dispatch, out of its total
-    // (#326).  The lane starts themselves run in `build_worker`, behind
+    // `mip_heuristic_fj_personas` or `mip_heuristic_fj_exchange` on, and one
+    // O(ncol) read of the costs when a slot is on lane 3, 9 or 15 (#366),
+    // each skipped past the deadline and charged to this dispatch, out of
+    // its total (#326).  The lane starts themselves run in `build_worker`, behind
     // the gate, charged to the slot's first attempt, and stop at the
     // deadline.  This does not touch the narrower standing caveat that once
     // construction has begun nothing bounds it — the deadline is polled

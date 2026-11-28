@@ -193,6 +193,46 @@ TEST_CASE("weight policy: the first feasible point raises the objective weight t
     CHECK(weight_at_first_point(floor8, {1.0, 0.0}) == 8.0);
 }
 
+TEST_CASE("weight policy: every improving feasible point bumps the objective weight again",
+          "[core][fj_weight_policy]") {
+    // min -x - y - z over x + y + z <= 3, from the feasible all-zeros start:
+    // the start takes the floor alone, and each improving point after it
+    // the floor's bump, as cuOpt's incumbent gate does.
+    Harness h({-1.0, -1.0, -1.0}, {{fj::RowType::Lte, 3.0, {0, 1, 2}}});
+    h.solver.setWeightPolicy({.objectiveFloor = true, .objectiveWeightFloor = 8.0});
+    std::vector<double> weights;
+    h.solver.solve(h.start.data(), [&](fj::FJStatus status) {
+        if (status.solution != nullptr) {
+            weights.push_back(h.solver.currentObjectiveWeight());
+        }
+        return weights.size() >= 3 ? fj::CallbackControlFlow::Terminate
+                                   : fj::CallbackControlFlow::Continue;
+    });
+    CHECK(weights == std::vector<double>{8.0, 12.0, 16.0});
+}
+
+TEST_CASE("weight policy: a feasible start resumed before its first check gets the floor alone",
+          "[core][fj_weight_policy]") {
+    // The callback before step 0's incumbent check ends the first `solve`;
+    // the resumed one still finds the start unmoved.
+    Harness h({1.0, 1.0}, {{fj::RowType::Gte, 1.0, {0, 1}}});
+    h.start = {1.0, 0.0};
+    h.solver.setWeightPolicy({.objectiveFloor = true, .objectiveWeightFloor = 8.0});
+    h.solver.solve(h.start.data(),
+                   [](fj::FJStatus /*status*/) { return fj::CallbackControlFlow::Terminate; });
+    REQUIRE(h.solver.currentObjectiveWeight() == 0.0);
+    bool found = false;
+    h.solver.solve(
+        h.start.data(),
+        [&](fj::FJStatus status) {
+            found = found || status.solution != nullptr;
+            return found ? fj::CallbackControlFlow::Terminate : fj::CallbackControlFlow::Continue;
+        },
+        /*resume=*/true);
+    REQUIRE(found);
+    CHECK(h.solver.currentObjectiveWeight() == 8.0);
+}
+
 TEST_CASE("weight policy: the initial objective weight starts every search",
           "[core][fj_weight_policy]") {
     const std::vector<Row> cover = {{fj::RowType::Gte, 1.0, {0, 1}}};

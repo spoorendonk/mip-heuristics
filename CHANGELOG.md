@@ -92,7 +92,8 @@ linked from each entry.
   with `mip_heuristic_fj_personas` on, every worker of a slot searches with
   its lane's weight dynamics — smoothing at a local minimum, SAPS on lane
   6, weight donation on lanes 5, 13 and 14 before the first feasible
-  point, and an objective-weight floor and bump at it, with a raised
+  point, and an objective-weight floor and bump at each improving feasible
+  point, with a raised
   initial objective weight on lanes 3, 9 and 15 of continuous-objective
   models. Lane 0 stays vanilla FJ. A default run is unchanged: the option
   stays off.

@@ -2719,10 +2719,10 @@ exactly what upstream does. The policy has four parts:
 - **Donation** (lanes 5, 13, 14): before the search's first feasible point,
   each violated row's bump is taken from the heaviest satisfied row among
   `kDonorSamples` sampled through its columns that keeps `kDonationFloor`.
-- **Objective floor** (every lane but 0): at the search's first feasible
-  point the objective weight becomes `max(w, floor)` plus
-  `kObjectiveWeightBump`, at most `kObjectiveWeightCap`; a feasible start
-  gets the floor alone. The floor is 32, 8, 16 and 8 on lanes 1, 4, 5 and
+- **Objective floor** (every lane but 0): at each improving feasible point
+  the objective weight becomes `max(w, floor)` plus `kObjectiveWeightBump`,
+  at most `kObjectiveWeightCap` (cuOpt's incumbent gate); a feasible start,
+  the point `init` set before any move, gets the floor alone. The floor is 32, 8, 16 and 8 on lanes 1, 4, 5 and
   15, else `kLaneObjectiveFloor`. On a model whose objective is continuous
   (`continuous_objective_model`: some cost is nonzero, at least 90% of those
   columns are continuous, and they are at least 10% of the columns), lanes 3,
@@ -2735,8 +2735,9 @@ exactly what upstream does. The policy has four parts:
 `weightUpdateIncrement`: 1 at the decay of 1 every caller of this repo uses,
 and rescaled with the weights, so every constant counts increments. A local
 minimum is HiGHS FJ's empty good-move set (cuOpt: no improving sampled
-move). "First feasible point" is the search's own: `resetSearch` re-arms
-it, so a rebuilt or reset worker crosses the gate again. HiGHS FJ splits a
+move). Donation's "first feasible point" and the gate's "improving" are
+the search's own best: `resetSearch` re-arms them, so a rebuilt or reset
+worker donates and crosses the gate again. HiGHS FJ splits a
 ranged row into two one-sided rows, each weighted on its own; cuOpt keeps
 one.
 
@@ -2787,7 +2788,7 @@ trajectory is cuOpt's.
 - **File**: `third_party/highs_patch/apply_patch.cmake`
 - **Default**: `4`, `64`
 - **Meaning**: cuOpt's `obj_weight_incumbent_bump` and
-  `obj_weight_incumbent_cap`, applied at the search's first feasible point.
+  `obj_weight_incumbent_cap`, applied at each improving feasible point.
 
 ## FJ Exchange (issue #218)
 

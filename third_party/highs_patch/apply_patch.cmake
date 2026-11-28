@@ -1744,7 +1744,7 @@ if(_fj_wp_found EQUAL -1)
     // Before the first feasible point, each violated row's bump is taken
     // from a satisfied neighbour row (`use_weight_donation`).
     bool donation = false;
-    // The first feasible point sets the objective weight to
+    // Each improving feasible point sets the objective weight to
     // `min(kObjectiveWeightCap, max(w, floor) + kObjectiveWeightBump)`, a
     // feasible start to `max(w, floor)`; smoothing decays it to no less than
     // the floor (`objective_weight_floor`).  Off: upstream's.
@@ -1757,6 +1757,11 @@ if(_fj_wp_found EQUAL -1)
 
  private:
   WeightPolicy weightPolicy;
+  // Whether the search is still at the point `init` started it from, no
+  // move made: a feasible point found then is a feasible start.  Kept
+  // across a resumed `solve`, which a callback can force before step 0's
+  // incumbent check.
+  bool startUnmoved = false;
   // cuOpt's SAPS smoothing factor and `weight_cap`; `weight_donor_samples`
   // and `weight_donation_floor`; `obj_weight_incumbent_bump` and
   // `obj_weight_incumbent_cap`.
@@ -1813,13 +1818,27 @@ if(_fj_wp_found EQUAL -1)
 ]=])
     set(_fj_wp_cross_new [=[
           effortAtLastImprovement = totalEffort;
-          // mip-heuristics (#366): cuOpt's incumbent gate, at this search's
-          // first feasible point; a start that is feasible gets the floor
-          // alone (`loop.cpp`).
-          if (weightPolicy.objectiveFloor &&
-              bestObjective == std::numeric_limits<double>::infinity())
-            crossObjectiveFloor(!resume && step == 0);
+          // mip-heuristics (#366): cuOpt's incumbent gate, at every
+          // improving feasible point; a start that is feasible gets the
+          // floor alone (`loop.cpp`).
+          if (weightPolicy.objectiveFloor) crossObjectiveFloor(startUnmoved);
           bestObjective = problem.incumbentObjective;
+]=])
+    set(_fj_wp_init_old [=[
+    problem.resetIncumbent(initialValues);
+    jumpMove.init(problem);
+]=])
+    set(_fj_wp_init_new [=[
+    problem.resetIncumbent(initialValues);
+    jumpMove.init(problem);
+    startUnmoved = true;  // mip-heuristics (#366)
+]=])
+    set(_fj_wp_move_old [=[
+      if (var != kExchangeMoved) doVariableMove(var);
+]=])
+    set(_fj_wp_move_new [=[
+      startUnmoved = false;  // mip-heuristics (#366)
+      if (var != kExchangeMoved) doVariableMove(var);
 ]=])
     set(_fj_wp_smooth_old [=[
     nBumps += 1;
@@ -1910,10 +1929,12 @@ if(_fj_wp_found EQUAL -1)
     const double unit = weightUpdateIncrement;
     if (weightPolicy.sapsMultiplier <= 0.0) return unit;
     const double units = weight / unit;
+    // `double(...)`: a prvalue, so C++11 odr-uses no `static constexpr`.
     const double next = std::min(
-        kSapsWeightCap,
+        double(kSapsWeightCap),
         std::round(std::max(units + 1.0, weightPolicy.sapsMultiplier * units)));
-    return unit * next - weight;
+    // A weight handed in above the cap (`setConstraintWeight`) stays put.
+    return std::max(0.0, unit * next - weight);
   }
 
   // cuOpt's `smooth_weights`: every satisfied row's weight down by 1 to no
@@ -1979,9 +2000,10 @@ if(_fj_wp_found EQUAL -1)
     return dt;
   }
 
-  // cuOpt's incumbent gate: the objective weight to `max(w, floor)`, plus
-  // `kObjectiveWeightBump` up to `kObjectiveWeightCap` unless the start was
-  // feasible, and every move's objective term with it.
+  // cuOpt's incumbent gate, at each improving feasible point: the objective
+  // weight to `max(w, floor)`, plus `kObjectiveWeightBump` up to
+  // `kObjectiveWeightCap` unless the point is the unmoved start, and every
+  // move's objective term with it.
   void crossObjectiveFloor(bool feasibleStart) {
     const double unit = weightUpdateIncrement;
     double weight =
@@ -2003,7 +2025,7 @@ if(_fj_wp_found EQUAL -1)
     }
   }
 ]=])
-    foreach(_a member reset api cross smooth bump diff helpers)
+    foreach(_a member reset api cross init move smooth bump diff helpers)
         string(FIND "${FJ_WP}" "${_fj_wp_${_a}_old}" _fj_wp_${_a}_at)
         if(_fj_wp_${_a}_at EQUAL -1)
             message(FATAL_ERROR
