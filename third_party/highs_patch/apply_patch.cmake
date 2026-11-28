@@ -2147,6 +2147,14 @@ if(_fj_mp_found EQUAL -1)
     size_t noIncreaseUntil;
     size_t noDecreaseUntil;
   };
+  // A directed kick that found its column (#380): the row it drew, and the
+  // column's value before and after.
+  struct DirectedKick {
+    uint32_t row;
+    uint32_t var;
+    double from;
+    double to;
+  };
 
  private:
   MovePolicy movePolicy;
@@ -2170,6 +2178,8 @@ if(_fj_mp_found EQUAL -1)
   double bestInfeasibleSeverity = std::numeric_limits<double>::infinity();
   size_t itersSinceInfeasibleImprove = 0;
   size_t nKicks = 0;
+  size_t nDirectedKicks = 0;
+  DirectedKick lastDirected = DirectedKick{UINT_MAX, UINT_MAX, 0.0, 0.0};
   // A random kick's picks, drawn before any is applied (#380).
   std::vector<std::pair<uint32_t, double>> kickPicks;
   // cuOpt's `randomize_variable` bound clamp.
@@ -2183,7 +2193,8 @@ if(_fj_mp_found EQUAL -1)
 
   // mip-heuristics (#367): this solver's move policy, from its next search
   // on.  Call after the columns and rows are added and before a `solve`
-  // that does not resume; it clears the tabu marks and the clock.
+  // that does not resume; it clears the tabu marks, the clock and the
+  // kicks' progress (#380).
   void setMovePolicy(const MovePolicy& policy) {
     movePolicy = policy;
     const size_t nVars = problem.vars.size();
@@ -2212,9 +2223,16 @@ if(_fj_mp_found EQUAL -1)
   }
 
   // Read by the tests (#367, #380): the clock, a column's marks, the
-  // good-column sample size the next step takes, and this search's kicks.
+  // good-column sample size the next step takes, this search's kicks (all,
+  // and the directed ones that found a column, with the last of those), and
+  // a column's current value.
   size_t currentMoveClock() const { return moveClock; }
   size_t numKicks() const { return nKicks; }
+  size_t numDirectedKicks() const { return nDirectedKicks; }
+  DirectedKick lastDirectedKick() const { return lastDirected; }
+  double incumbentValue(int idx) const {
+    return problem.incumbentAssignment[idx];
+  }
   TabuMarks tabuMarks(int idx) const {
     return TabuMarks{tabuLastIncrease[idx], tabuLastDecrease[idx],
                      tabuNoIncreaseUntil[idx], tabuNoDecreaseUntil[idx]};
@@ -2366,6 +2384,8 @@ if(_fj_mp_found EQUAL -1)
     bestInfeasibleSeverity = std::numeric_limits<double>::infinity();
     itersSinceInfeasibleImprove = 0;
     nKicks = 0;
+    nDirectedKicks = 0;
+    lastDirected = DirectedKick{UINT_MAX, UINT_MAX, 0.0, 0.0};
   }
 
   // cuOpt's `track_infeasible_checkpoint`, the part a kick needs (#380), at
@@ -2415,8 +2435,8 @@ if(_fj_mp_found EQUAL -1)
     if (violated.empty()) return;
     nKicks += 1;
     if (movePolicy.directedKick) {
-      const Constraint& row =
-          problem.constraints[violated[rng() % violated.size()]];
+      const uint32_t rowIdx = violated[rng() % violated.size()];
+      const Constraint& row = problem.constraints[rowIdx];
       const double lacks = row.rhs - row.incumbentLhs;
       const double gap = std::fabs(lacks);
       const double toward = lacks > 0.0 ? 1.0 : -1.0;
@@ -2442,6 +2462,10 @@ if(_fj_mp_found EQUAL -1)
         }
       }
       if (bestVar != UINT_MAX) {
+        nDirectedKicks += 1;
+        lastDirected = DirectedKick{rowIdx, bestVar,
+                                    problem.incumbentAssignment[bestVar],
+                                    bestValue};
         kickVariable(bestVar, bestValue);
         return;
       }
@@ -2463,8 +2487,11 @@ if(_fj_mp_found EQUAL -1)
   // above hi; the clamp to the bounds then takes it back in.
   double randomValue(uint32_t idx) {
     const Var& var = problem.vars[idx];
-    const double lo = std::max(var.lb, -kKickValueCap);
-    const double hi = std::min(var.ub, kKickValueCap);
+    // A local copy: `std::min` binds by reference, which would odr-use the
+    // C++11 member that has no out-of-class definition.
+    const double cap = kKickValueCap;
+    const double lo = std::max(var.lb, -cap);
+    const double hi = std::min(var.ub, cap);
     double value =
         lo + std::uniform_real_distribution<double>(0., 1.)(rng) * (hi - lo);
     if (var.vartype == VarType::Integer) value = std::round(value);

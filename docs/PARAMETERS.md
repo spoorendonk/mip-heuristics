@@ -2966,8 +2966,10 @@ policy draws nothing and searches exactly as upstream does. The parts:
   `trackInfeasibleProgress` sums the violated rows' unweighted violation;
   a sum below the best so far restarts the count of local minima since the
   last improvement, and a point with no row violated clears both. Before
-  the search's first feasible point, a count that is a positive multiple of
-  the lane's `kLaneKickInterval` kicks. A directed kick (lanes 2, 8, 11, 12,
+  the search's first feasible point, a local minimum that does not improve
+  kicks when the count before it is a positive multiple of the lane's
+  `kLaneKickInterval` (so with interval k, the (k+1)-th, (2k+1)-th, ...
+  such minimum, as cuOpt tests the count before raising it). A directed kick (lanes 2, 8, 11, 12,
   and lane 9 of an extreme hub) moves the column of a random violated row
   whose value, set to meet the row (rounded away from its value for an
   integer, clamped to its bounds), moves the LHS toward the RHS by more

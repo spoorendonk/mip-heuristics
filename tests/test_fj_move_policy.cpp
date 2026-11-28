@@ -13,10 +13,13 @@
 #include "io/HighsIO.h"
 #include "mip/feasibilityjump.hh"
 
+#include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <set>
 #include <utility>
@@ -47,20 +50,27 @@ struct Row {
     fj::RowType sense;
     double rhs;
     std::vector<int> index;
+    // Empty for unit coefficients.
+    std::vector<double> coeff;
+
+    [[nodiscard]] double coefficient(size_t k) const { return coeff.empty() ? 1.0 : coeff[k]; }
 };
 
-// A binary model with unit coefficients, and a solver over it.
+// An integer model in [0, `ub`] (binary by default), and a solver over it.
 struct Harness {
     SilentLog log;
     fj::FeasibilityJumpSolver solver{log.options, 0, kTolerance, kTolerance};
     std::vector<double> start;
 
-    Harness(const std::vector<double>& cost, const std::vector<Row>& rows) {
+    Harness(const std::vector<double>& cost, const std::vector<Row>& rows, double ub = 1.0) {
         for (const double c : cost) {
-            solver.addVar(fj::VarType::Integer, 0.0, 1.0, c);
+            solver.addVar(fj::VarType::Integer, 0.0, ub, c);
         }
         for (const Row& r : rows) {
-            const std::vector<double> value(r.index.size(), 1.0);
+            std::vector<double> value(r.index.size());
+            for (size_t k = 0; k < value.size(); ++k) {
+                value[k] = r.coefficient(k);
+            }
             solver.addConstraint(r.sense, r.rhs, static_cast<int>(r.index.size()), r.index.data(),
                                  value.data(), 0);
         }
@@ -117,6 +127,38 @@ std::vector<Marks> marks_of(const Harness& h) {
         marks.push_back(h.solver.tabuMarks(col));
     }
     return marks;
+}
+
+// Every column's value now.
+std::vector<double> values_of(const Harness& h) {
+    std::vector<double> values(h.start.size());
+    const auto ncol = static_cast<int>(h.start.size());
+    for (int col = 0; col < ncol; ++col) {
+        values[col] = h.solver.incumbentValue(col);
+    }
+    return values;
+}
+
+double lhs_of(const Row& r, const std::vector<double>& x) {
+    double lhs = 0.0;
+    for (size_t k = 0; k < r.index.size(); ++k) {
+        lhs += r.coefficient(k) * x[r.index[k]];
+    }
+    return lhs;
+}
+
+// A row's violation, as the solver's `Constraint::score` negated.
+double violation_of(const Row& r, const std::vector<double>& x) {
+    const double lhs = lhs_of(r, x);
+    switch (r.sense) {
+        case fj::RowType::Equal:
+            return std::fabs(lhs - r.rhs);
+        case fj::RowType::Lte:
+            return std::max(0.0, lhs - r.rhs);
+        case fj::RowType::Gte:
+            return std::max(0.0, r.rhs - lhs);
+    }
+    return 0.0;
 }
 
 bool moved_up(const Marks& before, const Marks& after) {
@@ -301,8 +343,12 @@ TEST_CASE("move policy: the lane table is cuOpt's", "[core][fj_move_policy]") {
         // computes it, overrides and lanes 6 and 7's reset included (#380).
         constexpr std::array<size_t, 8> kBase = {40, 80, 150, 25, 60, 120, 200, 90};
         const size_t policy = lane % 8;
-        size_t interval =
-            lane >= 8 ? kBase[policy] : (policy == 1 || policy == 5 ? kBase[policy] / 2 : 0);
+        size_t interval = 0;
+        if (lane >= 8) {
+            interval = kBase[policy];
+        } else if (policy == 1 || policy == 5) {
+            interval = kBase[policy] / 2;
+        }
         bool directed = lane == 7;
         for (const auto& [l, v] : {std::pair<size_t, size_t>{2, 35}, {8, 25}, {12, 20}, {11, 40}}) {
             if (lane == l) {
@@ -315,7 +361,7 @@ TEST_CASE("move policy: the lane table is cuOpt's", "[core][fj_move_policy]") {
             interval = 0;
         }
         CHECK(p.kick_interval == interval);
-        CHECK(p.kick_vars == 3 + lane % 3);
+        CHECK(p.kick_vars == 3 + (lane % 3));
         CHECK(p.directed_kick == directed);
         // The slot's lane is what counts, and the draw is the seed's.
         CHECK(lane_move_policy(lane + kLanePeriod, false, kSeed) == p);
@@ -415,10 +461,36 @@ TEST_CASE("move policy: kicks fire on an infeasible search and change it",
 
 TEST_CASE("move policy: no kick after the search's first feasible point",
           "[core][fj_move_policy]") {
-    // `kRows` without its impossible row: the zero start violates the two
-    // `>=` rows, and the model is feasible (columns 0, 3, 5 and 9 at 1).
-    const std::vector<Row> rows(kRows.begin(), kRows.end() - 1);
-    Harness h(kCost, rows);
+    // Eight queens: one per rank and file, at most one per diagonal.  It is
+    // feasible, and the search stalls, and kicks, on its way there.
+    constexpr int kN = 8;
+    std::vector<Row> rows;
+    for (int i = 0; i < kN; ++i) {
+        Row rank{fj::RowType::Equal, 1.0, {}};
+        Row file{fj::RowType::Equal, 1.0, {}};
+        for (int j = 0; j < kN; ++j) {
+            rank.index.push_back((i * kN) + j);
+            file.index.push_back((j * kN) + i);
+        }
+        rows.push_back(rank);
+        rows.push_back(file);
+    }
+    for (int d = 2 - kN; d <= kN - 2; ++d) {
+        Row down{fj::RowType::Lte, 1.0, {}};
+        Row up{fj::RowType::Lte, 1.0, {}};
+        for (int i = 0; i < kN; ++i) {
+            if (i - d >= 0 && i - d < kN) {
+                down.index.push_back((i * kN) + i - d);
+            }
+            const int j = d + kN - 1 - i;  // i + j on the up diagonal
+            if (j >= 0 && j < kN) {
+                up.index.push_back((i * kN) + j);
+            }
+        }
+        rows.push_back(down);
+        rows.push_back(up);
+    }
+    Harness h(std::vector<double>(kN * kN, 0.0), rows);
     h.solver.setMovePolicy(Policy{.kickInterval = 1, .kickVars = 3});
     std::optional<size_t> at_feasible;
     size_t calls = 0;
@@ -434,6 +506,107 @@ TEST_CASE("move policy: no kick after the search's first feasible point",
                                : fj::CallbackControlFlow::Continue;
     });
     REQUIRE(at_feasible);
+    // The gate is reached: the search kicked before its feasible point.
+    REQUIRE(*at_feasible > 0);
+}
+
+TEST_CASE("move policy: kicks fall on cuOpt's schedule", "[core][fj_move_policy]") {
+    // An independent reading of `track_infeasible_checkpoint` on `kRows`,
+    // never feasible: at each local minimum (a weight bump), from the point
+    // the step started at, the total violation either improves on the best
+    // (the count restarts) or, when the count before it is a positive
+    // multiple of the interval, kicks; the count then goes up.
+    constexpr size_t kInterval = 3;
+    Harness h(kCost, kRows);
+    h.solver.setMovePolicy(Policy{.kickInterval = kInterval, .kickVars = 2});
+    std::vector<double> before = values_of(h);
+    size_t bumps = 0;
+    size_t count = 0;
+    size_t expected = 0;
+    size_t improvements = 0;
+    double best = std::numeric_limits<double>::infinity();
+    h.run(kSteps, [&] {
+        const size_t now = h.solver.numWeightBumps();
+        REQUIRE(now - bumps <= 1);
+        if (now > bumps) {
+            double severity = 0.0;
+            for (const Row& r : kRows) {
+                severity += violation_of(r, before);
+            }
+            REQUIRE(severity > 0.0);
+            if (severity < best) {
+                best = severity;
+                count = 0;
+                ++improvements;
+            } else {
+                if (count > 0 && count % kInterval == 0) {
+                    ++expected;
+                }
+                ++count;
+            }
+        }
+        bumps = now;
+        CHECK(h.solver.numKicks() == expected);
+        before = values_of(h);
+    });
+    CHECK(expected > 1);
+    CHECK(improvements > 1);
+}
+
+TEST_CASE("move policy: a directed kick takes the column that best meets its row",
+          "[core][fj_move_policy]") {
+    // Integers in [0, 4] that can never meet both the covering row and the
+    // cap: every directed kick finds a column, and its choice is checked
+    // against cuOpt's rule, recomputed from the point the step started at.
+    const std::vector<double> cost = {1.0, 1.0, 1.0, 1.0};
+    const std::vector<Row> rows = {{fj::RowType::Gte, 5.0, {0, 1, 2, 3}, {1.0, 2.0, 3.0, 0.5}},
+                                   {fj::RowType::Lte, 3.0, {0, 1, 2}, {2.0, 1.0, 4.0}},
+                                   {fj::RowType::Lte, 1.0, {0, 1, 2, 3}}};
+    constexpr double kUb = 4.0;
+    Harness h(cost, rows, kUb);
+    h.solver.setMovePolicy(Policy{.kickInterval = 1, .kickVars = 3, .directedKick = true});
+    std::vector<double> before = values_of(h);
+    size_t seen = 0;
+    h.run(kSteps, [&] {
+        const size_t now = h.solver.numDirectedKicks();
+        REQUIRE(now - seen <= 1);
+        if (now > seen) {
+            const fj::FeasibilityJumpSolver::DirectedKick kick = h.solver.lastDirectedKick();
+            REQUIRE(kick.row < rows.size());
+            const Row& r = rows[kick.row];
+            REQUIRE(violation_of(r, before) > kTolerance);
+            const double lacks = r.rhs - lhs_of(r, before);
+            const double toward = lacks > 0.0 ? 1.0 : -1.0;
+            double best_error = std::numeric_limits<double>::infinity();
+            int best_var = -1;
+            double best_value = 0.0;
+            for (size_t k = 0; k < r.index.size(); ++k) {
+                const double coeff = r.coefficient(k);
+                const double old = before[r.index[k]];
+                double value = old + (lacks / coeff);
+                value = value > old ? std::ceil(value) : std::floor(value);
+                value = std::clamp(value, 0.0, kUb);
+                const double progress = toward * coeff * (value - old);
+                if (progress <= kTolerance) {
+                    continue;
+                }
+                const double error = std::fabs(progress - std::fabs(lacks));
+                if (error < best_error) {
+                    best_error = error;
+                    best_var = r.index[k];
+                    best_value = value;
+                }
+            }
+            CHECK(static_cast<int>(kick.var) == best_var);
+            CHECK(kick.from == before[kick.var]);
+            CHECK(kick.to == best_value);
+        }
+        seen = now;
+        before = values_of(h);
+    });
+    // Every kick here finds a column, so none falls back to a random one.
+    CHECK(seen > 1);
+    CHECK(h.solver.numKicks() == seen);
 }
 
 TEST_CASE("move policy: a reset search kicks as a fresh one", "[core][fj_move_policy]") {
