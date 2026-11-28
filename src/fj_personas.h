@@ -4,6 +4,7 @@
 #include "util/HighsInt.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -52,13 +53,15 @@ private:
     bool expired_ = false;
 };
 
-// FJ lane personas (#206, cuOpt's CPU FJ portfolio, `portfolio.cpp`
-// `apply_lane_diversification`): a slot's first worker starts from a point
-// built for the structure the model has, instead of only from another
-// seed.  Starts only — the moves are upstream FJ's.  Rebuilt workers
-// restart from the pool as before.  Building a start is charged to FJ's
-// effort and polls the deadline, through a `StartBudget`; it is a few passes
-// over the rows, capped by `kPersonaNnzLimit`.
+// FJ lane personas (#206, #365; cuOpt's CPU FJ portfolio, `portfolio.cpp`
+// `apply_lane_diversification`): with `mip_heuristic_fj_personas`, FJ slot
+// `s` is cuOpt's lane `s % kLanePeriod`, and its first worker starts from a
+// point built for the structure the model has, instead of only from another
+// seed (`lane_persona`, `apply_lane_start`).  Starts only — the moves are
+// upstream FJ's, but for the exchange.  Rebuilt workers restart from the
+// pool as before.  Building a start is charged to FJ's effort and polls the
+// deadline, through a `StartBudget`; it is a few passes over the rows,
+// capped by `kPersonaNnzLimit`.
 enum class FjPersona : uint8_t {
     // The plain start: the resolved point, else each column's bound.
     kSeeded,
@@ -73,22 +76,54 @@ inline constexpr size_t kPersonaNnzLimit = 8'000'000;
 // cuOpt's `max_passes` of its covering start.
 inline constexpr int kCoveringPasses = 2;
 
-// The persona of each of `num_workers` slots.  Slot 0 is always seeded: it
-// carries vanilla FJ's seed.  Slots 1.. take the personas `structure`
-// supports, in the order above — covering when a uniform binary row binds
-// from below (`RowStructure::lower_bound_rows`), exact-k when an exact-k
-// row with `k >= 1` does — and the rest stay seeded.  All seeded above `kPersonaNnzLimit`.
-std::vector<FjPersona> assign_personas(const RowStructure& structure, size_t nnz,
-                                       size_t num_workers);
+// cuOpt's lane count.  cuOpt runs at most 16 lanes and numbers no lane past
+// 15; FJ here may have more slots, and they wrap to lane `slot % 16`, so
+// slots 0, 16, … are all lane 0, vanilla FJ.
+inline constexpr size_t kLanePeriod = 16;
 
-// cuOpt's lane count, the period of its lane assignments.
-inline constexpr size_t kExchangeLanePeriod = 16;
+constexpr size_t lane_of(size_t slot) {
+    return slot % kLanePeriod;
+}
+
+// The start persona of each lane, as cuOpt's lanes start in its solver
+// (`apply_lane_diversification`'s start switch), from the starts this repo
+// has: covering on lanes 3, 10, 11 and 12, exact-k then covering on lane 8.
+// Lane 4's case runs only without an LP start, and cuOpt's lane 4 always
+// sets one (a no-op there: its lanes carry no LP, #377), so it has none.
+// The other lanes' starts are not ported yet (#312's sub-issues) and stay
+// seeded; lane 0 is vanilla FJ.
+inline constexpr std::array<FjPersona, kLanePeriod> kLanePersonas = [] {
+    std::array<FjPersona, kLanePeriod> lanes{};
+    lanes.fill(FjPersona::kSeeded);
+    lanes[3] = FjPersona::kCovering;
+    lanes[8] = FjPersona::kExactK;
+    lanes[10] = FjPersona::kCovering;
+    lanes[11] = FjPersona::kCovering;
+    lanes[12] = FjPersona::kCovering;
+    return lanes;
+}();
+
+// The persona of FJ slot `slot`: its lane's, as far as `structure` supports
+// it — covering when a uniform binary row binds from below
+// (`RowStructure::lower_bound_rows`); exact-k when an exact-k row with
+// `k >= 1` exists, else the covering start it is followed by, if that is
+// supported — and seeded otherwise.  All seeded above `kPersonaNnzLimit`.
+FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot);
+
+// cuOpt's seeding rule (#365; `early_cpufj.cu:start`,
+// `root_heuristics.hpp:start_persistent_lanes`): with an incumbent, odd
+// lanes start from it with their starts off, and even lanes start as with
+// none, persona applied.  Lane 0 is vanilla FJ here, so it keeps the point.
+constexpr bool lane_ignores_point(size_t slot) {
+    const size_t lane = lane_of(slot);
+    return lane != 0 && lane % 2 == 0;
+}
 
 // Whether `slot` searches with the cardinality exchange (#218): cuOpt's
-// `use_cardinality_exchange` lanes 1, 7, 11 and 15, read modulo its 16
-// lanes.  Slot 0 never does: it is vanilla FJ.
+// `use_cardinality_exchange` lanes 1, 7, 11 and 15.  Slot 0 never does: it
+// is vanilla FJ.
 constexpr bool is_exchange_slot(size_t slot) {
-    const size_t lane = slot % kExchangeLanePeriod;
+    const size_t lane = lane_of(slot);
     return lane == 1 || lane == 7 || lane == 11 || lane == 15;
 }
 
@@ -119,6 +154,15 @@ inline double fj_clamped_start(double lower, double upper, double value) {
 // view only; safe on any thread.
 void apply_persona(FjPersona persona, const ProblemView& problem, const RowStructure& structure,
                    std::vector<double>& start, StartBudget& budget);
+
+// The first start of lane-table slot `slot`, from `start`, the point its
+// slot resolved (empty: none).  `lane_ignores_point` decides: a slot that
+// keeps a point starts from it as it came, persona off; one that ignores it
+// drops it; with no point left, `persona` is applied to the bound start.
+// Rebuilds never call this (cuOpt's lanes never return to their start).
+void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
+                      const RowStructure& structure, std::vector<double>& start,
+                      StartBudget& budget);
 
 // The two steps, exposed for the tests.  Both return whether they kept
 // their result, never one the deadline cut short.  `x` must be a full point.

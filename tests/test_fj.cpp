@@ -22,7 +22,7 @@ TEST_CASE("FJ personas: p0548 keeps its optimum and logs its row structure",
             select_heuristics(h, "fj");
             require_option(h, "mip_heuristic_fj_personas", true);
             require_option(h, "log_dev_level", 3);
-            // Slot 0 is always seeded: a persona needs a second worker.
+            // The first persona lane is lane 3, the fourth worker.
             require_option(h, "threads", 4);
         },
         [&](Highs& h) { h.getInfoValue("objective_function_value", objective); });
@@ -33,13 +33,14 @@ TEST_CASE("FJ personas: p0548 keeps its optimum and logs its row structure",
 TEST_CASE("FJ personas: a partitioning model gets a covering and an exact-k slot",
           "[heuristic][fj][fj_personas]") {
     // issue-2095 keeps 23 `= 1` binary rows through presolve: partitioning,
-    // so exact-k, rows that bind from below.
+    // so exact-k, rows that bind from below.  Nine workers reach lane 8, the
+    // exact-k lane; lane 3 is the one covering lane among them (#365).
     const ScopedThreadPin pin;
     const auto lines = solve_capturing_log("issue-2095.mps", [](Highs& h) {
         select_heuristics(h, "fj");
         require_option(h, "mip_heuristic_fj_personas", true);
         require_option(h, "log_dev_level", 3);
-        require_option(h, "threads", 4);
+        require_option(h, "threads", 9);
         require_option(h, "mip_max_nodes", 1);
     });
     CHECK(log_contains(lines, "slots_covering=1 slots_exact_k=1"));

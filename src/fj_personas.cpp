@@ -288,24 +288,30 @@ bool exact_k_start(const ProblemView& problem, std::span<const ExactKRow> rows,
     return true;
 }
 
-std::vector<FjPersona> assign_personas(const RowStructure& structure, size_t nnz,
-                                       size_t num_workers) {
-    std::vector<FjPersona> out(num_workers, FjPersona::kSeeded);
-    if (nnz > kPersonaNnzLimit) {
-        return out;
+FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot) {
+    const FjPersona persona = kLanePersonas[lane_of(slot)];
+    if (persona == FjPersona::kSeeded || nnz > kPersonaNnzLimit) {
+        return FjPersona::kSeeded;
     }
-    std::vector<FjPersona> supported;
-    if (structure.lower_bound_rows > 0) {
-        supported.push_back(FjPersona::kCovering);
-    }
+    const bool covering = structure.lower_bound_rows > 0;
     // A `k = 0` row only re-fixes what the bound start already has at zero.
-    if (std::ranges::any_of(structure.exact_k, [](const ExactKRow& r) { return r.k >= 1; })) {
-        supported.push_back(FjPersona::kExactK);
+    if (persona == FjPersona::kExactK &&
+        std::ranges::any_of(structure.exact_k, [](const ExactKRow& r) { return r.k >= 1; })) {
+        return FjPersona::kExactK;
     }
-    for (size_t i = 0; i < supported.size() && i + 1 < out.size(); ++i) {
-        out[i + 1] = supported[i];
+    return covering ? FjPersona::kCovering : FjPersona::kSeeded;
+}
+
+void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
+                      const RowStructure& structure, std::vector<double>& start,
+                      StartBudget& budget) {
+    if (!start.empty()) {
+        if (!lane_ignores_point(slot)) {
+            return;
+        }
+        start.clear();
     }
-    return out;
+    apply_persona(persona, problem, structure, start, budget);
 }
 
 bool lp_rounded_start(const ProblemView& problem, std::span<const double> lp_x, Rng& rng,

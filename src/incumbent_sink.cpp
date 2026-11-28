@@ -227,8 +227,8 @@ void HighsSink::trace_offer(const WorkerTrace& trace, size_t effort_at, double o
     // calibration compares against a reference value, so it must not be
     // rounded on the way out.
     highsLogDev(log_options, HighsLogType::kVerbose,
-                "[HeurSol] name=%s dispatch=%llu worker=%d effort_at=%zu wall_ms=%.1f "
-                "obj=%.17g accepted=%d\n",
+                "[HeurSol] name=%s dispatch=%llu worker=%d lane=%d effort_at=%zu "
+                "wall_ms=%.1f obj=%.17g accepted=%d\n",
                 dispatch_name_, static_cast<unsigned long long>(dispatch_id_), trace.worker,
-                effort_at, wall_ms, objective, 1);
+                trace.lane, effort_at, wall_ms, objective, 1);
 }

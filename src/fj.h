@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <span>
 
 class SolutionSink;
 
@@ -66,5 +67,19 @@ DispatchOutcome run(const ProblemView& problem, const HeuristicBudget& budget,
 // instead, as before #323, so a test can check that a reset slot searches
 // as a rebuilt one.  Process-global; set it only with no dispatch running.
 void set_fresh_rebuilds_for_test(bool fresh);
+
+// A worker's start as `build_worker` hands it over: its slot, whether it is
+// a rebuild, whether it exchanges, and the point (empty: the bound start).
+struct WorkerStartForTest {
+    int slot = -1;
+    bool rebuild = false;
+    bool exchange = false;
+    std::span<const double> start;
+};
+
+// Test hook (#365): called with every worker start, from the worker's
+// thread, so `observer` must be thread-safe; empty turns it off.
+// Process-global; set it only with no dispatch running.
+void set_start_observer_for_test(std::function<void(const WorkerStartForTest&)> observer);
 
 }  // namespace fj

@@ -210,16 +210,24 @@ bool entry_enabled(const HighsOptions& options, const HeuristicConfig& h) {
     return h.enable_switch == nullptr || options.*h.enable_switch;
 }
 
-// `h`'s restart options onto `budget`, which the chain and a long-lived slot
-// both read.
-void apply_restart_options(const HighsOptions& options, const HeuristicConfig& h,
-                           HeuristicBudget& budget) {
+// `h`'s restart and lane options onto `budget`, which the chain and a
+// long-lived slot both read.
+void apply_slot_options(const HighsOptions& options, const HeuristicConfig& h,
+                        HeuristicBudget& budget) {
     if (h.restart != nullptr) {
         // The record bounds the option to the enum's range.
         budget.restart = static_cast<RestartPoint>(options.*h.restart);
     }
     if (h.restart_weights != nullptr) {
         budget.randomize_restart_weights = options.*h.restart_weights;
+    }
+    // FJ's lane table and exchange (#206, #218, #365), in the chain and in
+    // a long-lived slot alike.
+    if (h.personas != nullptr) {
+        budget.fj_personas = options.*h.personas;
+    }
+    if (h.exchange != nullptr) {
+        budget.fj_exchange = options.*h.exchange;
     }
 }
 
@@ -358,13 +366,7 @@ bool run_sequential(HighsMipSolver& mipsolver) {
                                    : patience_option;
         HeuristicBudget slice = make_budget(
             total, exec.num_workers, patience_threshold(problem.nnz, patience_per_base, total));
-        apply_restart_options(options, h, slice);
-        if (h.personas != nullptr) {
-            slice.fj_personas = options.*h.personas;
-        }
-        if (h.exchange != nullptr) {
-            slice.fj_exchange = options.*h.exchange;
-        }
+        apply_slot_options(options, h, slice);
         if (h.gpu != nullptr) {
             // A sub-MIP or a root restart would redo the device setup, and
             // re-warn on a device that already failed (#283's review).
@@ -422,7 +424,7 @@ std::vector<LongLivedSlotSpec> long_lived_slot_specs(const HighsOptions& options
         const HeuristicBudget chain =
             make_budget(total, 1, patience_threshold(nnz, options.*h.patience, total));
         HeuristicBudget budget = make_until_stopped_budget(chain.attempt_cap, chain.worker_stale);
-        apply_restart_options(options, h, budget);
+        apply_slot_options(options, h, budget);
         specs.push_back({.name = h.name,
                          .source = h.source_tag,
                          .run = h.until_stopped,

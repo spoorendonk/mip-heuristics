@@ -76,6 +76,16 @@ linked from each entry.
 
 ### Changed
 
+- **`mip_heuristic_fj_personas` is FJ's lane table** (#365, part of #312):
+  FJ slot `s` is cuOpt's lane `s % 16`, and its first worker starts as
+  that lane does. The structural starts move to cuOpt's lanes (covering on
+  3, 10, 11 and 12, exact-k then covering on 8) from slots 1 and 2, and
+  cuOpt's seeding rule applies: with a point to start from, lane 0 and odd
+  lanes keep it, persona off, and even lanes drop it for FJ's bound start
+  and their persona. The option and `mip_heuristic_fj_exchange` now reach
+  long-lived FJ slots too, each slot its own lane. `[HeurSol]` gains
+  `lane=` (`-1` with the table off). A default run is unchanged: both
+  options stay off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper

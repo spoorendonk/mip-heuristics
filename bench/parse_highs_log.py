@@ -146,6 +146,9 @@ class HeurSolSample:
     # `fpr_lp` dispatches repeatedly within one solve.  Two implementations
     # of this seam is how it silently diverges.
     heur_index: int | None = None
+    # FJ's lane-table lane (#365); -1 with the table off, for every other
+    # heuristic, and in a log from before the field.
+    lane: int = -1
 
 
 # Whether a per-worker `effort_at` gap must be multiplied by the worker
@@ -871,16 +874,17 @@ def _parse_heur(line: str) -> HeuristicSample | None:
 
 # Per-offered-solution instrumentation at log_dev_level=3, emitted by
 # `IncumbentSink::on_accept`:
-#   [HeurSol] name=fpr dispatch=2 worker=3 effort_at=91238 wall_ms=12.4 \
-#             obj=778.45908999999983 accepted=1
+#   [HeurSol] name=fpr dispatch=2 worker=3 lane=-1 effort_at=91238 \
+#             wall_ms=12.4 obj=778.45908999999983 accepted=1
 #
 # Parsed as a `key=value` dict rather than a positional pattern, unlike
-# `[Heur]` and `[Sequential]` above.  The line already gained a field once
-# (`worker`, added during #106 while three tracks were consuming it), and a
-# positional pattern turns the next such addition into a silent parse
-# failure in every archived log — including the release archive, which
-# re-derives its tables from logs it did not produce.  Unknown keys are
-# ignored and missing known keys drop the line.
+# `[Heur]` and `[Sequential]` above.  The line has gained fields since
+# (`worker` during #106 while three tracks were consuming it, `lane` in
+# #365), and a positional pattern turns each such addition into a silent
+# parse failure in every archived log — including the release archive,
+# which re-derives its tables from logs it did not produce.  Unknown keys
+# are ignored and missing known keys drop the line; `lane` is optional,
+# since logs from before it lack it.
 _HEURSOL_PREFIX = "[HeurSol]"
 _HEURSOL_KEYS = (
     "name",
@@ -909,6 +913,7 @@ def _parse_heursol(line: str) -> HeurSolSample | None:
             wall_ms=float(fields["wall_ms"]),
             objective=float(fields["obj"]),
             accepted=fields["accepted"] != "0",
+            lane=int(fields.get("lane", "-1")),
         )
     except ValueError:
         return None

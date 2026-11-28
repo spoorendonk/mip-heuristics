@@ -21,8 +21,16 @@ namespace fj {
 
 namespace {
 
-// `set_fresh_rebuilds_for_test`.
+// `set_fresh_rebuilds_for_test`, `set_start_observer_for_test`.
 bool g_fresh_rebuilds = false;
+std::function<void(const WorkerStartForTest&)> g_start_observer;
+
+// What building a slot's start cost (#326): `StartBudget`'s charge, and
+// whether the deadline cut it short.  Zero for every start but a persona's.
+struct StartCharge {
+    size_t effort = 0;
+    bool cut = false;
+};
 
 struct FjState {
     std::unique_ptr<FjWorker> worker;
@@ -34,87 +42,119 @@ struct FjState {
     FjPersona persona = FjPersona::kSeeded;
     // Every worker of the slot searches with the exchange (#218).
     bool exchange = false;
+    // `run_until_stopped`'s lane plan and first start, built with the slot
+    // and booked by its first attempt.
+    StartCharge pending;
 };
 
-// Slot `worker_idx`, with no worker built yet.  Its first worker is pinned
-// to `random_seed + worker_idx`, so worker 0 matches vanilla FJ's seed.
-FjState make_state(const ExecutionContext& exec, int worker_idx,
-                   FjPersona persona = FjPersona::kSeeded, bool exchange = false) {
-    // The `random_seed` option itself: `base_seed` is it plus
-    // `kBaseSeedOffset` (`heuristic_base_seed`), so this is the exact
-    // inverse, in the same modular `uint32_t` arithmetic.
-    const uint32_t random_seed_opp = exec.base_seed - kBaseSeedOffset;
-    return FjState{nullptr, random_seed_opp + static_cast<uint32_t>(worker_idx),
-                   true,    WorkerTrace{worker_idx, 0},
-                   persona, exchange};
-}
-
-// The persona of every slot, which slots exchange, and the structure both
-// read: all seeded and none exchanging, with no detection pass, unless
-// `budget.fj_personas` (#206) or `budget.fj_exchange` (#218) and some slot
-// can use it.  Run on the dispatching thread, ahead of the parallel region.
-struct Personas {
+// The lane plan of FJ slots `[first, first + count)` (#365): each slot's
+// persona and whether it exchanges, and the structure both read.  All
+// seeded and none exchanging, with no detection pass, unless some slot in
+// the range has a persona lane under `budget.fj_personas` (#206) or an
+// exchange lane under `budget.fj_exchange` (#218).  The seeding rule
+// (`lane_ignores_point`) needs no pass, so it holds without one.
+struct Lanes {
     RowStructure structure;
-    std::vector<FjPersona> of_slot;
-    std::vector<uint8_t> exchange_of_slot;
+    size_t first = 0;
+    std::vector<FjPersona> persona;
+    std::vector<uint8_t> exchange;
     // The detection pass's charge (#326): one read of every nonzero.
     size_t effort = 0;
+    bool detected = false;
 };
 
-Personas plan_personas(const ProblemView& problem, const HeuristicBudget& budget,
-                       const ExecutionContext& exec) {
-    Personas out;
-    out.of_slot.assign(exec.num_workers, FjPersona::kSeeded);
-    out.exchange_of_slot.assign(exec.num_workers, 0);
-    // Where `assign_personas` would seed every slot anyway, and slot 1, the
-    // first exchange lane, does not exist, skip the O(nnz) detection pass.
+Lanes plan_lanes(const ProblemView& problem, const HeuristicBudget& budget,
+                 const ExecutionContext& exec, size_t first, size_t count) {
+    Lanes out{.first = first,
+              .persona = std::vector<FjPersona>(count, FjPersona::kSeeded),
+              .exchange = std::vector<uint8_t>(count, 0)};
+    const auto lane_needs_pass = [&](size_t slot) {
+        return (budget.fj_personas && kLanePersonas[lane_of(slot)] != FjPersona::kSeeded) ||
+               (budget.fj_exchange && is_exchange_slot(slot));
+    };
+    bool needed = false;
+    for (size_t slot = first; slot < first + count && !needed; ++slot) {
+        needed = lane_needs_pass(slot);
+    }
     // `kPersonaNnzLimit` bounds the pass for the exchange as well: it is one
     // pass, charged to FJ's effort, and not cut short by the deadline, which
     // is polled once ahead of it — the dispatch would stop at its first poll.
-    if (!(budget.fj_personas || budget.fj_exchange) || exec.num_workers < 2 ||
-        problem.nnz > kPersonaNnzLimit || exec.past_deadline()) {
+    if (!needed || problem.nnz > kPersonaNnzLimit || exec.past_deadline()) {
         return out;
     }
     out.structure = detect_structure(problem);
     out.effort = problem.nnz;
-    if (budget.fj_personas) {
-        out.of_slot = assign_personas(out.structure, problem.nnz, exec.num_workers);
-    }
-    if (budget.fj_exchange && !out.structure.exact_k.empty()) {
-        for (size_t slot = 0; slot < out.exchange_of_slot.size(); ++slot) {
-            out.exchange_of_slot[slot] = is_exchange_slot(slot) ? 1 : 0;
+    out.detected = true;
+    for (size_t i = 0; i < count; ++i) {
+        const size_t slot = first + i;
+        if (budget.fj_personas) {
+            out.persona[i] = lane_persona(out.structure, problem.nnz, slot);
         }
+        out.exchange[i] =
+            budget.fj_exchange && is_exchange_slot(slot) && !out.structure.exact_k.empty() ? 1 : 0;
+    }
+    return out;
+}
+
+void log_lanes(const Lanes& lanes, const ExecutionContext& exec) {
+    if (!lanes.detected) {
+        return;
     }
     const auto slots_with = [&](FjPersona p) {
-        return static_cast<int>(std::ranges::count(out.of_slot, p));
+        return static_cast<int>(std::ranges::count(lanes.persona, p));
     };
-    const auto kind = [&](RowKind k) { return static_cast<int>(out.structure.count_of(k)); };
+    const auto kind = [&](RowKind k) { return static_cast<int>(lanes.structure.count_of(k)); };
     highsLogDev(exec.log_options, HighsLogType::kVerbose,
                 "[FjPersonas] partitioning=%d packing=%d covering=%d cardinality=%d "
                 "precedence=%d flow=%d exact_k=%d slots_covering=%d slots_exact_k=%d "
                 "slots_exchange=%d\n",
                 kind(RowKind::kPartitioning), kind(RowKind::kPacking), kind(RowKind::kCovering),
                 kind(RowKind::kCardinality), kind(RowKind::kPrecedence),
-                kind(RowKind::kFlowConservation), static_cast<int>(out.structure.exact_k.size()),
+                kind(RowKind::kFlowConservation), static_cast<int>(lanes.structure.exact_k.size()),
                 slots_with(FjPersona::kCovering), slots_with(FjPersona::kExactK),
-                static_cast<int>(std::ranges::count(out.exchange_of_slot, uint8_t{1})));
-    return out;
+                static_cast<int>(std::ranges::count(lanes.exchange, uint8_t{1})));
 }
 
-// What building a slot's start cost (#326): `StartBudget`'s charge, and
-// whether the deadline cut it short.  Zero for every start but a persona's.
-struct StartCharge {
-    size_t effort = 0;
-    bool cut = false;
-};
+// Slot `worker_idx`, with no worker built yet.  Its first worker is pinned
+// to `random_seed + worker_idx`, so worker 0 matches vanilla FJ's seed.
+// The trace carries the slot's lane when the lane table is on.
+FjState make_state(const ExecutionContext& exec, const HeuristicBudget& budget, const Lanes& lanes,
+                   int worker_idx) {
+    // The `random_seed` option itself: `base_seed` is it plus
+    // `kBaseSeedOffset` (`heuristic_base_seed`), so this is the exact
+    // inverse, in the same modular `uint32_t` arithmetic.
+    const uint32_t random_seed_opp = exec.base_seed - kBaseSeedOffset;
+    const auto slot = static_cast<size_t>(worker_idx);
+    const size_t i = slot - lanes.first;
+    const int lane = budget.fj_personas ? static_cast<int>(lane_of(slot)) : -1;
+    return FjState{.initial_seed = random_seed_opp + static_cast<uint32_t>(worker_idx),
+                   .trace = WorkerTrace{.worker = worker_idx, .lane = lane},
+                   .persona = lanes.persona[i],
+                   .exchange = lanes.exchange[i] != 0};
+}
 
-// Put a fresh worker in the slot, replacing a finished one.  A persona
-// start's charge comes back for the caller to add to the attempt, and is
-// already taken off the worker's own budget and added to its trace base.
+// An attempt of at most `run_cap` that first books `start`.  A start the
+// deadline cut short ends the attempt with its charge alone, and the runner
+// then stops on the clock (#326).  So does one that fills the cap: FJ
+// checks its limit only at a callback, so a zero-cap attempt would add a
+// callback period on top.  The attempt still reports the whole start, which
+// can exceed run_cap: the work was done, so it is booked.
+template <class Attempt>
+AttemptResult attempt_after_start(StartCharge start, size_t run_cap, Attempt&& attempt) {
+    if (start.cut || start.effort >= run_cap) {
+        return {.effort = start.effort};
+    }
+    AttemptResult result = std::forward<Attempt>(attempt)(run_cap - start.effort);
+    result.effort += start.effort;
+    return result;
+}
+
+// Put a fresh worker in the slot, replacing a finished one.  A lane start's
+// charge comes back for the caller to add to the attempt, and is already
+// taken off the worker's own budget and added to its trace base.
 StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
                          const HeuristicBudget& budget, const ExecutionContext& exec,
-                         SolutionSink& sink, const RestartSource& source,
-                         const RowStructure* structure = nullptr) {
+                         SolutionSink& sink, const RestartSource& source, const Lanes& lanes) {
     // A slot's first worker is not a restart, so `budget.restart` is not
     // read for it (#200).
     const bool restart = !state.first_creation;
@@ -146,12 +186,19 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
             start = problem.incumbent;
         }
     }
-    // A persona rewrites the first worker's start only (#206).
+    // The lane table sets the first worker's start only (#206, #365).
     StartCharge charge;
-    if (!restart && state.persona != FjPersona::kSeeded && structure != nullptr) {
+    if (!restart && budget.fj_personas) {
         StartBudget start_budget(exec);
-        apply_persona(state.persona, problem, *structure, start, start_budget);
+        apply_lane_start(static_cast<size_t>(state.trace.worker), state.persona, problem,
+                         lanes.structure, start, start_budget);
         charge = {.effort = start_budget.effort(), .cut = start_budget.expired()};
+    }
+    if (g_start_observer) {
+        g_start_observer({.slot = state.trace.worker,
+                          .rebuild = restart,
+                          .exchange = state.exchange,
+                          .start = start});
     }
     // Carry the outgoing worker's charge into the replacement's trace base,
     // so the `[HeurSol] effort_at` of this slot keeps rising instead of
@@ -171,8 +218,8 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
     // An exchange slot's rebuilt workers exchange too (#218): it is a move,
     // not a start.
     const std::span<const ExactKRow> exchange_rows =
-        state.exchange && structure != nullptr ? std::span<const ExactKRow>(structure->exact_k)
-                                               : std::span<const ExactKRow>();
+        state.exchange ? std::span<const ExactKRow>(lanes.structure.exact_k)
+                       : std::span<const ExactKRow>();
     // The model, the exchange rows and the absent cutoff are the slot's, so
     // a rebuild resets the worker it has (#323): as a fresh one would search.
     if (state.worker && !g_fresh_rebuilds) {
@@ -200,7 +247,8 @@ DispatchOutcome run(const ProblemView& problem, const HeuristicBudget& budget,
     }
 
     const RestartSource no_source;
-    const Personas personas = plan_personas(problem, budget, exec);
+    const Lanes lanes = plan_lanes(problem, budget, exec, 0, exec.num_workers);
+    log_lanes(lanes, exec);
 
     // No setup to abandon, so this dispatch can only ever report a plain
     // effort count.  MakeState below builds no worker at all — it returns
@@ -210,50 +258,40 @@ DispatchOutcome run(const ProblemView& problem, const HeuristicBudget& budget,
     // poll.  So an already-expired dispatch never constructs one: FJ has
     // nothing ahead of that gate to give up on, where FPR and Scylla
     // precompute variable orders ahead of it and therefore can (#117).
-    // The persona plan above (#206) is the one exception, and not worth a
+    // The lane plan above (#206, #365) is the one exception, and not worth a
     // bail: one O(nnz) classification pass, only with
     // `mip_heuristic_fj_personas` or `mip_heuristic_fj_exchange` on, skipped
     // past the deadline, and charged to this dispatch, out of its total
-    // (#326).  The persona starts themselves run in `build_worker`, behind
+    // (#326).  The lane starts themselves run in `build_worker`, behind
     // the gate, charged to the slot's first attempt, and stop at the
     // deadline.  This does not touch the narrower standing caveat that once
     // construction has begun nothing bounds it — the deadline is polled
     // between attempts, not inside `FjWorker`'s constructor.
     HeuristicBudget search = budget;
-    search.total -= std::min(search.total, personas.effort);
+    search.total -= std::min(search.total, lanes.effort);
     DispatchOutcome outcome = run_opportunistic_loop(
         exec, search,
-        [&exec, &personas](int worker_idx, Rng& /*rng*/) -> FjState {
-            return make_state(exec, worker_idx, personas.of_slot[worker_idx],
-                              personas.exchange_of_slot[worker_idx] != 0);
+        [&exec, &budget, &lanes](int worker_idx, Rng& /*rng*/) -> FjState {
+            return make_state(exec, budget, lanes, worker_idx);
         },
         [&](FjState& state, Rng& rng, size_t run_cap) -> AttemptResult {
             StartCharge start;
             if (!state.worker || state.worker->finished()) {
-                start = build_worker(state, rng, problem, budget, exec, sink, no_source,
-                                     &personas.structure);
+                start = build_worker(state, rng, problem, budget, exec, sink, no_source, lanes);
             }
-            // A start the deadline cut short ends the attempt with its
-            // charge alone, and the runner then stops on the clock (#326).
-            // So does one that fills the cap: FJ checks its limit only at a
-            // callback, so a zero-cap attempt would add a callback period on
-            // top.  The attempt still reports the whole start, which can
-            // exceed run_cap: the work was done, so it is booked.
-            if (start.cut || start.effort >= run_cap) {
-                return {.effort = start.effort};
-            }
-            AttemptResult attempt = state.worker->run_attempt(run_cap - start.effort);
-            attempt.effort += start.effort;
-            // Asked even after an improving attempt, so a find from
-            // elsewhere is not carried over to reset a later one; not after
-            // a zero-effort one, which retires the slot before the runner
-            // notes it, so the find would be lost.
-            if (attempt.effort > 0 && found_elsewhere && found_elsewhere()) {
-                attempt.found_improvement = true;
-            }
-            return attempt;
+            return attempt_after_start(start, run_cap, [&](size_t cap) {
+                AttemptResult attempt = state.worker->run_attempt(cap);
+                // Asked even after an improving attempt, so a find from
+                // elsewhere is not carried over to reset a later one; not
+                // after a zero-effort one, which retires the slot before the
+                // runner notes it, so the find would be lost.
+                if (attempt.effort + start.effort > 0 && found_elsewhere && found_elsewhere()) {
+                    attempt.found_improvement = true;
+                }
+                return attempt;
+            });
         });
-    outcome.effort += personas.effort;
+    outcome.effort += lanes.effort;
     return outcome;
 }
 
@@ -263,14 +301,19 @@ size_t run_until_stopped(const ProblemView& problem, const HeuristicBudget& budg
     if (problem.degenerate()) {
         return 0;
     }
+    // The slot is its lane, as in the chain (#365): its plan is for this
+    // slot alone, so a slot whose lane needs no structure runs no pass.
+    const Lanes lanes = plan_lanes(problem, budget, exec, static_cast<size_t>(worker), 1);
     return run_on_caller_thread(
         exec, budget, worker,
         [&](int worker_idx, Rng& rng) -> FjState {
             // Built here rather than lazily: `attempt_with_rebuild` needs a
             // worker to ask `finished()`, and constructing one costs nothing
-            // — the solver is built by its first attempt.
-            FjState state = make_state(exec, worker_idx);
-            build_worker(state, rng, problem, budget, exec, sink, source);
+            // — the solver is built by its first attempt.  The lane plan and
+            // start are booked by the first attempt.
+            FjState state = make_state(exec, budget, lanes, worker_idx);
+            state.pending = build_worker(state, rng, problem, budget, exec, sink, source, lanes);
+            state.pending.effort += lanes.effort;
             return state;
         },
         [&](FjState& state, Rng& rng, size_t run_cap) -> AttemptResult {
@@ -278,16 +321,24 @@ size_t run_until_stopped(const ProblemView& problem, const HeuristicBudget& budg
             if (budget.fj_stall_ends_run && state.worker->finished()) {
                 return {};
             }
-            auto rebuild = [&] { build_worker(state, rng, problem, budget, exec, sink, source); };
+            auto rebuild = [&] {
+                build_worker(state, rng, problem, budget, exec, sink, source, lanes);
+            };
             if (exec.restart_now && exec.restart_now()) {
                 rebuild();
             }
-            return attempt_with_rebuild(state.worker, run_cap, rebuild);
+            return attempt_after_start(std::exchange(state.pending, {}), run_cap, [&](size_t cap) {
+                return attempt_with_rebuild(state.worker, cap, rebuild);
+            });
         });
 }
 
 void set_fresh_rebuilds_for_test(bool fresh) {
     g_fresh_rebuilds = fresh;
+}
+
+void set_start_observer_for_test(std::function<void(const WorkerStartForTest&)> observer) {
+    g_start_observer = std::move(observer);
 }
 
 }  // namespace fj

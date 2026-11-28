@@ -261,28 +261,68 @@ TEST_CASE("personas: a start past the deadline returns at once, unchanged", "[co
     CHECK(x == zeros);
 }
 
+namespace {
+
+// Every worker start `fj` hands over while the guard lives.
+struct StartLog {
+    std::mutex mutex;
+    std::vector<fj::WorkerStartForTest> starts;
+    std::vector<std::vector<double>> points;
+
+    StartLog() {
+        fj::set_start_observer_for_test([this](const fj::WorkerStartForTest& start) {
+            const std::scoped_lock lock(mutex);
+            starts.push_back(start);
+            points.emplace_back(start.start.begin(), start.start.end());
+            starts.back().start = {};
+        });
+    }
+    ~StartLog() { fj::set_start_observer_for_test({}); }
+    StartLog(const StartLog&) = delete;
+    StartLog& operator=(const StartLog&) = delete;
+    StartLog(StartLog&&) = delete;
+    StartLog& operator=(StartLog&&) = delete;
+
+    // The first start of `slot`, which must have one.
+    std::vector<double> first(int slot) {
+        for (size_t i = 0; i < starts.size(); ++i) {
+            if (starts[i].slot == slot && !starts[i].rebuild) {
+                return points[i];
+            }
+        }
+        FAIL("slot " << slot << " has no first start");
+        return {};
+    }
+};
+
+}  // namespace
+
 TEST_CASE("personas: fj::run charges the structure pass and the start to the dispatch",
           "[core][fj_personas]") {
     // x0 + x1 >= 1 and x0 + x1 <= 0 over binaries: a covering row, and no
     // feasible point, so nothing reaches the pool and every slot's first
-    // attempt is the same whatever the threads do.  A search total of one
-    // unit lets each slot that starts before the first attempt ends run that
-    // attempt alone, so the dispatch's effort is the structure pass plus one
-    // of three sums of first attempts: slot 0's, computed here by a worker
-    // built as `fj::run` builds it, and slot 1's, its start's charge alone,
-    // since that fills the one-unit cap.  This pins the pass on every
-    // schedule and the start's charge only when slot 1 runs, which it may
-    // not when slot 0 ends first; the charge itself is pinned above.
+    // attempt is the same whatever the threads do.  Covering is lane 3, so
+    // four slots.  A search total of one unit lets each slot that starts
+    // before the first attempt ends build its worker and run that attempt
+    // alone, so the dispatch's effort is the structure pass plus the first
+    // attempts of the slots that built one: slots 0 to 2's, computed here by
+    // workers built as `fj::run` builds them, and slot 3's, its start's
+    // charge alone, since that fills the one-unit cap.  This pins the pass
+    // on every schedule and the start's charge when slot 3 runs, which it
+    // may not when another ends first; the charge itself is pinned above.
     const HighsLp lp =
         binary_model(2, {{1, kHighsInf, {{0, 1}, {1, 1}}}, {-kHighsInf, 0, {{0, 1}, {1, 1}}}});
     Highs highs;
     highs.setOptionValue("output_flag", false);
     highs::parallel::initialize_scheduler();
     Setup s(lp, highs.getOptions().log_options);
-    s.exec.num_workers = 2;
+    constexpr int kSlots = 4;
+    s.exec.num_workers = kSlots;
     const RowStructure structure = detect_structure(s.problem);
-    REQUIRE(assign_personas(structure, s.problem.nnz, 2) ==
-            std::vector<FjPersona>{FjPersona::kSeeded, FjPersona::kCovering});
+    for (size_t slot = 0; slot + 1 < kSlots; ++slot) {
+        REQUIRE(lane_persona(structure, s.problem.nnz, slot) == FjPersona::kSeeded);
+    }
+    REQUIRE(lane_persona(structure, s.problem.nnz, 3) == FjPersona::kCovering);
 
     constexpr size_t kLarge = size_t{1} << 40;
     const HeuristicBudget budget{.total = s.problem.nnz + 1,
@@ -300,58 +340,221 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
 
     const uint32_t seed = s.exec.base_seed - kBaseSeedOffset;
     SolutionSink scratch(*s.problem.integrality, 0);
-    FjWorker slot0(s.problem, s.exec, scratch, kLarge, kLarge, seed, {}, WorkerTrace{0, 0});
-    const size_t first0 = slot0.run_attempt(1).effort;
-    // Slot 1 as a dispatch charging neither would build and run it.
-    FjWorker free1(s.problem, s.exec, scratch, kLarge, kLarge, seed + 1, persona_start,
-                   WorkerTrace{1, 0});
-    const size_t first1 = free1.run_attempt(1).effort;
+    // Each slot's first attempt as the dispatch books it.
+    std::array<size_t, kSlots> booked{};
+    for (int slot = 0; slot + 1 < kSlots; ++slot) {
+        FjWorker worker(s.problem, s.exec, scratch, kLarge, kLarge,
+                        seed + static_cast<uint32_t>(slot), {}, WorkerTrace{slot, 0});
+        booked[slot] = worker.run_attempt(1).effort;
+    }
+    booked[3] = start_effort;
     REQUIRE(scratch.accepted() == 0);
 
-    const size_t pass = s.problem.nnz;
-    const std::set<size_t> charged = {pass + first0, pass + start_effort,
-                                      pass + first0 + start_effort};
-    // What that dispatch would report, so a match above is one only a
-    // dispatch that books the charges can make.
-    for (const size_t uncharged : {first0, first1, first0 + first1}) {
-        REQUIRE_FALSE(charged.contains(uncharged));
-    }
     SolutionSink sink(*s.problem.integrality, 0);
+    StartLog log;
     const DispatchOutcome outcome = fj::run(s.problem, budget, s.exec, sink);
-    CHECK(charged.contains(outcome.effort));
+    size_t expected = s.problem.nnz;
+    for (const fj::WorkerStartForTest& start : log.starts) {
+        REQUIRE_FALSE(start.rebuild);
+        expected += booked[static_cast<size_t>(start.slot)];
+    }
+    REQUIRE_FALSE(log.starts.empty());
+    CHECK(outcome.effort == expected);
 }
 
-TEST_CASE("personas: slots take what the structure supports, slot 0 always seeded",
+namespace {
+
+// `lane_persona` for slots 0..31, so the wrap at 16 is covered too.
+std::vector<FjPersona> lane_personas(const RowStructure& structure, size_t nnz) {
+    std::vector<FjPersona> out;
+    out.reserve(2 * kLanePeriod);
+    for (size_t slot = 0; slot < 2 * kLanePeriod; ++slot) {
+        out.push_back(lane_persona(structure, nnz, slot));
+    }
+    return out;
+}
+
+// What `lane_personas` gives when every lane in `lanes` takes `persona`
+// and every other is seeded.
+std::vector<FjPersona> on_lanes(std::initializer_list<std::pair<size_t, FjPersona>> lanes) {
+    std::vector<FjPersona> out(2 * kLanePeriod, FjPersona::kSeeded);
+    for (const auto& [lane, persona] : lanes) {
+        out[lane] = out[lane + kLanePeriod] = persona;
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("personas: each lane takes its persona as far as the structure supports it",
           "[core][fj_personas]") {
     using P = FjPersona;
-    RowStructure none;
-    CHECK(assign_personas(none, 10, 4) == std::vector<P>(4, P::kSeeded));
+    const RowStructure none;
+    CHECK(lane_personas(none, 10) == on_lanes({}));
 
-    // Packing and `<= k` rows hold at the bound start: no covering slot.
+    // Packing and `<= k` rows hold at the bound start: no covering lane.
     RowStructure packing;
     packing.count[static_cast<size_t>(RowKind::kPacking)] = 3;
     packing.count[static_cast<size_t>(RowKind::kCardinality)] = 2;
-    CHECK(assign_personas(packing, 10, 4) == std::vector<P>(4, P::kSeeded));
+    CHECK(lane_personas(packing, 10) == on_lanes({}));
 
+    // cuOpt's covering lanes, and lane 8's exact-k falls back to covering.
     RowStructure cover;
     cover.count[static_cast<size_t>(RowKind::kCovering)] = 3;
     cover.lower_bound_rows = 3;
-    CHECK(assign_personas(cover, 10, 4) ==
-          std::vector<P>{P::kSeeded, P::kCovering, P::kSeeded, P::kSeeded});
+    const auto covering = on_lanes({{3, P::kCovering},
+                                    {8, P::kCovering},
+                                    {10, P::kCovering},
+                                    {11, P::kCovering},
+                                    {12, P::kCovering}});
+    CHECK(lane_personas(cover, 10) == covering);
 
     // Only `= 0` exact-k rows: nothing for the exact-k start to set.
     RowStructure zero_k = cover;
     zero_k.exact_k.push_back({0, 0});
-    CHECK(assign_personas(zero_k, 10, 4) ==
-          std::vector<P>{P::kSeeded, P::kCovering, P::kSeeded, P::kSeeded});
+    CHECK(lane_personas(zero_k, 10) == covering);
 
     RowStructure both = cover;
     both.exact_k.push_back({0, 1});
-    CHECK(assign_personas(both, 10, 4) ==
-          std::vector<P>{P::kSeeded, P::kCovering, P::kExactK, P::kSeeded});
-    CHECK(assign_personas(both, 10, 2) == std::vector<P>{P::kSeeded, P::kCovering});
-    CHECK(assign_personas(both, 10, 1) == std::vector<P>{P::kSeeded});
-    CHECK(assign_personas(both, kPersonaNnzLimit + 1, 4) == std::vector<P>(4, P::kSeeded));
+    CHECK(lane_personas(both, 10) == on_lanes({{3, P::kCovering},
+                                               {8, P::kExactK},
+                                               {10, P::kCovering},
+                                               {11, P::kCovering},
+                                               {12, P::kCovering}}));
+    // Exact-k rows alone: lane 8 only.
+    RowStructure exact;
+    exact.exact_k.push_back({0, 1});
+    CHECK(lane_personas(exact, 10) == on_lanes({{8, P::kExactK}}));
+    CHECK(lane_personas(both, kPersonaNnzLimit + 1) == on_lanes({}));
+}
+
+TEST_CASE("personas: with a point, lane 0 and odd lanes keep it, even lanes drop it",
+          "[core][fj_personas]") {
+    for (size_t slot = 0; slot < 2 * kLanePeriod; ++slot) {
+        const size_t lane = slot % kLanePeriod;
+        CHECK(lane_ignores_point(slot) == (lane != 0 && lane % 2 == 0));
+        CHECK(is_exchange_slot(slot) == (lane == 1 || lane == 7 || lane == 11 || lane == 15));
+    }
+
+    const HighsLp lp = chain_cover();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    // All zeros violates every row, and is also the bound start: a lane
+    // that drops it and is seeded starts empty, one that keeps it keeps it
+    // even with a persona, and one that drops it and has a persona builds
+    // the covering start from the bound start.
+    const std::vector<double> zeros(4, 0.0);
+    std::vector<double> covered;
+    StartBudget cover_budget(s.exec);
+    apply_persona(FjPersona::kCovering, s.problem, structure, covered, cover_budget);
+    REQUIRE(covered != zeros);
+    REQUIRE(is_feasible(lp, covered));
+    const auto lane_start = [&](size_t slot, const std::vector<double>& point) {
+        std::vector<double> start = point;
+        StartBudget budget(s.exec);
+        apply_lane_start(slot, lane_persona(structure, s.problem.nnz, slot), s.problem, structure,
+                         start, budget);
+        return start;
+    };
+    CHECK(lane_start(0, zeros) == zeros);
+    CHECK(lane_start(1, zeros) == zeros);
+    CHECK(lane_start(2, zeros).empty());
+    CHECK(lane_start(3, zeros) == zeros);
+    CHECK(lane_start(10, zeros) == covered);
+    CHECK(lane_start(16, zeros) == zeros);
+    // With no point, every lane with a persona applies it.
+    CHECK(lane_start(3, {}) == covered);
+    CHECK(lane_start(11, {}) == covered);
+    CHECK(lane_start(1, {}).empty());
+}
+
+TEST_CASE("personas: fj::run seeds lanes from the pool's point by cuOpt's rule",
+          "[core][fj_personas]") {
+    // chain_cover, maximising the ones: all ones is its one optimum, so the
+    // pool's best stays that point whatever the slots find.  Lane 1 keeps it
+    // as slot 0 does; lane 2 drops it and has no persona.  A slot starts only
+    // while the total lasts, and one without a thread waits for a peer to
+    // end, which is when the total is spent: so a thread per slot.  Lane 8,
+    // which needs nine, is checked on a long-lived slot below.
+    HighsLp lp = chain_cover();
+    lp.col_cost_.assign(4, -1.0);
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    highs::parallel::initialize_scheduler();
+    constexpr int kSlots = 3;
+    if (highs::parallel::num_threads() < kSlots) {
+        SKIP("a thread per slot is needed");
+    }
+    Setup s(lp, highs.getOptions().log_options);
+    s.exec.num_workers = kSlots;
+    const std::vector<double> ones(4, 1.0);
+    SolutionSink sink(*s.problem.integrality, 0);
+    REQUIRE(sink.offer(-4.0, ones, WorkerTrace{}, 0).accepted);
+
+    constexpr size_t kLarge = size_t{1} << 40;
+    const HeuristicBudget budget{.total = size_t{1} << 24,
+                                 .per_worker = kLarge,
+                                 .attempt_cap = 1024,
+                                 .stale = kLarge,
+                                 .worker_stale = kLarge,
+                                 .fj_personas = true};
+    StartLog log;
+    fj::run(s.problem, budget, s.exec, sink);
+
+    CHECK(log.first(0) == ones);
+    CHECK(log.first(1) == ones);
+    CHECK(log.first(2).empty());
+}
+
+TEST_CASE("personas: a long-lived slot starts as its lane and keeps its exchange",
+          "[core][fj_personas]") {
+    // Two `= 1` rows over binaries: exact-k rows, so lane 8 takes the
+    // exact-k start and lane 1 the exchange.  The source serves a feasible
+    // point the exact-k start does not build, (0, 1, 0, 1); a patience of
+    // one unit rebuilds the worker after every attempt that moves nothing.
+    const HighsLp lp = binary_model(4, {{1, 1, {{0, 1}, {1, 1}}}, {1, 1, {{2, 1}, {3, 1}}}});
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    const Setup s(lp, highs.getOptions().log_options);
+    const std::vector<double> point{0, 1, 0, 1};
+    const RestartSource source = [&](Rng& /*rng*/, std::vector<double>& out) {
+        out = point;
+        return true;
+    };
+    // FJ checks its cap only at a callback, every half million or so, so
+    // the total allows a few dozen attempts.
+    HeuristicBudget budget = make_until_stopped_budget(1024, 1);
+    budget.total = size_t{1} << 24;
+    budget.fj_personas = true;
+    budget.fj_exchange = true;
+
+    const auto run_slot = [&](int slot) {
+        auto log = std::make_unique<StartLog>();
+        SolutionSink sink(*s.problem.integrality, 0);
+        REQUIRE(fj::run_until_stopped(s.problem, budget, s.exec, slot, source, sink) > 0);
+        return log;
+    };
+    {
+        const auto log = run_slot(1);
+        CHECK(log->first(1) == point);
+        size_t rebuilds = 0;
+        for (const fj::WorkerStartForTest& start : log->starts) {
+            CHECK(start.exchange);
+            rebuilds += start.rebuild ? 1 : 0;
+        }
+        CHECK(rebuilds > 0);
+    }
+    {
+        const auto log = run_slot(8);
+        const std::vector<double> lane8 = log->first(8);
+        CHECK(lane8 != point);
+        CHECK(is_feasible(lp, lane8));
+        for (const fj::WorkerStartForTest& start : log->starts) {
+            CHECK_FALSE(start.exchange);
+        }
+    }
+    CHECK(run_slot(2)->first(2).empty());
 }
 
 // cuOpt's LP start (#217).  i0 integer in [0, 10], c1 continuous in

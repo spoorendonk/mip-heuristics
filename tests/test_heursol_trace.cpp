@@ -16,8 +16,8 @@
 // ===================================================================
 // The `[HeurSol]` per-offered-solution trace (#106)
 //
-//   [HeurSol] name=<n> dispatch=<i> worker=<w> effort_at=<E> wall_ms=<X>
-//             obj=<O> accepted=<0|1>
+//   [HeurSol] name=<n> dispatch=<i> worker=<w> lane=<l> effort_at=<E>
+//             wall_ms=<X> obj=<O> accepted=<0|1>
 //
 // `[Heur]` is one line per dispatch carrying aggregate effort, which
 // cannot show what happens *inside* one — and the patience values #107
@@ -59,6 +59,7 @@ struct Offer {
     std::string name;
     unsigned long long dispatch = 0;
     long long worker = 0;
+    long long lane = -1;
     unsigned long long effort_at = 0;
     double wall_ms = 0.0;
     double objective = 0.0;
@@ -96,7 +97,7 @@ std::map<std::string, std::string> fields_of(const std::string& line) {
 }
 
 // Every well-formed `[HeurSol]` line of `lines`.  A line that carries the
-// tag but not all seven keys is a failure, not something to skip, so the
+// tag but not all eight keys is a failure, not something to skip, so the
 // caller checks the counts against `count_tagged` below.
 std::vector<Offer> offers(const std::vector<std::string>& lines) {
     std::vector<Offer> out;
@@ -112,19 +113,20 @@ std::vector<Offer> offers(const std::vector<std::string>& lines) {
         const std::string* name = get("name");
         const std::string* dispatch = get("dispatch");
         const std::string* worker = get("worker");
+        const std::string* lane = get("lane");
         const std::string* effort = get("effort_at");
         const std::string* wall = get("wall_ms");
         const std::string* obj = get("obj");
         const std::string* accepted = get("accepted");
-        if (name == nullptr || dispatch == nullptr || worker == nullptr || effort == nullptr ||
-            wall == nullptr || obj == nullptr || accepted == nullptr) {
+        if (name == nullptr || dispatch == nullptr || worker == nullptr || lane == nullptr ||
+            effort == nullptr || wall == nullptr || obj == nullptr || accepted == nullptr) {
             continue;
         }
-        out.push_back(Offer{*name, std::strtoull(dispatch->c_str(), nullptr, 10),
-                            std::strtoll(worker->c_str(), nullptr, 10),
-                            std::strtoull(effort->c_str(), nullptr, 10),
-                            std::strtod(wall->c_str(), nullptr), std::strtod(obj->c_str(), nullptr),
-                            *accepted == "1"});
+        out.push_back(Offer{
+            *name, std::strtoull(dispatch->c_str(), nullptr, 10),
+            std::strtoll(worker->c_str(), nullptr, 10), std::strtoll(lane->c_str(), nullptr, 10),
+            std::strtoull(effort->c_str(), nullptr, 10), std::strtod(wall->c_str(), nullptr),
+            std::strtod(obj->c_str(), nullptr), *accepted == "1"});
     }
     return out;
 }
@@ -567,6 +569,24 @@ TEST_CASE("heursol: FJ offers as solutions arrive, not once per attempt", "[heur
     // attempt cannot end early here, so >1 on any slot is only reachable by
     // offering during the search.
     CHECK(most > 1);
+}
+
+// FJ's lane table (#365) names each slot's lane, `worker % 16`, and only
+// with the table on; every other offer carries -1.
+TEST_CASE("heursol: FJ offers carry their lane with the lane table on", "[heursol]") {
+    for (const bool personas : {false, true}) {
+        const auto parsed = offers(solve_capturing_log("egout.mps", [&](Highs& h) {
+            require_option(h, "log_dev_level", 3);
+            select_heuristics(h, "all");
+            require_option(h, "mip_heuristic_fj_personas", personas);
+        }));
+        REQUIRE(std::ranges::any_of(parsed, [](const Offer& o) { return o.name == "fj"; }));
+        for (const Offer& offer : parsed) {
+            INFO("personas=" << personas << " name=" << offer.name << " worker=" << offer.worker);
+            const long long expected = personas && offer.name == "fj" ? offer.worker % 16 : -1;
+            CHECK(offer.lane == expected);
+        }
+    }
 }
 
 TEST_CASE("heursol: absent below log_dev_level 3", "[heursol]") {

@@ -2548,27 +2548,48 @@ the reference local searches' restarts can be measured (#201).
 
 ---
 
-## FJ Personas (issue #206)
+## FJ Personas (issues #206, #365)
 
-Structural start personas for FJ's presolve workers, after cuOpt's CPU FJ
-portfolio (`feasibility_jump/cpu/portfolio.cpp`,
-`apply_lane_diversification`; starts in `cpu/starts/covering.cpp` and
-`cpu/starts/cardinality.cpp`). Slot 0 stays seeded (vanilla FJ's seed);
-slots 1.. take the personas the model's rows support, in order — the
-covering start when a covering, partitioning, `= k` or `>= k` row exists,
-the exact-k start then the covering start (cuOpt's lane 8) when an exact-k
-row with `k >= 1` exists — and the rest stay seeded copies. Only a slot's first worker
-takes its persona; rebuilds restart from the pool as before. Each start
+FJ's lane table, after cuOpt's CPU FJ portfolio
+(`feasibility_jump/cpu/portfolio.cpp`, `apply_lane_diversification`;
+starts in `cpu/starts/covering.cpp` and `cpu/starts/cardinality.cpp`). FJ
+slot `s` is cuOpt's lane `s % kLanePeriod` (`lane_of`), in the presolve
+chain and in a long-lived slot alike, and its first worker starts as that
+lane does. The lanes' start personas are `kLanePersonas`: the covering
+start on lanes 3, 10, 11 and 12, when a covering, partitioning, `= k` or
+`>= k` row exists; the exact-k start then the covering start on lane 8,
+when an exact-k row with `k >= 1` exists, else the covering start alone if
+that is supported. Lane 4's start runs in cuOpt only without an LP start,
+which its lane 4 always sets, so it has none here (#377 owns the LP lanes).
+The other lanes' starts are #312's later sub-issues, and those lanes stay
+seeded; lane 0 is vanilla FJ.
+
+The seeding rule is cuOpt's (`early_cpufj.cu:start`,
+`root_heuristics.hpp:start_persistent_lanes`): with a point to start from
+(the restart source's, the pool's best, else the incumbent snapshot), odd
+lanes and lane 0 start from it with their persona off, and even lanes drop
+it and start as with none (`lane_ignores_point`). Without a point, a lane
+applies its persona to FJ's bound start. **Reading taken**: cuOpt's even
+lanes start from "zero"; here that is FJ's no-point start, each column's
+lower bound else its upper else 0 (`fj_bound_start`), what a lane does
+without an incumbent, not a clamped zero. The seeding rule ignores
+`kPersonaNnzLimit`; only the persona starts are gated by size.
+
+Only a slot's first worker takes its lane start; rebuilds restart from the
+pool as before (cuOpt's lanes never return to their start). Each start
 keeps its result only if it leaves fewer violated rows than it found, so a
 feasible start passes through unchanged. The starts are charged to FJ's
-effort (#326): the detection pass, one read of every nonzero, comes out of
-the dispatch's total, and each persona start — its passes over the rows,
-O(passes · nnz log width), gated by `kPersonaNnzLimit` — is added to its
-slot's first attempt and taken off that worker's own budget (`StartBudget`).
-A start polls the solve's deadline and stops there, keeping the last step
-that finished; the detection pass is skipped past the deadline. With the
-option on, a `[FjPersonas]` verbose line gives the row counts and slot
-assignment.
+effort (#326): the detection pass, one read of every nonzero, runs only
+when a slot has a persona lane (or, with `mip_heuristic_fj_exchange`, an
+exchange lane), and comes out of the dispatch's total; each persona start —
+its passes over the rows, O(passes · nnz log width), gated by
+`kPersonaNnzLimit` — is added to its slot's first attempt and taken off
+that worker's own budget (`StartBudget`). A long-lived slot books its pass
+and start with its first attempt. A start polls the solve's deadline and
+stops there, keeping the last step that finished; the detection pass is
+skipped past the deadline. With the option on, a `[FjPersonas]` verbose
+line gives the chain's row counts and slot assignment, and each FJ
+`[HeurSol]` line its slot's `lane=`.
 
 **Deviations** (beside the code in `src/fj_personas.cpp`): no wall-clock
 start budget of its own (cuOpt: 0.4 s covering, 0.5 s exact-k), so the
@@ -2576,12 +2597,22 @@ start is reproducible unless the solve's deadline ends it; stable sorts;
 `feastol` where cuOpt hard-codes `1e-6`; a plain rather than compensated
 row sum.
 
-### `mip_heuristic_fj_personas` — FJ's structural personas
+### `mip_heuristic_fj_personas` — FJ's lane table
 
 - **File**: `third_party/highs_patch/apply_patch.cmake`
 - **Default**: `false`
-- **Meaning**: `HeuristicBudget::fj_personas`, read by `fj::run` only
-  (`run_until_stopped` is one slot 0, which is always seeded).
+- **Meaning**: `HeuristicBudget::fj_personas`, read by `fj::run` and
+  `fj::run_until_stopped`: each FJ slot's first worker starts as its lane
+  (`lane_persona`, `apply_lane_start`).
+
+### `kLanePeriod`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `16`
+- **Meaning**: cuOpt's lane count. A slot is lane `slot % kLanePeriod`
+  (`lane_of`), so slots 0, 16, … are all lane 0, vanilla FJ. The lane
+  table (`kLanePersonas`), the seeding rule (`lane_ignores_point`) and the
+  exchange lanes (`is_exchange_slot`) all read it.
 
 ### `kPersonaNnzLimit`
 
@@ -2680,18 +2711,12 @@ column fixed in or out of its row is never exchanged.
 
 - **File**: `third_party/highs_patch/apply_patch.cmake`
 - **Default**: `false`
-- **Meaning**: `HeuristicBudget::fj_exchange`, read by `fj::run` only. It
-  needs an exact-k row, a second worker and `nnz <= kPersonaNnzLimit`, and
-  is independent of `mip_heuristic_fj_personas`.
-
-### `kExchangeLanePeriod`
-
-- **File**: `src/fj_personas.h`
-- **Default**: `16`
-- **Meaning**: cuOpt's lane count. `is_exchange_slot` reads a slot modulo
-  it and exchanges on lanes 1, 7, 11 and 15, cuOpt's
-  `use_cardinality_exchange` lanes (our reading of the lane table, slot 0
-  being vanilla FJ).
+- **Meaning**: `HeuristicBudget::fj_exchange`, read by `fj::run` and
+  `fj::run_until_stopped`. It needs an exact-k row, a slot on an exchange
+  lane and `nnz <= kPersonaNnzLimit`, and is independent of
+  `mip_heuristic_fj_personas`. `is_exchange_slot` exchanges on lanes 1, 7,
+  11 and 15 (`kLanePeriod`), cuOpt's `use_cardinality_exchange` lanes (our
+  reading of the lane table, slot 0 being vanilla FJ).
 
 ### `kExchangePeriod`, `kExchangeDraws`, `kExchangeViolatedRows`, `kExchangeRowScan`, `kExchangeMaxPairs`
 

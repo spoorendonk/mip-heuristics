@@ -645,6 +645,28 @@ TEST_CASE("long-lived slots: the thread count exists and is 0 by default", "[lon
     REQUIRE(threads == 0);
 }
 
+TEST_CASE("long-lived slots: an FJ slot takes the lane table and exchange options",
+          "[long-lived]") {
+    // FJ alone, so every slot is FJ's; the flags reach it as they reach the
+    // chain's FJ (#365).
+    for (const bool on : {false, true}) {
+        Highs h;
+        h.setOptionValue("output_flag", false);
+        select_heuristics(h, "fj");
+        require_option(h, "mip_heuristic_long_lived_threads", 3);
+        require_option(h, "mip_heuristic_fj_personas", on);
+        require_option(h, "mip_heuristic_fj_exchange", on);
+        const auto specs = heuristics::long_lived_slot_specs(h.getOptions(), 100);
+        REQUIRE(specs.size() == 3);
+        for (int i = 0; std::cmp_less(i, specs.size()); ++i) {
+            const auto& spec = specs[static_cast<size_t>(i)];
+            CHECK(spec.worker == i);
+            CHECK(spec.budget.fj_personas == on);
+            CHECK(spec.budget.fj_exchange == on);
+        }
+    }
+}
+
 TEST_CASE("long-lived slots: they start only when both options ask for them", "[long-lived]") {
     struct Case {
         bool on;

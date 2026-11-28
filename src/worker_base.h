@@ -42,6 +42,9 @@ struct WorkerTrace {
     int worker = -1;
     // Total charge retired by previous occupants of this slot.
     size_t effort_base = 0;
+    // FJ's lane-table lane (`lane_of`, #365), `-1` with the table off and
+    // for every other heuristic.
+    int lane = -1;
 
     // Monotone charged effort to report, given the current occupant's own
     // running counter.
