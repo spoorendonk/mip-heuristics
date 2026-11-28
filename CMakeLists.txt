@@ -115,6 +115,7 @@ add_library(mip_heuristics_core STATIC
     src/deadline.h
     src/fj.cpp
     src/fj.h
+    src/fj_network_start.cpp
     src/fj_personas.cpp
     src/fj_personas.h
     src/fj_worker.cpp

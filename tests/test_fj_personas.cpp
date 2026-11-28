@@ -202,7 +202,7 @@ TEST_CASE("personas: an empty start becomes the bound start, then the persona's"
     const RowStructure structure = detect_structure(s.problem);
     std::vector<double> start;
     StartBudget budget(s.exec);
-    apply_persona(FjPersona::kCovering, s.problem, structure, 0, start, budget);
+    apply_persona(FjPersona::kCovering, false, s.problem, structure, 0, start, budget);
     REQUIRE(start.size() == 4);
     CHECK(is_feasible(lp, start));
 }
@@ -223,7 +223,7 @@ TEST_CASE("personas: a start on a bundled MIP is charged its passes over the row
     for (const FjPersona persona : kStartPersonas) {
         std::vector<double> start;
         StartBudget budget(s.exec, kBundledLaneEffort);
-        apply_persona(persona, s.problem, structure, 0, start, budget);
+        apply_persona(persona, false, s.problem, structure, 0, start, budget);
         CHECK_FALSE(budget.expired());
         // At least the covering step's two counts of every row.
         CHECK(budget.effort() >= 2 * s.problem.nnz);
@@ -231,7 +231,7 @@ TEST_CASE("personas: a start on a bundled MIP is charged its passes over the row
     // A seeded slot builds no start, so is charged nothing.
     std::vector<double> start;
     StartBudget seeded(s.exec);
-    apply_persona(FjPersona::kSeeded, s.problem, structure, 0, start, seeded);
+    apply_persona(FjPersona::kSeeded, false, s.problem, structure, 0, start, seeded);
     CHECK(seeded.effort() == 0);
 }
 
@@ -246,13 +246,13 @@ TEST_CASE("personas: a start past the deadline returns at once, unchanged", "[co
     for (const FjPersona persona : kStartPersonas) {
         std::vector<double> start = zeros;
         StartBudget budget(s.exec);
-        apply_persona(persona, s.problem, structure, 0, start, budget);
+        apply_persona(persona, false, s.problem, structure, 0, start, budget);
         CHECK(budget.expired());
         CHECK(budget.effort() == 0);
         CHECK(start == zeros);
         std::vector<double> empty;
         StartBudget again(s.exec);
-        apply_persona(persona, s.problem, structure, 0, empty, again);
+        apply_persona(persona, false, s.problem, structure, 0, empty, again);
         CHECK(empty.empty());
     }
     // Each step keeps its input, never a result the deadline cut short.
@@ -387,7 +387,7 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
         }
         std::vector<double> persona_start;
         StartBudget start_budget(s.exec);
-        apply_persona(persona, s.problem, structure, slot_seed, persona_start, start_budget);
+        apply_persona(persona, false, s.problem, structure, slot_seed, persona_start, start_budget);
         booked[slot] = start_budget.effort();
         REQUIRE(booked[slot] > 0);
     }
@@ -531,7 +531,7 @@ TEST_CASE("personas: with a point, lane 0 and odd lanes keep it, even lanes drop
     const std::vector<double> zeros(4, 0.0);
     std::vector<double> covered;
     StartBudget cover_budget(s.exec);
-    apply_persona(FjPersona::kCovering, s.problem, structure, 0, covered, cover_budget);
+    apply_persona(FjPersona::kCovering, false, s.problem, structure, 0, covered, cover_budget);
     REQUIRE(covered != zeros);
     REQUIRE(is_feasible(lp, covered));
     const auto lane_start = [&](size_t slot, const std::vector<double>& point) {
@@ -911,7 +911,7 @@ TEST_CASE("personas: each completion persona runs its steps in cuOpt's lane orde
     const auto persona_start = [&](FjPersona persona) {
         std::vector<double> start;
         StartBudget budget(s.exec, kBundledLaneEffort);
-        apply_persona(persona, s.problem, structure, kSeed, start, budget);
+        apply_persona(persona, false, s.problem, structure, kSeed, start, budget);
         return start;
     };
     StartBudget budget(s.exec);
@@ -1067,7 +1067,7 @@ TEST_CASE("personas: the precedence start raises each row's continuous head, pas
     CHECK(lane_persona(structure, s.problem.nnz, 24) == FjPersona::kPrecedence);
     std::vector<double> start;
     StartBudget persona_budget(s.exec);
-    apply_persona(FjPersona::kPrecedence, s.problem, structure, 0, start, persona_budget);
+    apply_persona(FjPersona::kPrecedence, false, s.problem, structure, 0, start, persona_budget);
     CHECK(start == std::vector<double>{0, 3, 5, 9, 0});
 }
 
@@ -1168,7 +1168,7 @@ TEST_CASE("personas: lane 8 builds its exact-k and covering starts before the pr
 
     std::vector<double> start;
     StartBudget persona_budget(s.exec);
-    apply_persona(FjPersona::kPrecedence, s.problem, structure, 0, start, persona_budget);
+    apply_persona(FjPersona::kPrecedence, false, s.problem, structure, 0, start, persona_budget);
     CHECK(start[4] == 5.0);
     CHECK(is_feasible(lp, start));
 
@@ -1340,4 +1340,177 @@ TEST_CASE("personas: an affine start past the deadline writes nothing", "[core][
     CHECK_FALSE(affine_equality_start(s.problem, rng, x, budget));
     CHECK(budget.expired());
     CHECK(x == before);
+}
+
+// ── The fixed-charge network start (#383) ──
+
+namespace {
+
+// Nodes n1 (demand 2) and n2 (demand 3), fed from the root.  Arc `e` is
+// binary `y_e` (column e) and flow `f_e` (column 3 + e) with capacity row
+// `f_e - 10 y_e <= 0`: a0 root -> n1 and a1 n1 -> n2, cheap, and a2
+// root -> n2, dear.  Column 6 is fixed at 7 and in no row; with
+// `fixed_upper` above 7 it is free, and the model no network.
+HighsLp fixed_charge_network(double fixed_upper = 7) {
+    using V = HighsVarType;
+    HighsLp lp = model({V::kInteger, V::kInteger, V::kInteger, V::kContinuous, V::kContinuous,
+                        V::kContinuous, V::kContinuous},
+                       {1, 1, 1, 10, 10, 10, fixed_upper},
+                       {
+                           {-kHighsInf, 0, {{3, 1}, {0, -10}}},  // capacity a0
+                           {-kHighsInf, 0, {{4, 1}, {1, -10}}},  // capacity a1
+                           {-kHighsInf, 0, {{5, 1}, {2, -10}}},  // capacity a2
+                           {2, 2, {{3, 1}, {4, -1}}},            // n1: in a0, out a1
+                           {3, 3, {{4, 1}, {5, 1}}},             // n2: in a1, in a2
+                       });
+    lp.col_lower_[6] = 7;
+    lp.col_cost_ = {5, 2, 20, 1, 1, 1, 0};
+    return lp;
+}
+
+// The tree a0, a1: both open, a0 carrying both nodes' demand.
+const std::vector<double> kNetworkTree = {1, 1, 0, 5, 3, 0, 7};
+
+}  // namespace
+
+TEST_CASE("personas: the network start certifies a fixed-charge network and commits its tree",
+          "[core][fj_personas]") {
+    const HighsLp lp = fixed_charge_network();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    REQUIRE(network_start_applies(detect_structure(s.problem)));
+    StartBudget budget(s.exec, 1'000'000);
+    const size_t cap = network_effort_cap(budget);
+    CHECK(cap == 1'000'000 / kNetworkLaneShareDen);
+    // The start it is given is ignored, empty or not.
+    std::vector<double> x;
+    Rng rng = network_rng(0);
+    REQUIRE(fixed_charge_network_start(s.problem, rng, x, budget));
+    CHECK(x == kNetworkTree);
+    CHECK(is_feasible(lp, x));
+    CHECK_FALSE(budget.expired());
+    CHECK(budget.effort() > 0);
+    CHECK(budget.effort() < cap);
+    // Every seed's jitter, at most `kNetworkJitterBoth`, keeps a2 dearer.
+    for (uint32_t seed = 1; seed < 16; ++seed) {
+        std::vector<double> y(7, 0.0);
+        Rng other = network_rng(seed);
+        StartBudget again(s.exec, 1'000'000);
+        REQUIRE(fixed_charge_network_start(s.problem, other, y, again));
+        CHECK(y == kNetworkTree);
+    }
+}
+
+TEST_CASE("personas: the network start reparents a node onto a cheaper shared path",
+          "[core][fj_personas]") {
+    // Unit demand at n1 and n2, fixed costs only (jitter `kNetworkJitter`):
+    // n2 is nearest by a2 (5 against a0's 8), so the tree first takes a2
+    // and a0, cost 13; moving n2 under n1 by a1 (0.5) costs 8.5.
+    HighsLp lp = fixed_charge_network();
+    lp.col_cost_ = {8, 0.5, 5, 0, 0, 0, 0};
+    lp.row_lower_[3] = lp.row_upper_[3] = 1;
+    lp.row_lower_[4] = lp.row_upper_[4] = 1;
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    for (uint32_t seed = 0; seed < 16; ++seed) {
+        std::vector<double> x;
+        Rng rng = network_rng(seed);
+        StartBudget budget(s.exec, 1'000'000);
+        REQUIRE(fixed_charge_network_start(s.problem, rng, x, budget));
+        CHECK(x == std::vector<double>{1, 1, 0, 2, 1, 0, 7});
+    }
+}
+
+TEST_CASE("personas: the network start leaves a model it cannot certify alone",
+          "[core][fj_personas]") {
+    Highs highs;
+    const auto unchanged = [&](const HighsLp& lp, std::vector<double> x) {
+        const Setup s(lp, highs.getOptions().log_options);
+        const std::vector<double> before = x;
+        StartBudget budget(s.exec, 1'000'000);
+        Rng rng = network_rng(0);
+        CHECK_FALSE(fixed_charge_network_start(s.problem, rng, x, budget));
+        CHECK(x == before);
+        CHECK_FALSE(budget.expired());
+    };
+    // No capacity row, so no precedence row for the gate either.
+    const HighsLp cover = chain_cover();
+    const Setup c(cover, highs.getOptions().log_options);
+    CHECK_FALSE(network_start_applies(detect_structure(c.problem)));
+    unchanged(cover, {0, 0, 0, 0});
+    // A free column outside the arcs.
+    unchanged(fixed_charge_network(8), {0, 0, 0, 0, 0, 0, 7});
+    // A capacity below the total demand.
+    HighsLp tight = fixed_charge_network();
+    tight.col_upper_[3] = 4;
+    unchanged(tight, {0, 0, 0, 0, 0, 0, 7});
+}
+
+TEST_CASE("personas: the network start stops at its cap and at the deadline, keeping nothing",
+          "[core][fj_personas]") {
+    const HighsLp lp = fixed_charge_network();
+    Highs highs;
+    Setup s(lp, highs.getOptions().log_options);
+    const std::vector<double> before(7, 0.0);
+    // A lane of 20 caps it at 2 units, spent on its first column.
+    std::vector<double> x = before;
+    StartBudget capped(s.exec, 20);
+    REQUIRE(network_effort_cap(capped) == 2);
+    Rng rng = network_rng(0);
+    CHECK_FALSE(fixed_charge_network_start(s.problem, rng, x, capped));
+    CHECK(x == before);
+    CHECK_FALSE(capped.expired());
+    CHECK(capped.effort() >= 2);
+    // Nothing left of the lane: nothing to spend, nothing charged.
+    StartBudget spent(s.exec, 0);
+    CHECK_FALSE(fixed_charge_network_start(s.problem, rng, x, spent));
+    CHECK(spent.effort() == 0);
+    CHECK(x == before);
+    // Past the deadline: the first poll returns.
+    const std::atomic<bool> stopped{true};
+    s.exec.stop = &stopped;
+    StartBudget late(s.exec, 1'000'000);
+    CHECK_FALSE(fixed_charge_network_start(s.problem, rng, x, late));
+    CHECK(late.expired());
+    CHECK(late.effort() == 0);
+    CHECK(x == before);
+}
+
+TEST_CASE("personas: every lane but 0 and 8 tries the network start, and not on a kept point",
+          "[core][fj_personas]") {
+    const HighsLp lp = fixed_charge_network();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    const auto lane_start = [&](size_t slot, std::vector<double> start) {
+        StartBudget budget(s.exec, 1'000'000);
+        apply_lane_start(slot, lane_persona(structure, s.problem.nnz, slot), s.problem, structure,
+                         0, start, budget);
+        return start;
+    };
+    const auto persona_alone = [&](size_t slot) {
+        std::vector<double> start;
+        StartBudget budget(s.exec, 1'000'000);
+        apply_persona(lane_persona(structure, s.problem.nnz, slot), false, s.problem, structure, 0,
+                      start, budget);
+        return start;
+    };
+    for (size_t slot = 0; slot < 2 * kLanePeriod; ++slot) {
+        CAPTURE(slot);
+        const size_t lane = lane_of(slot);
+        CHECK(lane_runs_network(slot) == (lane != 0 && lane != 8));
+        const std::vector<double> start = lane_start(slot, {});
+        if (lane_runs_network(slot)) {
+            CHECK(start == kNetworkTree);
+        } else {
+            CHECK(start == persona_alone(slot));
+        }
+    }
+    // A point kept (lane 5 is odd) starts as it came; one dropped (lane 6)
+    // gets the tree.
+    const std::vector<double> point(7, 0.0);
+    REQUIRE_FALSE(lane_ignores_point(5));
+    CHECK(lane_start(5, point) == point);
+    REQUIRE(lane_ignores_point(6));
+    CHECK(lane_start(6, point) == kNetworkTree);
 }

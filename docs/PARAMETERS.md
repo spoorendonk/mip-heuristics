@@ -2601,6 +2601,31 @@ with no violated row within its domains is kept and ends the descent. It
 also ends at a residual below `kAffineSolvedMetric` or at its cap
 (`affine_effort_cap`), which keeps the best.
 
+The fixed-charge network start (#383; cuOpt's
+`apply_fixed_charge_network_start`, `fixed_charge_network_start` in
+`src/fj_network_start.cpp`) runs on every lane but 0 and 8
+(`lane_runs_network`, cuOpt's `use_fixed_charge_network_start`) after the
+lane's other starts and before its affine start, when the model has a
+precedence row (`network_start_applies`: a capacity row is one by shape)
+and at most `kPersonaNnzLimit` nonzeros; a lane that keeps a point runs
+none, as in cuOpt. It certifies a bijective fixed-charge flow network,
+else leaves the start alone: every binary opens one arc through a
+two-entry `<= 0` capacity row with one continuous flow column, and has
+coefficient 1 in its other rows; every other column is fixed and in no
+row; every other row is a group row (all arc binaries) or a node (a finite
+equality, its side the demand). A shortest-path tree, arcs weighed by
+their fixed plus unit cost jittered by `kNetworkJitter` (or
+`kNetworkJitterBoth`), grows from the sources, else the root, to every
+node with positive demand or a required parent; on at most
+`kNetworkReparentNodes` nodes each node then takes the incoming arc that
+cuts the tree's cost by more than `kNetworkReparentGain`, sweep after
+sweep. The tree's flow, its arcs open, replaces the start only within the
+domains with no row violated. **Reading taken**: cuOpt's commit also
+refuses a point no better than a start the lane already committed
+(`try_commit_start`); only its p-median start, not ported, commits before
+this one, so nothing here has to beat one, and a seeded lane's start is
+replaced or left as it came.
+
 The structural completion (#369; cuOpt's
 `apply_structural_completion_start`) is the lock-weighted start
 (`lock_weighted_start`), the exact-k start, the covering start, then the
@@ -2621,8 +2646,8 @@ its lane 4 always sets, so its only start here is the affine one (#377
 owns the LP lanes). cuOpt's lane 10 turns the affine start off, which it
 never set there; a lane that keeps a point runs no start, the affine one
 included, as in cuOpt. The other
-lanes' starts are #312's later sub-issues, and those lanes stay seeded;
-lane 0 is vanilla FJ.
+lanes' starts are #312's later sub-issues, and those lanes stay seeded
+but for the network start; lane 0 is vanilla FJ.
 
 The seeding rule is cuOpt's (`early_cpufj.cu:start`,
 `root_heuristics.hpp:start_persistent_lanes`): with a point to start from
@@ -2891,6 +2916,52 @@ worker may run before it and which are not ported.
   affine start's setup sweeps (row scaling, the Gram matrix, the
   whitening) charge the next that many columns' work and read the cap and
   the deadline there, so neither runs a whole sweep past them.
+
+### `kNetworkJitter`, `kNetworkJitterBoth`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `0.15`, `0.30`
+- **Meaning**: cuOpt's arc-weight jitter: each arc's weight, its fixed
+  plus unit cost, is scaled by one uniform draw in `[1 - r, 1 + r]`, `r`
+  being `kNetworkJitterBoth` when every arc has both costs above zero, else
+  `kNetworkJitter`.
+
+### `kNetworkReparentNodes`, `kNetworkReparentGain`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1024`, `1e-9`
+- **Meaning**: cuOpt's reparenting runs only on a network of at most
+  `kNetworkReparentNodes` nodes, and moves a node to another parent only
+  for a tree-cost gain above `kNetworkReparentGain`.
+
+### `kNetworkCheckPeriod`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1024`
+- **Meaning**: cuOpt's network start reads its clock every 1024 columns
+  or arcs; here the cap and the deadline are read there, and at each tree
+  pop and reparented node.
+
+### `kNetworkEffortCap`, `kNetworkLaneShareDen`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `200'000'000`, `10`
+- **Meaning**: the network start's cap (`network_effort_cap`), in effort
+  units of its own charge, in place of cuOpt's `min(0.5 s, 0.1 × the
+  lane's time left)`: `kNetworkEffortCap`, or `1 / kNetworkLaneShareDen` of
+  what the worker's effort has left past the starts before it, whichever
+  is less. **Reading taken**: as for `kAffineEffortCap`, 0.5 s at the
+  precedence start's estimate of 4e8 units a second. A cap reached while
+  reparenting keeps the tree so far, as cuOpt's clock does; reached
+  earlier, or at the deadline, nothing is kept.
+
+### `kNetworkStream`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `3`
+- **Meaning**: the network start's jitter is an `Rng` of the slot's seed
+  in this stream (`network_rng`), apart from the affine start's
+  (`kAffineStream`) and the ambiguous-lock coins.
 
 ### `kStartPollEffort`
 

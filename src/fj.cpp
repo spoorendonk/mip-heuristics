@@ -82,7 +82,9 @@ Lanes plan_lanes(const ProblemView& problem, const HeuristicBudget& budget,
               .persona = std::vector<FjPersona>(count, FjPersona::kSeeded),
               .exchange = std::vector<uint8_t>(count, 0)};
     const auto lane_needs_pass = [&](size_t slot) {
-        return (budget.fj_personas && kLanePersonas[lane_of(slot)] != FjPersona::kSeeded) ||
+        // A seeded lane reads the structure for its network start (#383).
+        return (budget.fj_personas &&
+                (kLanePersonas[lane_of(slot)] != FjPersona::kSeeded || lane_runs_network(slot))) ||
                (budget.fj_exchange && is_exchange_slot(slot));
     };
     bool needed = false;

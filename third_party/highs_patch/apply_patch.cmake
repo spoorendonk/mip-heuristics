@@ -277,7 +277,10 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # Version 60 adds cuOpt's feasible-stall perturbation to the move policy
 # (#382): `MovePolicy::perturbInterval`, the best point kept at each new
 # best (`recordBest`), and `numPerturbs`.
-set(PATCH_VERSION "60")
+#
+# Version 61 adds the fixed-charge network start of every lane but 0 and 8
+# to `mip_heuristic_fj_personas` (#383).
+set(PATCH_VERSION "61")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -641,7 +644,7 @@ set(_patch_options
     "mip_heuristic_fj_restart:int:0:2:Point a rebuilt FeasibilityJump presolve worker restarts from. 0 the default (the pool's best). 1 best (the same for FJ). 2 hybrid (Local-MIP v2's hybrid restart, each column the best's value or a random one within its bounds, 50/50)"
     "mip_heuristic_local_mip_restart:int:0:2:Point a rebuilt LocalMIP presolve worker restarts from. 0 the default (a pool draw, perturbed). 1 best (the pool's best, unperturbed). 2 hybrid (Local-MIP v2's hybrid restart, each column the best's value or a random one within its bounds, 50/50)"
     "mip_heuristic_local_mip_restart_weights:bool:false:-:Start a rebuilt LocalMIP presolve worker's weights, with probability one half, at draws from {1, 2} instead of 1 (CP-SAT's restart weight draw)"
-    "mip_heuristic_fj_personas:bool:false:-:Run FeasibilityJump's slots, long-lived ones included, as cuOpt's lane table, slot s being lane s mod 16. A slot's first worker starts as its lane does, by cuOpt's seeding rule (with a point, lane 0 and odd lanes keep it and the other even lanes drop it) and from the lane's structural start where the model supports it (greedy covering on lanes 3 and 10, exact-k then covering then the precedence start on lane 8, the affine equality start on lanes 2 and 4, and on lanes 1, 9, 11, 12 and 15 the structural completion, with covering around it and the affine equality start after them on lane 11, ambiguous-lock bounds and covering before it on lane 12 and the ordinal midpoint after it on lane 15)"
+    "mip_heuristic_fj_personas:bool:false:-:Run FeasibilityJump's slots, long-lived ones included, as cuOpt's lane table, slot s being lane s mod 16. A slot's first worker starts as its lane does, by cuOpt's seeding rule (with a point, lane 0 and odd lanes keep it and the other even lanes drop it) and from the lane's structural start where the model supports it (greedy covering on lanes 3 and 10, exact-k then covering then the precedence start on lane 8, the affine equality start on lanes 2 and 4, and on lanes 1, 9, 11, 12 and 15 the structural completion, with covering around it and the affine equality start after them on lane 11, ambiguous-lock bounds and covering before it on lane 12 and the ordinal midpoint after it on lane 15), and on every lane but 0 and 8, on a fixed-charge flow network, cuOpt's network start after those and before the affine start"
     "mip_heuristic_fj_lp_persona:bool:false:-:Give the last worker of the dive-time fpr_lp heuristic, when it has two or more, to FeasibilityJump started from the dive's LP solution rounded at random (cuOpt's LP start persona) instead of an LP-FPR arm, when its budget holds FJ's callback period (about 488 nonzeros per worker at the default share). Needs mip_heuristic_fpr_lp_effort above 0"
     "mip_heuristic_fj_exchange:bool:false:-:Give the FeasibilityJump workers on cuOpt's exchange lanes (slots 1, 7, 11 and 15 mod 16, long-lived ones included) cuOpt's cardinality exchange, a compound move that sets one member of a uniform binary equality row from 1 to 0 and another from 0 to 1 so the row's count is kept"
     "mip_heuristic_scylla_cuopt_pump:bool:false:-:Run the Scylla presolve heuristic's pump as cuOpt's: an L1 distance projection blended with the objective, its weight reset on each improvement, a PDLP tolerance set by how integral the last LP point is, a warm start from the rounding, and fix-and-propagate with repair on every chain. Needs mip_heuristic_scylla_effort above 0"

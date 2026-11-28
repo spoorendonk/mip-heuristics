@@ -1229,22 +1229,6 @@ private:
     std::vector<HighsInt> donors_;
 };
 
-// cuOpt's `check_variable_feasibility`: every column within its bounds and
-// every integer column integral, to `feastol`.
-bool within_domains(const ProblemView& problem, const std::vector<double>& x, StartBudget& budget) {
-    budget.charge(static_cast<size_t>(problem.ncol));
-    for (HighsInt v = 0; v < problem.ncol; ++v) {
-        const double value = x[v];
-        if (value < (*problem.col_lower)[v] - problem.feastol ||
-            value > (*problem.col_upper)[v] + problem.feastol ||
-            (is_integer(*problem.integrality, v) &&
-             std::abs(value - std::round(value)) > problem.feastol)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 // The best point the descent has met, by fewer violated rows then less
 // total violation; empty until one beats the start the descent was given.
 struct AffineBest {
@@ -1273,6 +1257,20 @@ struct AffineBest {
 };
 
 }  // namespace
+
+bool within_domains(const ProblemView& problem, const std::vector<double>& x, StartBudget& budget) {
+    budget.charge(static_cast<size_t>(problem.ncol));
+    for (HighsInt v = 0; v < problem.ncol; ++v) {
+        const double value = x[v];
+        if (value < (*problem.col_lower)[v] - problem.feastol ||
+            value > (*problem.col_upper)[v] + problem.feastol ||
+            (is_integer(*problem.integrality, v) &&
+             std::abs(value - std::round(value)) > problem.feastol)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 bool affine_equality_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
                            StartBudget& budget) {
@@ -1445,7 +1443,9 @@ void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem
         }
         start.clear();
     }
-    apply_persona(persona, problem, structure, seed, start, budget);
+    const bool network = lane_runs_network(slot) && problem.nnz <= kPersonaNnzLimit &&
+                         network_start_applies(structure);
+    apply_persona(persona, network, problem, structure, seed, start, budget);
 }
 
 bool lp_rounded_start(const ProblemView& problem, std::span<const double> lp_x, Rng& rng,
@@ -1478,12 +1478,14 @@ bool lp_rounded_start(const ProblemView& problem, std::span<const double> lp_x, 
     return true;
 }
 
-void apply_persona(FjPersona persona, const ProblemView& problem, const RowStructure& structure,
-                   uint32_t seed, std::vector<double>& start, StartBudget& budget) {
-    // The zero charge polls the deadline before anything is touched.
-    if (persona == FjPersona::kSeeded || budget.charge(0)) {
-        return;
-    }
+namespace {
+
+// `persona`'s steps up to the network start (#383), in cuOpt's
+// `apply_lane_diversification` order for each lane; the affine starts run
+// after the network start, in `apply_persona`.
+void apply_construction_steps(FjPersona persona, const ProblemView& problem,
+                              const RowStructure& structure, uint32_t seed,
+                              std::vector<double>& start, StartBudget& budget) {
     // The point `FjWorker` would start from: the resolved one clamped into
     // the bounds, a column it has no finite value for (or every column, for
     // an empty start) at its bound start.
@@ -1494,9 +1496,9 @@ void apply_persona(FjPersona persona, const ProblemView& problem, const RowStruc
         start[col] = fj_clamped_start(lower, upper, start[col]);
     }
     budget.charge(static_cast<size_t>(problem.ncol));
-    // cuOpt's `apply_lane_diversification` order for each lane.
     switch (persona) {
         case FjPersona::kSeeded:
+        case FjPersona::kAffine:
             break;
         case FjPersona::kCovering:
             greedy_covering_start(problem, start, budget);
@@ -1522,23 +1524,11 @@ void apply_persona(FjPersona persona, const ProblemView& problem, const RowStruc
         case FjPersona::kCompletion:
             structural_completion_start(problem, structure, start, budget);
             break;
-        case FjPersona::kCoveringCompletion: {
+        case FjPersona::kCoveringCompletion:
             greedy_covering_start(problem, start, budget);
             structural_completion_start(problem, structure, start, budget);
             greedy_covering_start(problem, start, budget);
-            // cuOpt's lane 11 runs its affine start on the lane's own
-            // worker, after the portfolio's starts.
-            if (affine_start_applies(structure)) {
-                Rng rng = affine_rng(seed);
-                affine_equality_start(problem, rng, start, budget);
-            }
             break;
-        }
-        case FjPersona::kAffine: {
-            Rng rng = affine_rng(seed);
-            affine_equality_start(problem, rng, start, budget);
-            break;
-        }
         case FjPersona::kAmbiguousLock: {
             // As in cuOpt, the completion's lock-weighted step then resets
             // every column the coins set, from the same bounds; only what
@@ -1555,5 +1545,35 @@ void apply_persona(FjPersona persona, const ProblemView& problem, const RowStruc
             structural_completion_start(problem, structure, start, budget);
             ordinal_midpoint_start(problem, structure.exact_k, start, budget);
             break;
+    }
+}
+
+}  // namespace
+
+void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
+                   const RowStructure& structure, uint32_t seed, std::vector<double>& start,
+                   StartBudget& budget) {
+    // The zero charge polls the deadline before anything is touched.
+    if ((persona == FjPersona::kSeeded && !network) || budget.charge(0)) {
+        return;
+    }
+    if (persona != FjPersona::kSeeded) {
+        apply_construction_steps(persona, problem, structure, seed, start, budget);
+    }
+    // cuOpt runs the network start and then the affine start on the lane's
+    // own worker, after the portfolio's starts (and lane 8's precedence
+    // start, a lane the network start skips).  The network start ignores
+    // the start it is given, so a seeded lane's is left as it came unless
+    // the network start keeps its point.
+    if (network) {
+        Rng rng = network_rng(seed);
+        fixed_charge_network_start(problem, rng, start, budget);
+    }
+    // cuOpt's lanes 2, 4 and 11 run the affine start on the lane's own
+    // worker, after the portfolio's starts and the network start.
+    if (persona == FjPersona::kAffine ||
+        (persona == FjPersona::kCoveringCompletion && affine_start_applies(structure))) {
+        Rng rng = affine_rng(seed);
+        affine_equality_start(problem, rng, start, budget);
     }
 }

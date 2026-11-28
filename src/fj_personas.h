@@ -180,6 +180,27 @@ inline constexpr uint64_t kAffineStream = 2;
 // columns of each sweep, where cuOpt's reads its clock (`sweep_stop`).
 inline constexpr size_t kAffineCheckColumns = 256;
 
+// The fixed-charge network start (#383; cuOpt's literals in
+// `apply_fixed_charge_network_start`): arc weights jittered by
+// `kNetworkJitter`, or `kNetworkJitterBoth` when every arc has both a fixed
+// and a unit cost; nodes reparented only on a network of at most
+// `kNetworkReparentNodes` nodes, for a gain above `kNetworkReparentGain`;
+// the cap and deadline read every `kNetworkCheckPeriod` columns or arcs.
+inline constexpr double kNetworkJitter = 0.15;
+inline constexpr double kNetworkJitterBoth = 0.30;
+inline constexpr size_t kNetworkReparentNodes = 1024;
+inline constexpr double kNetworkReparentGain = 1e-9;
+inline constexpr size_t kNetworkCheckPeriod = 1024;
+// The network start's cap, standing in for cuOpt's `min(0.5 s, 0.1 × the
+// lane's time left)`: `kNetworkEffortCap` units, about 0.5 s at the
+// precedence start's 4e8 a second, or `1 / kNetworkLaneShareDen` of what
+// the worker's effort has left, whichever is less (`network_effort_cap`).
+inline constexpr size_t kNetworkEffortCap = 200'000'000;
+inline constexpr size_t kNetworkLaneShareDen = 10;
+// The network start's jitter is this stream of the slot's seed
+// (`network_rng`).
+inline constexpr uint64_t kNetworkStream = 3;
+
 // cuOpt's lane count.  cuOpt runs at most 16 lanes and numbers no lane past
 // 15; FJ here may have more slots, and they wrap to lane `slot % 16`, so
 // slots 0, 16, … are all lane 0, vanilla FJ.
@@ -229,6 +250,15 @@ inline constexpr std::array<FjPersona, kLanePeriod> kLanePersonas = [] {
 // their lock-weighted (or ambiguous-lock) step overwrites the start
 // whatever the rows.  All seeded above `kPersonaNnzLimit`.
 FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot);
+
+// Whether slot `slot`'s first start ends with the fixed-charge network
+// start (#383; cuOpt's `use_fixed_charge_network_start`), on every lane but
+// 0 and 8, when `network_start_applies` and the model is within
+// `kPersonaNnzLimit`; after the lane's persona, before its affine start.
+constexpr bool lane_runs_network(size_t slot) {
+    const size_t lane = lane_of(slot);
+    return lane != 0 && lane != 8;
+}
 
 // cuOpt's seeding rule (#365; `early_cpufj.cu:start`,
 // `root_heuristics.hpp:start_persistent_lanes`): with an incumbent, odd
@@ -451,21 +481,26 @@ inline double fj_clamped_start(double lower, double upper, double value) {
 }
 
 // Rewrite `start` (empty: the bound start) for `persona`, its steps in
-// cuOpt's order.  The covering, exact-k and anchor-repair steps keep their
-// result only if it leaves fewer violated rows than they found, as cuOpt's
-// do, and the precedence and affine steps only if they improve by their own
-// tests; the lock-weighted, ambiguous-lock and ordinal-midpoint steps
-// overwrite the start unconditionally, as cuOpt's do.  `seed` is the slot's
-// (its first worker's), read by the ambiguous-lock and affine steps only.
+// cuOpt's order, and with `network` the fixed-charge network start after
+// them, ahead of the affine step; seeded with `network`, the start stays as
+// it came unless the network start keeps its point.  The covering, exact-k
+// and anchor-repair steps keep their result only if it leaves fewer
+// violated rows than they found, as cuOpt's do, and the precedence, network
+// and affine steps only if they pass their own tests; the lock-weighted,
+// ambiguous-lock and ordinal-midpoint steps overwrite the start
+// unconditionally, as cuOpt's do.  `seed` is the slot's (its first
+// worker's), read by the ambiguous-lock, network and affine steps only.
 // Charged to `budget`; a deadline already passed returns `start` as it
 // came.  Reads the view only; safe on any thread.
-void apply_persona(FjPersona persona, const ProblemView& problem, const RowStructure& structure,
-                   uint32_t seed, std::vector<double>& start, StartBudget& budget);
+void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
+                   const RowStructure& structure, uint32_t seed, std::vector<double>& start,
+                   StartBudget& budget);
 
 // The first start of lane-table slot `slot`, from `start`, the point its
 // slot resolved (empty: none).  `lane_ignores_point` decides: a slot that
 // keeps a point starts from it as it came, persona off; one that ignores it
-// drops it; with no point left, `persona` is applied to the bound start.
+// drops it; with no point left, `persona` is applied to the bound start,
+// with the network start where `lane_runs_network` says.
 // Rebuilds never call this (cuOpt's lanes never return to their start).
 void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
                       const RowStructure& structure, uint32_t seed, std::vector<double>& start,
@@ -550,6 +585,34 @@ Rng affine_rng(uint32_t seed);
 // `affine_effort_cap`, which keeps the best as cuOpt's clock does.
 bool affine_equality_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
                            StartBudget& budget);
+// Whether the network start can certify a model of `structure`: it needs
+// a capacity row, a precedence row (`RowKind::kPrecedence`) by shape.
+bool network_start_applies(const RowStructure& structure);
+// The network start's cap for `budget` (#383): `kNetworkEffortCap`, or
+// `budget.lane_left() / kNetworkLaneShareDen`, whichever is less.
+size_t network_effort_cap(const StartBudget& budget);
+// The network start's jitter for the slot seeded `seed`.
+Rng network_rng(uint32_t seed);
+// cuOpt's `apply_fixed_charge_network_start` (#383), which ignores `x`
+// and either replaces it or leaves it.  It certifies a bijective
+// fixed-charge network: every binary opens one arc, through a two-entry
+// `<= 0` capacity row with one continuous flow column, and has coefficient
+// 1 in every other row; every other column is fixed and in no row; every
+// other row is all binaries (a group row) or a finite equality (a node,
+// demand its side, some positive); each flow column leaves its `-1` node
+// and enters its `+1` node, a missing end the root, and carries all demand.
+// A group row with upper side 0 forbids its arcs, one with upper side 1
+// points its arcs into one node, which an equality one requires a parent
+// for.  Shortest paths, arcs weighed by jittered cost (`rng`), then grow a
+// tree from the sources (else the root) to every node with positive demand
+// or a required parent; nodes are reparented to cut the tree's cost; and
+// the tree's flow, each tree arc open, is kept only within the domains with
+// no row violated.  It stops at `network_effort_cap` or the deadline.
+bool fixed_charge_network_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
+                                StartBudget& budget);
+// cuOpt's `check_variable_feasibility`: every column of `x` within its
+// bounds and every integer column integral, to `feastol`.
+bool within_domains(const ProblemView& problem, const std::vector<double>& x, StartBudget& budget);
 
 // cuOpt's LP start (#217): `cpu/setup/lp.cpp` `apply_lp_rounded_start`,
 // whose pump (`cpu/search/fp.cpp` `run_cpu_feasibility_pump`) runs only

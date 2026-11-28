@@ -162,6 +162,17 @@ linked from each entry.
   2000 steps) after its best goes back to that best and redraws a few
   random columns with a cost, more on each perturbation since the best, up
   to 24. A default run is unchanged: the option stays off.
+- **FJ's lanes gain cuOpt's fixed-charge network start** (#383, part of
+  #372): with `mip_heuristic_fj_personas` on, every lane but 0 and 8 whose
+  first worker starts without a kept point, on a model that certifies as a
+  fixed-charge flow network (each binary opening one arc through a `<= 0`
+  capacity row with its flow column, every other row a node's flow balance
+  or a group of arc binaries), ends its lane's starts, ahead of the affine
+  start, with a jittered shortest-path tree from the sources to every node
+  with demand, its nodes reparented to cut its cost, kept only if feasible;
+  capped by effort (`kNetworkEffortCap`, or 1/10 of what the worker's effort
+  has left), not cuOpt's `min(0.5 s, 0.1 × the lane's time left)`. A default
+  run is unchanged: the option stays off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper
