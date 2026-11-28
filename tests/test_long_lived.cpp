@@ -173,8 +173,10 @@ TEST_CASE("long-lived: an owner exists only with the option on, once per solve",
 // Its chain, and with it the chain's GPU race, is skipped too ("Options:
 // long-lived slots skip the chain in a sub-MIP only").
 TEST_CASE("long-lived: a sub-MIP has no owner and starts no slot", "[long-lived][submip]") {
-    // `build_bare_mipsolver`'s precondition; a no-op once started.
-    highs::parallel::initialize_scheduler();
+    // `build_bare_mipsolver`'s precondition; a no-op once started.  One
+    // thread, as `BareOwner` starts it, so a `threads=1` solve later in the
+    // same process still matches the scheduler.
+    highs::parallel::initialize_scheduler(1);
     for (const bool submip : {false, true}) {
         int owners = 0;
         HookGuard guard(
@@ -689,6 +691,8 @@ TEST_CASE("long-lived slots: an FJ slot takes the lane table and exchange option
         Highs h;
         h.setOptionValue("output_flag", false);
         select_heuristics(h, "fj");
+        // No slot without the mode (#337).
+        require_option(h, "mip_heuristic_long_lived", true);
         require_option(h, "mip_heuristic_long_lived_threads", 3);
         require_option(h, "mip_heuristic_fj_personas", on);
         require_option(h, "mip_heuristic_fj_exchange", on);
