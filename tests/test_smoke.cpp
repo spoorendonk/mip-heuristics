@@ -413,25 +413,31 @@ TEST_CASE("Options: skip_submip_chain skips the chain in a sub-MIP only", "[opti
 // #337: a sub-MIP runs no chain while its parent runs long-lived slots, and
 // only then: the mode on, a thread asked for, and a heuristic a slot can run.
 // FPR alone has no run-until-stopped entry point, so it starts no slot and
-// the sub-MIP's chain is all that runs it.
+// the sub-MIP's chain is all that runs it.  `mip_heuristic_fj_gpu` is on
+// throughout: the GPU race lives in FJ's dispatch, so nothing charged means
+// no race either.
 TEST_CASE("Options: long-lived slots skip the chain in a sub-MIP only", "[options][submip]") {
     highs::parallel::initialize_scheduler();
     struct Case {
         bool submip;
+        bool on;
         int threads;
         bool fpr_only;
         bool charged;
     };
     for (const Case c : {
-             Case{.submip = true, .threads = 1, .fpr_only = false, .charged = false},
-             Case{.submip = true, .threads = 0, .fpr_only = false, .charged = true},
-             Case{.submip = true, .threads = 1, .fpr_only = true, .charged = true},
-             Case{.submip = false, .threads = 1, .fpr_only = false, .charged = true},
+             Case{.submip = true, .on = true, .threads = 1, .fpr_only = false, .charged = false},
+             Case{.submip = true, .on = true, .threads = 0, .fpr_only = false, .charged = true},
+             Case{.submip = true, .on = false, .threads = 1, .fpr_only = false, .charged = true},
+             Case{.submip = true, .on = true, .threads = 1, .fpr_only = true, .charged = true},
+             Case{.submip = false, .on = true, .threads = 1, .fpr_only = false, .charged = true},
          }) {
+        CAPTURE(c.submip, c.on, c.threads, c.fpr_only);
         Highs highs;
         highs.setOptionValue("output_flag", false);
-        require_option(highs, "mip_heuristic_long_lived", true);
+        require_option(highs, "mip_heuristic_long_lived", c.on);
         require_option(highs, "mip_heuristic_long_lived_threads", c.threads);
+        require_option(highs, "mip_heuristic_fj_gpu", true);
         if (c.fpr_only) {
             select_heuristics(highs, "fpr");
         }
@@ -440,7 +446,6 @@ TEST_CASE("Options: long-lived slots skip the chain in a sub-MIP only", "[option
         mipsolver->submip = c.submip;
         const size_t before = mipsolver->mipdata_->heuristic_effort_used;
         REQUIRE_FALSE(heuristics::run_presolve(*mipsolver));
-        CAPTURE(c.submip, c.threads, c.fpr_only);
         CHECK((mipsolver->mipdata_->heuristic_effort_used > before) == c.charged);
     }
 }

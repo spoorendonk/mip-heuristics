@@ -168,10 +168,10 @@ TEST_CASE("long-lived: an owner exists only with the option on, once per solve",
 }
 
 // #337: a RINS/RENS sub-MIP copies every option of its parent, so with slots
-// and the GPU race asked for it would start its own unless `submip` kept it
-// out.  It gets no owner, so every long-lived call there is a null test and
-// no slot starts; its chain is skipped too ("Options: long-lived slots skip
-// the chain in a sub-MIP only"), and with it the chain's GPU race.
+// asked for it would start its own unless `submip` kept it out.  It gets no
+// owner, so every long-lived call there is a null test and no slot starts.
+// Its chain, and with it the chain's GPU race, is skipped too ("Options:
+// long-lived slots skip the chain in a sub-MIP only").
 TEST_CASE("long-lived: a sub-MIP has no owner and starts no slot", "[long-lived][submip]") {
     // `build_bare_mipsolver`'s precondition; a no-op once started.
     highs::parallel::initialize_scheduler();
@@ -183,7 +183,6 @@ TEST_CASE("long-lived: a sub-MIP has no owner and starts no slot", "[long-lived]
         h.setOptionValue("output_flag", false);
         require_option(h, "mip_heuristic_long_lived", true);
         require_option(h, "mip_heuristic_long_lived_threads", 2);
-        require_option(h, "mip_heuristic_fj_gpu", true);
         HighsCallback cb(&h);
         auto mipsolver = build_bare_mipsolver(h, cb);
         mipsolver->submip = submip;

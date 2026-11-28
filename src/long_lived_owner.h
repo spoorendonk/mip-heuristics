@@ -59,8 +59,8 @@ struct LongLivedSlotSpec {
 // above zero (FJ also needs `mip_heuristic_run_feasibility_jump`).  Slot `i`
 // of a heuristic is its worker `i`, for its seed.  Each gets one chain
 // worker's attempt cap and patience at one worker, and no other ceiling.
-// Empty when the option is 0 or none of the four runs.  Defined beside the
-// chain table (mode_dispatch.cpp).
+// Empty when `mip_heuristic_long_lived` is off, the thread count is 0 or none
+// of the four runs.  Defined beside the chain table (mode_dispatch.cpp).
 [[nodiscard]] std::vector<LongLivedSlotSpec> long_lived_slot_specs(const HighsOptions& options,
                                                                    size_t nnz);
 
