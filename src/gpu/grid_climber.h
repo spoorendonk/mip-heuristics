@@ -7,10 +7,13 @@
 // drives it (#311, #340).  The design note on #315 has the step's kernels,
 // the device memory formula, the effort unit and the threshold the climber
 // is measured against.  Like `climber.h` it names no CUDA type, and every
-// call reports a CUDA failure through `error` and returns false (or null).
+// call that takes an `error` reports a CUDA failure through it and returns
+// false (or null); the others make no CUDA call that can fail
+// (`request_stop` writes mapped host memory, `set_target_objective` a host
+// value the next `launch` sends).
 //
 // **A stub until the kernels land (#318, #320, #322).**  Only
-// `device_bytes`, `create` and the destructor are defined, and `create`
+// `device_bytes` (inline), `create` and the destructor are defined, and `create`
 // refuses every model with `kGridNotImplemented`.  No run reaches it yet:
 // `mip_heuristic_fj_gpu_grid` is registered but read by nothing.
 //
@@ -106,10 +109,25 @@ public:
     // The device bytes a model of `ncol` columns, `nrow` rows and `nnz`
     // nonzeros needs, with `options.climbers` climbers on it, the
     // related-variable table left out: the design note's formula on #315,
-    // about 92 bytes per nonzero at one climber.  No CUDA call.  The table
-    // is capped by what the free memory leaves past this and a margin.
+    // about 92 bytes per nonzero at one climber: the model 48.5 z + 20 m +
+    // 58 n, each climber 28 z + 33 m + 140 n.  Host arithmetic, inline so
+    // it is tested in every tree; #318 keeps it in step with the arrays it
+    // allocates.  A negative size or fewer than one climber needs more than
+    // any device has (the max), so no fit check passes it.  The table is
+    // capped by what the free memory leaves past this and a margin.
     [[nodiscard]] static std::uint64_t device_bytes(std::int64_t ncol, std::int64_t nrow,
-                                                    std::int64_t nnz, const Options& options);
+                                                    std::int64_t nnz, const Options& options) {
+        if (ncol < 0 || nrow < 0 || nnz < 0 || options.climbers < 1) {
+            return std::numeric_limits<std::uint64_t>::max();
+        }
+        const auto n = static_cast<std::uint64_t>(ncol);
+        const auto m = static_cast<std::uint64_t>(nrow);
+        const auto z = static_cast<std::uint64_t>(nnz);
+        const auto c = static_cast<std::uint64_t>(options.climbers);
+        const std::uint64_t model = (((97 * z) + 1) / 2) + (20 * m) + (58 * n);
+        const std::uint64_t climber = (28 * z) + (33 * m) + (140 * n);
+        return model + (c * climber);
+    }
 
     // `options.climbers` climbers on `model`, which must outlive them.
     // The device memory they need is checked against the free memory
@@ -128,7 +146,8 @@ public:
     // Climber `climber` starts again from `point` with its random stream
     // seeded by `seed`: its LHS, violated set, candidates, tabu and best
     // point are rebuilt and its `stats` restart, the copy `stats` reads
-    // included, so the race sees it unfinished at once.  With `keep_weights` its
+    // included (as `Stats` says per field), so the race sees it unfinished
+    // at once.  With `keep_weights` its
     // row and objective weights stay as the last run left them (#320);
     // without, every weight is `initial_weight` and the objective weight
     // 0.  Not while a launch runs.
@@ -187,23 +206,28 @@ public:
         std::uint64_t effort = 0;
         std::uint64_t minima = 0;
         std::uint64_t minima_since_improvement = 0;
-        // New best feasible points since the `seed`.
+        // Feasible points since the `seed` that beat the climber's target
+        // (its own best and `set_target_objective`'s, minus 1e-4): each
+        // replaces the best point `read_best` copies, so a growth always
+        // means a point worth offering.  0 after a `seed`.
         std::uint64_t improvements = 0;
-        // The best feasible point's objective, +inf while there is none.
+        // The best point's objective, +inf while there is none (so after a
+        // `seed`).
         double best_objective = std::numeric_limits<double>::infinity();
-        // Rows the current point violates.
+        // Rows the current point violates; after a `seed`, the seed point's.
         std::int64_t violated_rows = 0;
-        // The fewest rows any point since the `seed` violated: an
-        // infeasible run's quality (#325).
-        std::int64_t min_violated_rows = 0;
+        // The fewest rows any point since the `seed` violated, the seed
+        // point included: an infeasible run's quality (#325).  The max
+        // before the first `seed`, so it never reads as feasible.
+        std::int64_t min_violated_rows = std::numeric_limits<std::int64_t>::max();
         // Past `minima_for_exit` minima without an improvement: every later
-        // launch skips it until its next `seed`.
+        // launch skips it until its next `seed`.  False after a `seed`.
         bool finished = false;
     };
     // Climber `climber`'s counters, as of the end of the last launch, or as
-    // its last `seed` reset them if that came later (the seed charge in
-    // `effort`, nothing else counted, not `finished`).  Not while a launch
-    // runs.
+    // its last `seed` set them if that came later: `steps`, the minima and
+    // `improvements` 0, `effort` the seed's charge, the rest as each field
+    // says.  Not while a launch runs.
     [[nodiscard]] bool stats(std::int32_t climber, Stats& out, std::string& error) const;
 
     // A climber's weights: each row's left (lower side) and right (upper

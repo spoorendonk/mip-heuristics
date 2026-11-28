@@ -6,6 +6,7 @@
 // they fail, never skip, on a machine with no usable device.
 
 #include "core_test_support.h"
+#include "gpu/grid_climber.h"
 #include "gpu/host_model.h"
 #include "Highs.h"
 #include "test_paths.h"
@@ -16,7 +17,6 @@
 #include "fj_worker.h"
 #include "gpu/climber.h"
 #include "gpu/device_model.h"
-#include "gpu/grid_climber.h"
 #include "parallel/HighsParallel.h"
 
 #include <algorithm>
@@ -26,7 +26,6 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -37,6 +36,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -185,6 +185,21 @@ TEST_CASE("gpu_fj: an empty row gives no constraint, as upstream stores none", "
     REQUIRE(m.con_row[1] == 0);
     REQUIRE(m.row_con_start[1] == 2);
     REQUIRE(m.row_con_start[2] == 2);
+}
+
+// #317: the grid climber's fit is the design note's formula on #315, the
+// model once and each climber on top, before any upload; a size no model
+// can have never fits.
+TEST_CASE("gpu_fj: the grid climber's device bytes are the model plus each climber", "[gpu_fj]") {
+    gpu_fj::GridClimber::Options options;
+    // n = 10, m = 20, z = 100: model 4850 + 400 + 580, climber 2800 + 660 + 1400.
+    CHECK(gpu_fj::GridClimber::device_bytes(10, 20, 100, options) == 5830 + 4860);
+    options.climbers = 3;
+    CHECK(gpu_fj::GridClimber::device_bytes(10, 20, 100, options) == 5830 + (3 * 4860));
+    constexpr std::uint64_t kNever = std::numeric_limits<std::uint64_t>::max();
+    CHECK(gpu_fj::GridClimber::device_bytes(-1, 20, 100, options) == kNever);
+    options.climbers = 0;
+    CHECK(gpu_fj::GridClimber::device_bytes(10, 20, 100, options) == kNever);
 }
 
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
@@ -1038,16 +1053,6 @@ TEST_CASE("gpu_fj: a batch is refused when it does not fit, or is misused", "[gp
     require_ok(batch->run(~std::uint64_t{0}, chunks, error), error);
     gpu_fj::Climber::State state;
     REQUIRE_FALSE(batch->read(-1, state, error));
-}
-
-// #317: the grid climber's fit is the design note's formula on #315, the
-// model once and each climber on top, before any upload.
-TEST_CASE("gpu_fj: the grid climber's device bytes are the model plus each climber", "[gpu]") {
-    gpu_fj::GridClimber::Options options;
-    // n = 10, m = 20, z = 100: model 4850 + 400 + 580, climber 2800 + 660 + 1400.
-    CHECK(gpu_fj::GridClimber::device_bytes(10, 20, 100, options) == 5830 + 4860);
-    options.climbers = 3;
-    CHECK(gpu_fj::GridClimber::device_bytes(10, 20, 100, options) == 5830 + (3 * 4860));
 }
 
 namespace {
