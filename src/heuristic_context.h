@@ -691,8 +691,11 @@ inline HeuristicBudget make_budget(size_t total, size_t num_workers, size_t stal
 // `*_stall_ends_run` above ends the run instead.
 //
 // `exec.num_workers` is not read; `worker` picks the slot's seed
-// (`exec.worker_seed(worker)`) and its trace identity, and for LocalMIP a
-// slot other than 0 perturbs its first start, as in the presolve dispatch.
+// (`exec.worker_seed(worker)`) and its trace identity, for LocalMIP a slot
+// other than 0 perturbs its first start, and for FJ under `fj_personas` or
+// `fj_exchange` it picks the slot's lane (`lane_of`): its start persona,
+// whether its first start drops the source's point, and the exchange — all
+// as in the presolve dispatch.
 // Returns the effort charged, cold-start construction included.
 //
 // Thread-safety.  Everything runs on the calling thread, and the calls into

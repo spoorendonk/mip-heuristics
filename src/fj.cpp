@@ -26,7 +26,9 @@ bool g_fresh_rebuilds = false;
 std::function<void(const WorkerStartForTest&)> g_start_observer;
 
 // What building a slot's start cost (#326): `StartBudget`'s charge, and
-// whether the deadline cut it short.  Zero for every start but a persona's.
+// whether the deadline cut it short.  Zero for every start but a persona's,
+// except as `FjState::pending`, which also carries a long-lived slot's
+// structure pass.
 struct StartCharge {
     size_t effort = 0;
     bool cut = false;
