@@ -333,7 +333,7 @@ Set any of the options above in the parent before `FetchContent_MakeAvailable`. 
 uv sync
 
 ctest --test-dir build --output-on-failure -j$(nproc)                     # everything
-ctest --test-dir build -LE lint --output-on-failure                       # fast loop
+ctest --test-dir build -LE 'lint|python' --output-on-failure              # fast loop
 ctest --test-dir build -R "execution-mode: flugpl objective" --output-on-failure
 ./build/mip_heuristics_tests "[mode-matrix]"                              # Catch2 tag
 ```

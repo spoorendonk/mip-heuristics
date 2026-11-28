@@ -54,7 +54,6 @@ When a complexity warning fires, don't extract methods mechanically. Ask what th
 
 - `set(CMAKE_EXPORT_COMPILE_COMMANDS ON)` for clang-tidy; FetchContent for dependencies; a single root `CMakeLists.txt`.
 - **Consumable as a subproject.** `highs` and `mip_heuristics_core` are the consumer-facing targets and go **above** the early `return()` behind `MIP_HEURISTICS_BUILD_TESTS`; anything development-only goes below it. Set HiGHS's switches as normal variables, never `CACHE FORCE`. A parent's HiGHS patches go through `MIP_HEURISTICS_EXTRA_HIGHS_PATCHES`, and empty must leave the patch command byte-identical. Details: `docs/DEVELOPMENT.md`.
-- The Python package (`MIP_HEURISTICS_PYTHON`): `docs/DEVELOPMENT.md`.
 - `-Werror=unused-result` and `-Werror=switch` go on every library and test target of ours and stay off HiGHS's (why: `docs/RUNTIME.md`, Patience; `docs/ARCHITECTURE.md`, `fpr_lp`).
 
 ## Testing (Catch2 v3)
@@ -75,7 +74,7 @@ Nothing formats on save or at commit: `pre-commit` (wcp's) only **checks** (clan
 .venv/bin/clang-format -i <files>
 ```
 
-A push is a clean build and the full suite in a fresh worktree under `~/.cache/local-ci`; on a shared machine take the lock and cap it (`xk lock -- git push ...`, `git config hooks.localCiCpus 0-3`; Linux only, macOS drops `xk lock --`). A new Claude Code hook reads its input from the hook JSON on stdin, never `$CLAUDE_FILE_PATH`. Keep path-valued defines off target-wide compile definitions, or ccache misses across worktrees. Details: `docs/DEVELOPMENT.md`.
+A push is a clean build and the full suite in a fresh worktree under `~/.cache/local-ci`; on a shared machine take the lock and cap it (`xk lock -- git push ...`, `git config hooks.localCiCpus 0-3`; xk is Linux-only). A new Claude Code hook reads its input from the hook JSON on stdin, never `$CLAUDE_FILE_PATH`. Keep path-valued defines off target-wide compile definitions, or ccache misses across worktrees. Details: `docs/DEVELOPMENT.md`.
 
 ## Git Workflow
 
