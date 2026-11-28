@@ -97,6 +97,21 @@ The first build fetches and compiles HiGHS via FetchContent, which dominates it.
 **The lint gates are ctest tests**, labelled `lint`: `clang_format` and `clang_tidy`, registered by `cmake/Lint.cmake` over `src/` and `tests/` only. They add roughly 30 s to a full `ctest` run — `ctest -LE lint` is the fast loop while iterating, and the full suite is the gate. `MIP_HEURISTICS_REQUIRE_LINT=ON` turns a missing tool or a wrong major version into a *configure* failure instead of a warning that scrolls past; CI sets it, and so should you, because the default failure mode is silent. Tool versions are part of the contract: clang-format's output changes between major releases, so the pinned 22.1.8 pair from PyPI is what the gate is written against. clang-tidy's own exit status is unusable here — HiGHS's `HighsMipWorker.h` contains a construct clang rejects as a parse error and GCC accepts — so `cmake/clang_tidy_gate.py` wraps it and judges first-party diagnostics itself. **Never work around a tidy finding by widening that wrapper's filter.**
 
 
+## Documentation site
+
+The site at <https://spoorendonk.dk/mip-heuristics/> is built with Sphinx (MyST, the Furo theme) from `docs/`: `docs/index.md` pulls in the README, and next to it are this page, the other `docs/*.md` but `docs/README.md` (the source papers, which stays a page of the repository), and a C++ reference, the Doxygen XML of the four headers a caller of `mip_heuristics_core` includes, rendered by Breathe. It also writes `llms.txt` and `llms-full.txt`. Build it with `doxygen` on PATH:
+
+```bash
+uv run --only-group docs sphinx-build -W -b html docs build/docs/html
+```
+
+`-W` turns warnings into errors; the build is warning-free. `--only-group docs` installs the Sphinx packages into the venv without building anything.
+
+The gate keeps it warning-free: the ctest test `docs_build` (label `docs`) runs the same build, into the build directory's `docs/html`, when configure finds `doxygen` and the venv's Python has the `docs` group, and a push changing the README or a file under `docs/` runs the gate. Without either, configure warns and the test is not registered. On macOS `brew install doxygen` is enough; `uv sync` installs the `docs` group beside `dev`. A README link to a repository file that is not a page is an absolute GitHub URL, since the site has no copy of it; a relative one fails the build.
+
+The `docs` workflow (`.github/workflows/docs.yml`) builds and deploys the site to GitHub Pages; it runs on a push to `main` that changes what the site is built from (`docs/`, the README, the documented headers or the workflow itself), on a release tag (`v` and a digit, `v[0-9]*`), or by hand (`gh workflow run docs.yml`). It only builds and deploys, runs no tests, and never runs on another branch or a pull request: the local gate stays the CI. A header added to `CPP_HEADERS` in `docs/conf.py` goes into the workflow's `paths` too. The sidebar and `llms.txt` name the version the site was built from, read from `git describe` over the release tags: the tag for a tag deploy, or `main (after v0.1.11, abc1234)` for a build from main.
+
+
 ## GPU build
 
 GPU acceleration: `-DMIP_HEURISTICS_CUDA=ON` enables CUDA for the PDLP solver used by Scylla. It **requires `CUDA_HOME`** to be exported (HiGHS's `FindCUDAConf.cmake` derives `CMAKE_CUDA_PATH` from it and uses that for the cudart/cublas/cusparse `find_library` hints and for HiGHS's CUDA include directory), and it **fails the configure** if nvcc or `CUDA_HOME` are missing, or if the `HConfig.h` HiGHS generates doesn't come out GPU-enabled — it does *not* fall back to CPU. That's deliberate: GPU vs CPU is a compile-time `#ifdef CUPDLP_CPU` in HiGHS's `CupdlpWrapper.cpp` with no runtime override, so a silent fallback yields a CPU binary indistinguishable from a GPU one at the command line. Build GPU into a separate tree (`cmake -B build-gpu -DMIP_HEURISTICS_CUDA=ON`) and confirm with `ldd build-gpu/bin/highs | grep -E 'cudart|cublas|cusparse'`. Omit the flag for a CPU build.

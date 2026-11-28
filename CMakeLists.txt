@@ -622,6 +622,37 @@ if(_bench_py)
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     )
 
+    # The documentation site builds warning-free (docs_build, label `docs`):
+    # the docs workflow's build, `-W` included; `-E` re-reads every page, so
+    # a warning in one that did not change is not lost to Sphinx's cache.
+    # Registered when doxygen and the `docs` group (`uv sync`) are found;
+    # skipped with a warning otherwise, as the gate installs nothing.
+    find_program(MIP_HEURISTICS_DOXYGEN doxygen NO_CACHE)
+    set(_docs_python_ok 1)
+    if(MIP_HEURISTICS_DOXYGEN)
+        execute_process(
+            COMMAND ${_bench_py} -c
+                "import breathe, furo, myst_parser, sphinx, sphinx_llms_txt, sphinxext.opengraph"
+            RESULT_VARIABLE _docs_python_ok
+            OUTPUT_QUIET ERROR_QUIET)
+    endif()
+    if(_docs_python_ok EQUAL 0)
+        add_test(
+            NAME docs_build
+            COMMAND ${_bench_py} -m sphinx -W -E -q -b html
+                    ${CMAKE_CURRENT_SOURCE_DIR}/docs
+                    ${CMAKE_CURRENT_BINARY_DIR}/docs/html
+        )
+        set_tests_properties(docs_build PROPERTIES
+            LABELS docs
+            ENVIRONMENT "MIP_HEURISTICS_DOXYGEN=${MIP_HEURISTICS_DOXYGEN};MIP_HEURISTICS_DOXYGEN_OUT=${CMAKE_CURRENT_BINARY_DIR}/docs/doxygen")
+    else()
+        message(WARNING "No doxygen, or no Python with the docs group, found: "
+                        "docs_build is not registered, so the gate skips the "
+                        "Sphinx build of docs/. Install doxygen, and the group "
+                        "with: uv sync")
+    endif()
+
     # The core/adapter boundary (#170): no core unit reaches an adapter or
     # `mip/` header, transitively, and no symbol the core leaves undefined
     # lives in the MIP solver or the adapter.  Standard library only, like

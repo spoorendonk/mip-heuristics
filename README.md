@@ -1,7 +1,7 @@
 # mip-heuristics
 
 [![Weekly CI](https://github.com/spoorendonk/mip-heuristics/actions/workflows/ci.yml/badge.svg)](https://github.com/spoorendonk/mip-heuristics/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/spoorendonk/mip-heuristics/blob/main/LICENSE)
 [![arXiv](https://img.shields.io/badge/arXiv-2609.22938-b31b1b.svg)](https://arxiv.org/abs/2609.22938)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22837481.svg)](https://doi.org/10.5281/zenodo.22837481)
 
@@ -11,7 +11,7 @@ The implementation accompanying: S. Spoorendonk, [*Presolve heuristics in HiGHS:
 
 The contribution is the open implementations and the comparable measurements, not a solver configuration that beats HiGHS: on the `mipfeas` benchmark (233 instances, 600 s; release v0.1.0 on HiGHS v1.15.1, see [Results](#results)) the patched solver improves the primal-integral SGM by 23.7% over the full set and by 12.9% on the instances never used for tuning — it reaches a good solution *sooner*. At the time limit it is only slightly ahead.
 
-**Documentation**: [`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md) (what is reproducible, and the `mipfeas` protocol) · [`docs/PARAMETERS.md`](docs/PARAMETERS.md) (every tunable constant) · [`bench/README.md`](bench/README.md) (the harness and the campaign) · [`docs/README.md`](docs/README.md) (source papers).
+**Documentation**: [`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md) (what is reproducible, and the `mipfeas` protocol) · [`docs/PARAMETERS.md`](docs/PARAMETERS.md) (every tunable constant) · [`bench/README.md`](https://github.com/spoorendonk/mip-heuristics/blob/main/bench/README.md) (the harness and the campaign) · [`docs/README.md`](https://github.com/spoorendonk/mip-heuristics/blob/main/docs/README.md) (source papers).
 
 ## Key Features
 
@@ -106,7 +106,7 @@ The presolve heuristics always run as the fixed chain FJ → FPR → LocalMIP �
 | `fpr_lp` alone | the presolve efforts to `0`, and `mip_heuristic_fpr_lp_effort` above `0` |
 | nothing of ours | all seven to `0` |
 
-Because `scylla`, `ruin`, `recombine` and `fpr_lp` ship at `0`, enabling one takes a positive value rather than merely leaving it alone. `bench/run_benchmark.py` wraps this as config *names* — `fj+fpr`, `all`, `off` — which zero the efforts a name does not list; see [`bench/README.md`](bench/README.md). `ruin` and `recombine` have no config name yet: pass `--extra-options mip_heuristic_ruin_effort=<value>` or `mip_heuristic_recombine_effort=<value>`.
+Because `scylla`, `ruin`, `recombine` and `fpr_lp` ship at `0`, enabling one takes a positive value rather than merely leaving it alone. `bench/run_benchmark.py` wraps this as config *names* — `fj+fpr`, `all`, `off` — which zero the efforts a name does not list; see [`bench/README.md`](https://github.com/spoorendonk/mip-heuristics/blob/main/bench/README.md). `ruin` and `recombine` have no config name yet: pass `--extra-options mip_heuristic_ruin_effort=<value>` or `mip_heuristic_recombine_effort=<value>`.
 
 `mip_heuristic_run_feasibility_jump` is upstream's own switch and keeps its meaning: `false` disables FeasibilityJump entirely, the same thing `mip_heuristic_fj_effort = 0` does. The one configuration that contradicts itself — a positive `mip_heuristic_fj_effort` with `mip_heuristic_run_feasibility_jump = false` and nothing else enabled — warns, because it asks for FJ and then takes it away, leaving a run with no heuristic at all while being spelled like an "FJ isolated" row. `bench/run_benchmark.py` greps for that warning and discards the run rather than filing it under a configuration it did not honour.
 
@@ -151,7 +151,7 @@ These options add techniques read from [NVIDIA cuOpt](https://github.com/NVIDIA/
 
 **One related change is always on.** Since v0.1.8 the solution pool refuses a twin (#204): an offer whose integer columns match an entry's replaces that entry if it is better, and is refused otherwise, so copies of one assignment no longer take several slots. It changes a default run; no A/B of it was posted.
 
-**Removed after measurement:** the objective cut (primal integral 1.091), line-segment search (no significant gain, #252) and the CDCL lane (0.986 [0.969, 1.003]). The [CHANGELOG](CHANGELOG.md) (v0.1.9) has the options they took with them.
+**Removed after measurement:** the objective cut (primal integral 1.091), line-segment search (no significant gain, #252) and the CDCL lane (0.986 [0.969, 1.003]). The [CHANGELOG](https://github.com/spoorendonk/mip-heuristics/blob/main/CHANGELOG.md) (v0.1.9) has the options they took with them.
 
 **Reading a run.** HiGHS's log tags every new incumbent with a solution-source letter, and with any of ours enabled its `Src:` key lists ours too: `J` FJ, the GPU climbers included (upstream's own FJ, also `J`, never runs in a patched build), `A` FPR, `M` LocalMIP, `G` Scylla, `N` ruin, `O` recombine and `D` `fpr_lp`. Every other letter is HiGHS's own. At `log_dev_level=3`, each presolve-chain and `fpr_lp` `[Heur]` line ends with `stopped_by=` (what ended its dispatch: `deadline`, `interrupt`, `budget`, `patience` or `done`) and, on FJ's line when the GPU raced, `gpu_steps=`. Early FJ logs each improving point as `objective <O> found at <T>s` and then what the hand-over did with the best one. [`docs/RUNTIME.md`](docs/RUNTIME.md) (Observability) has every field.
 
@@ -170,7 +170,7 @@ introduced by Bussieck and Dirkse in
 [*Expanding the Focus*](https://www.gams.com/blog/2026/03/expanding-the-focus-introducing-the-mipfeas-benchmark/)
 (GAMS, 17 March 2026). The numbers below are the paper's (Table 5 and Section 4.6,
 [arXiv:2609.22938](https://arxiv.org/abs/2609.22938)) and are what
-[`bench/headline/`](bench/headline/) reproduces: `bench/analyze_results.py`
+[`bench/headline/`](https://github.com/spoorendonk/mip-heuristics/tree/main/bench/headline) reproduces: `bench/analyze_results.py`
 scores every run with the benchmark's published formula (primal integral
 divided by the time limit, so it lies in [0, 2]; gap 2 before the first
 incumbent; the benchmark's own reference objectives,
@@ -362,10 +362,10 @@ HiGHS's default worker count (**16 workers**), CPU build, one seed.
 | # | stage | what it runs | what it decides | write-up |
 |---|---|---|---|---|
 | 1 | vanilla baseline | unpatched HiGHS v1.15.1, 233 instances, 600 s | the control for stage 5, and the time-to-first-feasible axis stage 2 stratifies on | — |
-| 2 | presolve probe | each presolve heuristic **alone**, presolve-only, 30 s, 233 instances | a starting effort and patience per heuristic, and the 90-instance tuning set | [`bench/ablation_effort/`](bench/ablation_effort/) |
-| 3 | joint search | irace over 8 parameters on the 90 tuning instances, presolve-only, 60 s; then finalists at 600 s | the shipped mix and budgets — `B'-mix-cheapest` | [`bench/ablation_search/`](bench/ablation_search/) |
-| 4 | `fpr_lp` ablation | capability at 120 s, then contribution at 600 s, 49 instances | `mip_heuristic_fpr_lp_effort = 0` | [`bench/ablation_fprlp/`](bench/ablation_fprlp/) |
-| 5 | headline | 233 instances, 600 s: shipped defaults, the previous four-heuristic vector, and vanilla | the reported result | [`bench/headline/`](bench/headline/) |
+| 2 | presolve probe | each presolve heuristic **alone**, presolve-only, 30 s, 233 instances | a starting effort and patience per heuristic, and the 90-instance tuning set | [`bench/ablation_effort/`](https://github.com/spoorendonk/mip-heuristics/tree/main/bench/ablation_effort) |
+| 3 | joint search | irace over 8 parameters on the 90 tuning instances, presolve-only, 60 s; then finalists at 600 s | the shipped mix and budgets — `B'-mix-cheapest` | [`bench/ablation_search/`](https://github.com/spoorendonk/mip-heuristics/tree/main/bench/ablation_search) |
+| 4 | `fpr_lp` ablation | capability at 120 s, then contribution at 600 s, 49 instances | `mip_heuristic_fpr_lp_effort = 0` | [`bench/ablation_fprlp/`](https://github.com/spoorendonk/mip-heuristics/tree/main/bench/ablation_fprlp) |
+| 5 | headline | 233 instances, 600 s: shipped defaults, the previous four-heuristic vector, and vanilla | the reported result | [`bench/headline/`](https://github.com/spoorendonk/mip-heuristics/tree/main/bench/headline) |
 
 Two findings from those stages are worth carrying out of them. **Scylla was not
 retired by the campaign metric** but by per-heuristic attribution — zero incumbent
@@ -375,7 +375,7 @@ among the surviving mix arms on the tuning set are **unresolvable with this
 benchmark at any affordable n**, which is why the selection rests on the
 out-of-sample comparison rather than on the search's own ranking.
 
-[`bench/README.md`](bench/README.md) is the harness: every script, the config
+[`bench/README.md`](https://github.com/spoorendonk/mip-heuristics/blob/main/bench/README.md) is the harness: every script, the config
 naming and its zeroing semantics, where the MIPLIB collection lives, instance
 filters and the config oracle, and how a tuning subset is derived.
 [`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md) is the contract: what is
@@ -386,7 +386,7 @@ the *result*, not the logs.
 ## Citing
 
 Cite the paper for the result and the archived release for the code.
-[`CITATION.cff`](CITATION.cff) carries the citation metadata in machine-readable
+[`CITATION.cff`](https://github.com/spoorendonk/mip-heuristics/blob/main/CITATION.cff) carries the citation metadata in machine-readable
 form — GitHub's "Cite this repository" button reads it.
 
 The paper is **arXiv:2609.22938**, <https://arxiv.org/abs/2609.22938> (v1,
@@ -427,7 +427,7 @@ GAMS, 2026).
 4. **Luteberget, Sartor (2023)** — *Feasibility Jump: an LP-free Lagrangian MIP heuristic*. Mathematical Programming Computation, 15:365–388. DOI: [10.1007/s12532-023-00234-8](https://doi.org/10.1007/s12532-023-00234-8) — FeasibilityJump.
 
 All four are open access under CC BY 4.0 and the PDFs are in
-[`docs/`](docs/README.md), which maps each paper to the source files that
+[`docs/`](https://github.com/spoorendonk/mip-heuristics/tree/main/docs), which maps each paper to the source files that
 implement it.
 
 ## Related Projects
@@ -437,4 +437,4 @@ implement it.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/spoorendonk/mip-heuristics/blob/main/LICENSE)

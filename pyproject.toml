@@ -7,9 +7,6 @@ name = "mip-heuristics-dev"
 version = "0"
 requires-python = ">=3.10"
 
-[tool.uv]
-package = false
-
 # The whole Python toolchain, so `uv sync` is the setup, and the `uv run` in
 # pre-commit installs the same set into a clone that never ran it.  The clang
 # pair is pinned to the version `.clang-format-version` names and
@@ -23,6 +20,22 @@ dev = [
     "pytest",
     "ruff==0.16.3",
 ]
+# The documentation site (docs/conf.py); ctest's docs_build builds it with
+# them, and the docs workflow with `uv run --only-group docs`.
+docs = [
+    "breathe>=5.1.0",
+    "furo>=2025.12.19",
+    "myst-parser>=4.0.1",
+    "sphinx>=8.1.3",
+    "sphinx-llms-txt>=0.7.1",
+    "sphinxext-opengraph>=0.13.0",
+]
+
+# docs too, so that `uv sync` keeps the venv able to run the docs_build test
+# rather than removing its packages.
+[tool.uv]
+package = false
+default-groups = ["dev", "docs"]
 
 [tool.pytest.ini_options]
 testpaths = ["bench"]

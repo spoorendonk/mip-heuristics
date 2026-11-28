@@ -244,6 +244,8 @@ Custom MIP (Mixed-Integer Programming) heuristics integrated into the HiGHS solv
 - `docs/REPRODUCIBILITY.md` — what is reproducible and what is not, and the exact `mipfeas` reproduction protocol.
 - `docs/PARAMETERS.md` — every tunable `constexpr`. **Verified by ctest** (`docs_parameter_references`, via `bench/check_docs_refs.py`): renaming a documented constant fails the suite. Entries name symbols, **never line numbers** — line numbers drift on essentially every refactor. Don't reintroduce them.
 
+The README and `docs/*.md` (but `docs/README.md`) are also the documentation site, <https://spoorendonk.dk/mip-heuristics/>, which ctest's `docs_build` builds warning-free (needs `doxygen`). **A README link to a repository file that is not a page is an absolute GitHub URL**; a relative one fails the build. Details: `docs/DEVELOPMENT.md`, Documentation site.
+
 ## Build Commands
 
 ```bash
@@ -259,7 +261,7 @@ The lint gates (`clang_format`, `clang_tidy`, label `lint`) are ctest tests over
 
 ## Build & Test
 
-**`.githooks/pre-push` runs these three fenced blocks by tag** (`clean`, `build`, `test`) as the local CI, after the linear-history and review-receipt checks, in a fresh worktree at the tip being pushed, and skips them for a documentation-only push (`docs/PARAMETERS.md` counts as code: ctest checks it, and the hook carries that one project edit) — so they are the single definition of a full local run; keep them executable as written and keep the tags. The hook unsets `GIT_DIR` / `GIT_WORK_TREE` around them, which CMake's nested `git clone` inside FetchContent needs: with `GIT_DIR=.git` exported it treats that as the repository it is cloning into and fails checking out the HiGHS tag. The `test` block is the whole suite, lint gates included, rather than wcp's per-source `clang_tidy:<path>` scheme: `clang_tidy` is one gate (`cmake/clang_tidy_gate.py`), so the push re-tidies everything every time.
+**`.githooks/pre-push` runs these three fenced blocks by tag** (`clean`, `build`, `test`) as the local CI, after the linear-history and review-receipt checks, in a fresh worktree at the tip being pushed, and skips them for a documentation-only push (README.md and every file under `docs/` count as code: ctest's `docs_build` builds the site from them, and the hook carries that one project edit) — so they are the single definition of a full local run; keep them executable as written and keep the tags. The hook unsets `GIT_DIR` / `GIT_WORK_TREE` around them, which CMake's nested `git clone` inside FetchContent needs: with `GIT_DIR=.git` exported it treats that as the repository it is cloning into and fails checking out the HiGHS tag. The `test` block is the whole suite, lint gates included, rather than wcp's per-source `clang_tidy:<path>` scheme: `clang_tidy` is one gate (`cmake/clang_tidy_gate.py`), so the push re-tidies everything every time.
 
 ```clean
 rm -rf build
@@ -293,7 +295,7 @@ Rules no change may break: workers read `problem.incumbent`, never `mipdata->inc
 | `docs/ARCHITECTURE.md` | integration model and core boundary; bumping the HiGHS tag (silently rejected option names); `fpr`, `fpr_lp`, `fj`, `local_mip`, `scylla`, `ruin_repair`, `recombine`; dispatch and its threading rules; `contested_pdlp`; shared utilities |
 | `docs/RUNTIME.md` | the patch's HiGHS options and their defaults; patience; the wall-clock deadline; `[Sequential]` / `[Heur]` / `[HeurSol]`; the ~4% anchor a micro-optimization is priced against |
 | `docs/BENCHMARKING.md` | `mipfeas`, the vanilla baseline, killed runs, configs, tuning subsets, the oracle, the release archive |
-| `docs/DEVELOPMENT.md` | the long form of the CMake, testing, workflow and build rules; the GPU build |
+| `docs/DEVELOPMENT.md` | the long form of the CMake, testing, workflow and build rules; the documentation site; the GPU build |
 | `docs/PARAMETERS.md` | every tunable `constexpr` (checked by ctest) |
 
 ## Testing
