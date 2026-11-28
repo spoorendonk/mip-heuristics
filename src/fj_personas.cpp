@@ -15,7 +15,8 @@
 // Deviations from cuOpt's starts (`cpu/starts/covering.cpp`,
 // `cpu/starts/cardinality.cpp`), all for reproducibility or to read this
 // model's tolerances:
-// - No wall-clock budget of its own (cuOpt: 0.4 s covering, 0.5 s exact-k).
+// - No wall-clock budget of its own (cuOpt: 0.4 s covering, 0.5 s exact-k,
+//   0.1 s anchor repair).
 //   A start is O(rows log rows + passes * nnz log width), and
 //   `kPersonaNnzLimit` is cuOpt's own size gate; a clock would make the
 //   start, and so the whole FJ trajectory, depend on the machine.  It is
@@ -37,6 +38,9 @@
 //   `kCountTol`.
 // - A step the deadline cuts short keeps its input, where cuOpt's clock cut
 //   of the anchor repair still keeps a partial repair that helps.
+// - Above `kPersonaNnzLimit` every lane is seeded (`lane_persona`); cuOpt
+//   gates only its lock, covering and exact-k steps by `start_nnz_limit`, so
+//   its anchor repair and ordinal midpoint still run on such a model.
 
 void StartBudget::poll() {
     next_poll_ = effort_ + kStartPollEffort;
@@ -645,9 +649,11 @@ void apply_persona(FjPersona persona, const ProblemView& problem, const RowStruc
             greedy_covering_start(problem, start, budget);
             break;
         case FjPersona::kAmbiguousLock: {
-            // As in cuOpt, the completion's lock-weighted step then sets
-            // every column the coins set, from the same bounds, so lane 12
-            // starts as lane 1 does; kept as written.
+            // As in cuOpt, the completion's lock-weighted step then resets
+            // every column the coins set, from the same bounds; only what
+            // the covering step moved on a column with an infinite bound
+            // survives, so on a bounded model lane 12 starts as lane 1
+            // does.  Kept as written.
             Rng rng = ambiguous_lock_rng(seed);
             ambiguous_lock_start(problem, rng, start, budget);
             greedy_covering_start(problem, start, budget);

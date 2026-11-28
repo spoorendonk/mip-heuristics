@@ -74,9 +74,11 @@ TIME_LIMIT = 60.0
 BASELINE = "main"
 CONFIG = "all"
 
-# Where #206's scan found a structural persona.  On the other instances of the
-# list every slot stays seeded, so that arm is main plus one O(nnz) detection
-# pass and a solve there would measure seed noise, which `main` already does.
+# Where #206's scan found a covering or exact-k persona.  On the other
+# instances of the list those slots stay seeded, so the arm would measure
+# seed noise there, which `main` already does.  The completion lanes (#369:
+# 1, 9, 11, 12, 15) build a start on any model, so this arm measures them on
+# these instances only.
 PERSONA_INSTANCES = frozenset(
     {
         "csched008",

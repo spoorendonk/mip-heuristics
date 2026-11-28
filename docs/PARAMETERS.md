@@ -2571,8 +2571,10 @@ start, then the completion; lane 15 runs the completion, then the ordinal
 midpoint (`ordinal_midpoint_start`). These lanes take their persona
 whatever the rows, since the lock-weighted step always writes the start.
 **Reading taken**: on lane 12 the completion's lock-weighted step then
-sets every column the ambiguous-lock coins set, from the same bounds, so
-lane 12 starts as lane 1 does; cuOpt's code does the same, and it is kept.
+resets every column the ambiguous-lock coins set, from the same bounds;
+only what the covering step moved on a column with an infinite bound
+survives, so on a bounded model lane 12 starts as lane 1 does. cuOpt's
+code does the same, and it is kept.
 Lane 4's start runs in cuOpt only without an LP start, which its lane 4
 always sets, so it has none here (#377 owns the LP lanes). The other
 lanes' starts are #312's later sub-issues, and those lanes stay seeded;
@@ -2611,7 +2613,8 @@ line gives the chain's row counts and slot assignment, and each FJ
 `[HeurSol]` line its slot's `lane=`.
 
 **Deviations** (beside the code in `src/fj_personas.cpp`): no wall-clock
-start budget of its own (cuOpt: 0.4 s covering, 0.5 s exact-k), so the
+start budget of its own (cuOpt: 0.4 s covering, 0.5 s exact-k, 0.1 s
+anchor repair), so the
 start is reproducible unless the solve's deadline ends it; stable sorts;
 `feastol` where cuOpt hard-codes `1e-6`; a plain rather than compensated
 row sum. The lock-weighted and ambiguous-lock starts read the model's
@@ -2620,7 +2623,9 @@ bounds, not a lane's propagated ones (cuOpt's even lanes propagate first;
 `kAmbiguousLockStream`, not cuOpt's PCG. The ordinal-midpoint groups are
 `detect_structure`'s exact-k rows, not cuOpt's cardinality index. A step
 the deadline cuts keeps its input, where cuOpt's clock cut of the anchor
-repair keeps a partial repair that helps.
+repair keeps a partial repair that helps. Above `kPersonaNnzLimit` every
+lane is seeded, where cuOpt gates only its lock, covering and exact-k
+steps by size and still runs its anchor repair and ordinal midpoint.
 
 ### `mip_heuristic_fj_personas` — FJ's lane table
 

@@ -259,9 +259,9 @@ TEST_CASE("personas: a start past the deadline returns at once, unchanged", "[co
     CHECK_FALSE(anchor_repair(s.problem, x, budget));
     CHECK_FALSE(structural_completion_start(s.problem, structure, x, budget));
     CHECK(x == zeros);
-    // chain_cover has no exact-k rows, so the exact-k and ordinal-midpoint
-    // steps are cut on a model that has them, or they would stop at their
-    // empty-rows exits instead.
+    // chain_cover has no exact-k rows, so the exact-k step is cut on a model
+    // that has them, or it would stop at its empty-rows exit instead (the
+    // ordinal midpoint's cut has its own test, on a model past its gate).
     const HighsLp exact =
         binary_model(4, {{1, 1, {{0, 1}, {1, 1}, {2, 1}}}, {1, 1, {{2, 1}, {3, 1}}}});
     Setup e(exact, highs.getOptions().log_options);
@@ -271,7 +271,6 @@ TEST_CASE("personas: a start past the deadline returns at once, unchanged", "[co
     StartBudget exact_budget(e.exec);
     CHECK_FALSE(exact_k_start(e.problem, exact_structure.exact_k, x, exact_budget));
     CHECK(exact_budget.expired());
-    CHECK_FALSE(ordinal_midpoint_start(e.problem, exact_structure.exact_k, x, exact_budget));
     CHECK(x == zeros);
 }
 
@@ -893,4 +892,24 @@ TEST_CASE("personas: each completion persona runs its steps in cuOpt's lane orde
     ordinal_midpoint_start(s.problem, structure.exact_k, ordinal, budget);
     CHECK(persona_start(FjPersona::kOrdinalMidpoint) == ordinal);
     CHECK_FALSE(budget.expired());
+}
+
+TEST_CASE("personas: an ordinal midpoint past the deadline writes nothing", "[core][fj_personas]") {
+    // A model that passes the gate, so only the deadline can stop it.
+    constexpr HighsInt kGroups = 17;
+    const HighsLp lp = one_hot_groups(kGroups, 0);
+    Highs highs;
+    Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    const std::vector<double> before = first_members(lp.num_col_, kGroups);
+    std::vector<double> open = before;
+    StartBudget open_budget(s.exec);
+    REQUIRE(ordinal_midpoint_start(s.problem, structure.exact_k, open, open_budget));
+    const std::atomic<bool> stopped{true};
+    s.exec.stop = &stopped;
+    std::vector<double> x = before;
+    StartBudget budget(s.exec);
+    CHECK_FALSE(ordinal_midpoint_start(s.problem, structure.exact_k, x, budget));
+    CHECK(budget.expired());
+    CHECK(x == before);
 }

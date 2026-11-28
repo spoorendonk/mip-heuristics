@@ -22,7 +22,7 @@ TEST_CASE("FJ personas: p0548 keeps its optimum and logs its row structure",
             select_heuristics(h, "fj");
             require_option(h, "mip_heuristic_fj_personas", true);
             require_option(h, "log_dev_level", 3);
-            // The first persona lane is lane 3, the fourth worker.
+            // Lane 1 is the completion (#369) and lane 3 covering.
             require_option(h, "threads", 4);
         },
         [&](Highs& h) { h.getInfoValue("objective_function_value", objective); });
