@@ -392,6 +392,8 @@ TEST_CASE("move policy: the lane table is cuOpt's", "[core][fj_move_policy]") {
     CHECK(hub.nnz_samples == 2000);
     CHECK(hub.degree_balance);
     CHECK(hub.directed_kick);
+    CHECK(hub.kick_interval == 80);
+    CHECK(hub.kick_vars == 3);
     CHECK(lane_move_policy(3, true, kSeed) == lane_move_policy(3, false, kSeed));
     // Lanes draw apart, and so do seeds.
     std::set<size_t> sizes;
@@ -490,7 +492,7 @@ TEST_CASE("move policy: no kick after the search's first feasible point",
         rows.push_back(down);
         rows.push_back(up);
     }
-    Harness h(std::vector<double>(kN * kN, 0.0), rows);
+    Harness h(std::vector<double>(static_cast<size_t>(kN) * kN, 0.0), rows);
     h.solver.setMovePolicy(Policy{.kickInterval = 1, .kickVars = 3});
     std::optional<size_t> at_feasible;
     size_t calls = 0;
@@ -505,9 +507,9 @@ TEST_CASE("move policy: no kick after the search's first feasible point",
         return calls >= kSteps ? fj::CallbackControlFlow::Terminate
                                : fj::CallbackControlFlow::Continue;
     });
-    REQUIRE(at_feasible);
+    REQUIRE(at_feasible.has_value());
     // The gate is reached: the search kicked before its feasible point.
-    REQUIRE(*at_feasible > 0);
+    REQUIRE(at_feasible.value_or(0) > 0);
 }
 
 TEST_CASE("move policy: kicks fall on cuOpt's schedule", "[core][fj_move_policy]") {
@@ -597,7 +599,7 @@ TEST_CASE("move policy: a directed kick takes the column that best meets its row
                     best_value = value;
                 }
             }
-            CHECK(static_cast<int>(kick.var) == best_var);
+            CHECK(std::cmp_equal(kick.var, best_var));
             CHECK(kick.from == before[kick.var]);
             CHECK(kick.to == best_value);
         }
@@ -619,6 +621,8 @@ TEST_CASE("move policy: a reset search kicks as a fresh one", "[core][fj_move_po
     reused.solver.resetWeights();
     reused.solver.resetSearch(0);
     CHECK(reused.solver.numKicks() == 0);
+    CHECK(reused.solver.numDirectedKicks() == 0);
+    CHECK(reused.solver.lastDirectedKick().var == UINT32_MAX);
     fresh.run(kSteps);
     reused.run(kSteps);
     CHECK(reused.solver.effort() == fresh.solver.effort());

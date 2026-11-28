@@ -129,8 +129,9 @@ linked from each entry.
 - **FJ's lanes kick out of infeasible stalls** (#380, part of #368): with
   `mip_heuristic_fj_personas` on, a worker on a lane with cuOpt's kick
   interval (lanes 1, 2, 5, 8 to 15), before its search's first feasible
-  point, kicks at the local minimum after each interval's worth of local
-  minima that did not lower the total violation: on lanes 2, 8, 11, 12 (and 9 of an extreme hub) the column
+  point, kicks at a local minimum that does not lower the total violation
+  when an interval's worth of such minima came before it since the last
+  that did: on lanes 2, 8, 11, 12 (and 9 of an extreme hub) the column
   of a random violated row that best meets it, elsewhere a few random
   columns of violated rows set at random in their bounds. A default run is
   unchanged: the option stays off.
