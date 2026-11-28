@@ -115,13 +115,14 @@ const std::vector<Row> kCoverRows = {{fj::RowType::Gte, 5.0, {0, 1, 2, 3}, {1.0,
                                      {fj::RowType::Lte, 1.0, {0, 1, 2, 3}}};
 constexpr double kCoverUb = 4.0;
 
-void check_same_search(Harness& a, Harness& b) {
+// `nrow` is the rows of the model both harnesses were built on.
+void check_same_search(Harness& a, Harness& b, size_t nrow = kRows.size()) {
     a.run(kSteps);
     b.run(kSteps);
     CHECK(a.solver.effort() == b.solver.effort());
     CHECK(a.solver.numWeightBumps() == b.solver.numWeightBumps());
-    const auto nrow = static_cast<int>(kRows.size());
-    for (int r = 0; r < nrow; ++r) {
+    const auto nrows = static_cast<int>(nrow);
+    for (int r = 0; r < nrows; ++r) {
         CHECK(a.solver.constraintWeight(r) == b.solver.constraintWeight(r));
     }
 }
@@ -930,6 +931,46 @@ TEST_CASE("move policy: no perturbation while a row is violated", "[core][fj_mov
     perturbing.solver.setMovePolicy(Policy{.perturbInterval = 1});
     check_same_search(upstream, perturbing);
     CHECK(perturbing.solver.numPerturbs() == 0);
+}
+
+TEST_CASE("move policy: no interval is upstream's search on a feasible model",
+          "[core][fj_move_policy]") {
+    // `recordBest` runs at every new best: a policy with no interval keeps
+    // no point and searches as no policy does, through the new bests the
+    // infeasible `kRows` never reaches.
+    Harness upstream(kKnapCost, kKnapRows, kKnapUb);
+    Harness defaulted(kKnapCost, kKnapRows, kKnapUb);
+    defaulted.solver.setMovePolicy(Policy{});
+    check_same_search(upstream, defaulted, kKnapRows.size());
+    CHECK(defaulted.solver.numPerturbs() == 0);
+}
+
+TEST_CASE("move policy: a perturbation step takes no exchange", "[core][fj_move_policy]") {
+    // Eight binaries, all with a cost, three of the first six on (an exact-k
+    // row, one exchange group) under a capacity: feasible, with stalls, and
+    // a local minimum often has an exchange to take.
+    const std::vector<double> cost = {-3.0, -1.0, -4.0, -2.0, -5.0, -1.0, -2.0, -3.0};
+    const std::vector<Row> rows = {{fj::RowType::Equal, 3.0, {0, 1, 2, 3, 4, 5}},
+                                   {fj::RowType::Lte,
+                                    9.0,
+                                    {0, 1, 2, 3, 4, 5, 6, 7},
+                                    {2.0, 1.0, 3.0, 2.0, 4.0, 1.0, 3.0, 2.0}}};
+    Harness h(cost, rows);
+    h.solver.setExchangeGroups({0, 6}, {0, 1, 2, 3, 4, 5});
+    h.solver.setMovePolicy(Policy{.perturbInterval = 3});
+    size_t perturbs = 0;
+    size_t exchanges = 0;
+    size_t shared = 0;
+    h.run(kSteps, [&] {
+        const size_t p = h.solver.numPerturbs();
+        const size_t e = h.solver.numExchangeMoves();
+        shared += p > perturbs && e > exchanges ? 1 : 0;
+        perturbs = p;
+        exchanges = e;
+    });
+    CHECK(perturbs > 0);
+    CHECK(exchanges > 0);
+    CHECK(shared == 0);
 }
 
 TEST_CASE("move policy: a feasible stall perturbs and changes the search",

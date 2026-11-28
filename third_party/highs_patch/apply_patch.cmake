@@ -2628,7 +2628,7 @@ if(_fj_mp_found EQUAL -1)
   // than the interval.  The count restarts here, so the next perturbation
   // waits a full interval.  cuOpt finds this step's move first and then
   // drops it; it is not searched for here, a reading that changes only
-  // which draws the step takes.
+  // which draws the step takes and the effort that search would charge.
   bool perturbDue() {
     if (movePolicy.perturbInterval == 0 ||
         !problem.violatedConstraints.empty() ||
@@ -2646,9 +2646,11 @@ if(_fj_mp_found EQUAL -1)
   // shuffles every objective column and takes the first ones; a partial
   // Fisher-Yates over `objectiveVars` draws the same uniform ordered sample,
   // and in place, so the next one starts from this order.  Left out (#382):
-  // cuOpt's shared-incumbent adoption, and its continuous (radius-bounded,
-  // objective-directed) and categorical variants, which it turns on only on
-  // an all-continuous objective over certified big-M geometry.
+  // cuOpt's shared-incumbent adoption; the LP polish of a feasible point its
+  // polish lanes run before they perturb (`apply_lp_polish`; this FJ has no
+  // LP); and its continuous (radius-bounded, objective-directed) and
+  // categorical variants, which it turns on only on an all-continuous
+  // objective over certified big-M geometry.
   void perturb() {
     if (!bestAssignment.empty()) {
       problem.incumbentAssignment = bestAssignment;

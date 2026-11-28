@@ -3176,11 +3176,14 @@ draws per lane; here the FJ worker's solver seed, so a slot's first worker
 worker on its drawn seed's parity. The restart window's nonzeros are the
 solver's, a cutoff row's included, as the mean column degree's are. cuOpt
 finds a perturbation step's move and then drops it; here it is not
-searched for, which changes only the draws the step takes. cuOpt shuffles
+searched for, which changes only the draws the step takes and the effort
+that search would charge. cuOpt shuffles
 every column with a cost and takes the first ones; here a partial
 Fisher-Yates draws the same uniform sample, from upstream's FJ `rng`. Left
 out of the perturbation: cuOpt's shared-incumbent adoption (no shared
-incumbent inside the solver; #376 is related) and its continuous and
+incumbent inside the solver; #376 is related), the LP polish of the
+feasible point that cuOpt's polish lanes (3, 5, 8 to 14) run before they
+perturb (`apply_lp_polish`; HiGHS's FJ has no LP), and its continuous and
 categorical variants, which it turns on only for an all-continuous
 objective over certified big-M geometry.
 
