@@ -126,7 +126,7 @@ public:
     // it is structurally diverse.  `found=1` therefore means the heuristic
     // produced a feasible solution worth keeping, which is what the
     // `found` field of the `[Heur]` line reports.
-    size_t accepted() const { return accepted_.load(std::memory_order_relaxed); }
+    [[nodiscard]] size_t accepted() const { return accepted_.load(std::memory_order_relaxed); }
 
     // Restart material for a worker beginning a fresh attempt.  Both are
     // thread-safe (the pool takes its own lock).

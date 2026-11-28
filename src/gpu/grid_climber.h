@@ -127,7 +127,8 @@ public:
 
     // Climber `climber` starts again from `point` with its random stream
     // seeded by `seed`: its LHS, violated set, candidates, tabu and best
-    // point are rebuilt and its `stats` restart.  With `keep_weights` its
+    // point are rebuilt and its `stats` restart, the copy `stats` reads
+    // included, so the race sees it unfinished at once.  With `keep_weights` its
     // row and objective weights stay as the last run left them (#320);
     // without, every weight is `initial_weight` and the objective weight
     // 0.  Not while a launch runs.
@@ -199,8 +200,10 @@ public:
         // launch skips it until its next `seed`.
         bool finished = false;
     };
-    // Climber `climber`'s counters, as of the end of the last launch.  Not
-    // while a launch runs.
+    // Climber `climber`'s counters, as of the end of the last launch, or as
+    // its last `seed` reset them if that came later (the seed charge in
+    // `effort`, nothing else counted, not `finished`).  Not while a launch
+    // runs.
     [[nodiscard]] bool stats(std::int32_t climber, Stats& out, std::string& error) const;
 
     // A climber's weights: each row's left (lower side) and right (upper

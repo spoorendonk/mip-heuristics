@@ -762,12 +762,19 @@ foreach(_entry IN LISTS _patch_options)
 
     # Sanity checks: all three insertions must land, per option.
     #
-    # Match the member declaration *without* its trailing semicolon: cmake
-    # splits a matched string containing `;` into list elements, which would
-    # make list(LENGTH) report 2 for a single hit.  The type prefix is what
-    # keeps this from also matching the ctor init or the record.
-    string(REGEX MATCHALL "${_opt_cxx_type} ${_opt_ident}" _opt_member_hits "${OPTIONS_CONTENT}")
-    list(LENGTH _opt_member_hits _opt_member_count)
+    # Count the member declaration with its trailing semicolon, so an option
+    # whose name another one extends (`mip_heuristic_fj_gpu` in
+    # `mip_heuristic_fj_gpu_grid`) is not counted twice, whatever the list's
+    # order.  By length, not REGEX MATCHALL: cmake splits a match containing
+    # `;` into list elements.  The type prefix keeps the ctor init and the
+    # record out.
+    set(_opt_member "${_opt_cxx_type} ${_opt_ident};")
+    string(REPLACE "${_opt_member}" "" _opt_member_rest "${OPTIONS_CONTENT}")
+    string(LENGTH "${OPTIONS_CONTENT}" _opt_content_len)
+    string(LENGTH "${_opt_member_rest}" _opt_member_rest_len)
+    string(LENGTH "${_opt_member}" _opt_member_len)
+    math(EXPR _opt_member_count
+      "(${_opt_content_len} - ${_opt_member_rest_len}) / ${_opt_member_len}")
     string(REGEX MATCHALL "${_opt_ident}${_opt_ctor_regex}" _opt_ctor_hits "${OPTIONS_CONTENT}")
     list(LENGTH _opt_ctor_hits _opt_ctor_count)
     # string(FIND), not REGEX MATCHALL: the record text contains semicolons.
