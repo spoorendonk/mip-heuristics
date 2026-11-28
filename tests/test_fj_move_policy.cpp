@@ -660,6 +660,9 @@ struct CheckpointReference {
     size_t restores = 0;
     size_t restarts = 0;
     bool restored = false;
+    // The checkpoint a restart cleared, and whether this minimum restarted.
+    std::vector<double> restart_from;
+    bool restarted = false;
 
     static constexpr size_t kMaxStreak = 20;
     static constexpr double kRefresh = 0.99;
@@ -673,6 +676,7 @@ struct CheckpointReference {
 
     void at_minimum(double severity, const std::vector<double>& point) {
         restored = false;
+        restarted = false;
         if (severity < best) {
             best = severity;
             count = 0;
@@ -688,6 +692,8 @@ struct CheckpointReference {
         }
         if (count >= restart_window && streak >= kMaxStreak) {
             ++restarts;
+            restart_from = snapshot;
+            restarted = true;
             clear_checkpoint();
             streak = 0;
             return;
@@ -714,6 +720,10 @@ TEST_CASE("move policy: restores and restarts fall on cuOpt's schedule", "[core]
     constexpr size_t kInterval = 3;
     constexpr size_t kWindow = 2;
     constexpr size_t kRestartSteps = 5 * kSteps;
+    // Per kind (hard, soft): the columns a restart step left away from the
+    // checkpoint it cleared, summed over restarts, and the restarts.
+    std::array<size_t, 2> moved_off = {0, 0};
+    std::array<size_t, 2> restarts = {0, 0};
     for (const bool soft : {false, true}) {
         CAPTURE(soft);
         Harness h(kCoverCost, kCoverRows, kCoverUb);
@@ -747,6 +757,12 @@ TEST_CASE("move policy: restores and restarts fall on cuOpt's schedule", "[core]
                     }
                     CHECK(differ <= 1);
                 }
+                if (ref.restarted) {
+                    REQUIRE(ref.restart_from.size() == after.size());
+                    for (size_t col = 0; col < after.size(); ++col) {
+                        moved_off[soft ? 1 : 0] += after[col] != ref.restart_from[col] ? 1 : 0;
+                    }
+                }
             }
             bumps = now;
             CHECK(h.solver.numKicks() == ref.kicks);
@@ -757,7 +773,18 @@ TEST_CASE("move policy: restores and restarts fall on cuOpt's schedule", "[core]
         CHECK(ref.kicks > 1);
         CHECK(ref.restores > CheckpointReference::kMaxStreak);
         CHECK(ref.restarts > 0);
+        restarts[soft ? 1 : 0] = ref.restarts;
     }
+    // A soft restart starts from the checkpoint and redraws a column with
+    // probability 0.3, then the step moves at most one: on average at most
+    // 0.3 of the columns plus one stay away from it.  A hard one redraws
+    // every column, so it leaves more of them away.
+    const auto mean = [&](size_t kind) {
+        return static_cast<double>(moved_off[kind]) / static_cast<double>(restarts[kind]);
+    };
+    const auto ncol = static_cast<double>(kCoverCost.size());
+    CHECK(mean(1) <= (0.3 * ncol) + 1.0);
+    CHECK(mean(0) > mean(1));
 }
 
 TEST_CASE("move policy: a restore window alone tracks without kicking", "[core][fj_move_policy]") {

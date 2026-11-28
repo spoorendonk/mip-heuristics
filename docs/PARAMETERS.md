@@ -3154,8 +3154,11 @@ its exhausted-restores return, and a restore zeroes it, so its count is
 stuck at 0 after the last restore and its randomized restart can never
 fire; here the count goes up before that return (cuOpt's evident intent,
 and its order until the restores run out), rather than a second count only
-the restart reads. cuOpt's soft restart reads its lane seed's parity; here
-the FJ worker's solver seed.
+the restart reads. cuOpt's soft restart reads the parity of a seed it
+draws per lane; here the FJ worker's solver seed, so a slot's first worker
+(`random_seed + slot`) restarts soft on every other slot and a rebuilt
+worker on its drawn seed's parity. The restart window's nonzeros are the
+solver's, a cutoff row's included, as the mean column degree's are.
 
 ### `kLaneTabuMin`, `kLaneTabuMax`
 

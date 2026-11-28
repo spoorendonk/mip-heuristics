@@ -2232,8 +2232,9 @@ if(_fj_mp_found EQUAL -1)
 
   // mip-heuristics (#367): this solver's move policy, from its next search
   // on.  Call after the columns and rows are added and before a `solve`
-  // that does not resume; it clears the tabu marks, the clock and the
-  // kicks' progress (#380).
+  // that does not resume; it clears the tabu marks, the clock, the kicks'
+  // progress (#380) and the checkpoint with its restore and restart counts
+  // (#381).
   void setMovePolicy(const MovePolicy& policy) {
     movePolicy = policy;
     const size_t nVars = problem.vars.size();
@@ -2517,6 +2518,8 @@ if(_fj_mp_found EQUAL -1)
 
   // cuOpt's restart threshold, `restart_window_multiple x window x
   // min(restart_window_scale_max, 1 + nnz / restart_window_nnz_scale)`.
+  // The nonzeros are this solver's, a caller's cutoff row included, as the
+  // mean column degree's are (#367): a reading of cuOpt's model nnz.
   size_t restartWindow() const {
     // Local copies: `std::min` binds by reference, which would odr-use the
     // C++11 members that have no out-of-class definition.

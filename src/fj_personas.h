@@ -70,8 +70,9 @@ private:
 // point built for the structure the model has, instead of only from another
 // seed (`lane_persona`, `apply_lane_start`); its weights and moves follow
 // the lane too (`lane_weight_policy`, `lane_move_policy`).  Rebuilt workers
-// restart from the pool as before.  Building a start is charged to FJ's effort and polls the
-// deadline, through a `StartBudget`; it is a few passes over the rows, on
+// restart from the pool as before.  Building a start is charged to FJ's
+// effort and polls the deadline, through a `StartBudget`; it is a few
+// passes over the rows, on
 // a model of at most `kPersonaNnzLimit` nonzeros, but lane 8's precedence
 // start, up to `kPrecedencePasses` passes bounded by `kPrecedenceEffortCap`,
 // and the affine start of lanes 2, 4 and 11, a descent that runs to its

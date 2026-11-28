@@ -37,9 +37,10 @@ FeasibilityJumpSolver::WeightPolicy to_solver_policy(const FjWeightPolicy& p) {
     return out;
 }
 
-// `seed` is the solver's: cuOpt's soft restart is an even lane seed
-// (`settings.seed`, the caller's `lane_seed`), read here as the FJ solver
-// seed this worker searches with.
+// `seed` is the solver's: cuOpt's soft restart is an even lane seed (its
+// `settings.seed`, drawn per lane by cuOpt's caller), read here as the FJ
+// solver seed this worker searches with, so a slot's first worker
+// (`random_seed + slot`) restarts soft on every other slot.
 FeasibilityJumpSolver::MovePolicy to_solver_policy(const FjMovePolicy& p, uint32_t seed) {
     FeasibilityJumpSolver::MovePolicy out;
     out.tabuTenureMin = p.tabu_min;
