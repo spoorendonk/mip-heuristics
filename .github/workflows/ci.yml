@@ -103,6 +103,7 @@ jobs:
         run: ruff check bench cmake
 
       # pyproject.toml's `[tool.mypy]` names the files, so the local hook's
-      # `mypy .` and this check cover the same tree.
+      # `mypy .` and this check cover the same tree, but for docs/conf.py:
+      # it imports Sphinx, which this job does not install.
       - name: Type check
         run: mypy
