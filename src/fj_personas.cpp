@@ -1565,14 +1565,17 @@ void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
     // start, a lane the network start skips).  The network start ignores
     // the start it is given, so a seeded lane's is left as it came unless
     // the network start keeps its point.
+    bool kept_tree = false;
     if (network) {
         Rng rng = network_rng(seed);
-        fixed_charge_network_start(problem, rng, start, budget);
+        kept_tree = fixed_charge_network_start(problem, rng, start, budget);
     }
     // cuOpt's lanes 2, 4 and 11 run the affine start on the lane's own
-    // worker, after the portfolio's starts and the network start.
-    if (persona == FjPersona::kAffine ||
-        (persona == FjPersona::kCoveringCompletion && affine_start_applies(structure))) {
+    // worker, after the portfolio's starts and the network start; a kept
+    // tree sets cuOpt's `feasible_found`, which the affine start returns on.
+    if (!kept_tree &&
+        (persona == FjPersona::kAffine ||
+         (persona == FjPersona::kCoveringCompletion && affine_start_applies(structure)))) {
         Rng rng = affine_rng(seed);
         affine_equality_start(problem, rng, start, budget);
     }

@@ -1506,6 +1506,19 @@ TEST_CASE("personas: every lane but 0 and 8 tries the network start, and not on 
             CHECK(start == persona_alone(slot));
         }
     }
+    // A kept tree skips the affine start, as cuOpt's `feasible_found` does:
+    // lane 2 spends its clamp of the bound start and the network start,
+    // seeded lane 5 the network start alone.
+    const auto lane_effort = [&](size_t slot) {
+        std::vector<double> start;
+        StartBudget budget(s.exec, 1'000'000);
+        apply_lane_start(slot, lane_persona(structure, s.problem.nnz, slot), s.problem, structure,
+                         0, start, budget);
+        return budget.effort();
+    };
+    REQUIRE(lane_persona(structure, s.problem.nnz, 2) == FjPersona::kAffine);
+    REQUIRE(lane_persona(structure, s.problem.nnz, 5) == FjPersona::kSeeded);
+    CHECK(lane_effort(2) == lane_effort(5) + static_cast<size_t>(s.problem.ncol));
     // A point kept (lane 5 is odd) starts as it came; one dropped (lane 6)
     // gets the tree.
     const std::vector<double> point(7, 0.0);

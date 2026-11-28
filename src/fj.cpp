@@ -55,8 +55,8 @@ struct FjState {
 // The lane plan of FJ slots `[first, first + count)` (#365): each slot's
 // persona and whether it exchanges, and the structure both read.  All
 // seeded and none exchanging, with no detection pass, unless some slot in
-// the range has a persona lane under `budget.fj_personas` (#206) or an
-// exchange lane under `budget.fj_exchange` (#218).  The seeding rule
+// the range has a persona or network-start lane under `budget.fj_personas`
+// (#206, #383) or an exchange lane under `budget.fj_exchange` (#218).  The seeding rule
 // (`lane_ignores_point`) needs no pass, so it holds without one.
 struct Lanes {
     RowStructure structure;

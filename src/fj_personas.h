@@ -31,8 +31,8 @@ inline constexpr size_t kStartPollEffort = 100'000;
 // `fj::run` builds before a slot's first attempt takes one of these; a start
 // built elsewhere (`fpr_lp`'s LP-rounded one) is charged by its own caller.
 // `lane_effort` is the effort of the worker the start is for, which the
-// charge comes off (`fj::run`'s `per_worker`); only the affine start reads
-// it (`lane_left`), for its share of the lane.
+// charge comes off (`fj::run`'s `per_worker`); only the affine and network
+// starts read it (`lane_left`), for their share of the lane.
 class StartBudget {
 public:
     explicit StartBudget(const ExecutionContext& exec,
@@ -74,9 +74,10 @@ private:
 // effort and polls the deadline, through a `StartBudget`; it is a few
 // passes over the rows, on a model of at most `kPersonaNnzLimit` nonzeros,
 // but lane 8's precedence start, up to `kPrecedencePasses` passes bounded
-// by `kPrecedenceEffortCap`, and the affine start of lanes 2, 4 and 11, a
+// by `kPrecedenceEffortCap`, the affine start of lanes 2, 4 and 11, a
 // descent that runs to its cap (`affine_effort_cap`) unless it reaches a
-// feasible point.
+// feasible point, and the network start of every lane but 0 and 8, shortest
+// paths and reparenting bounded by `network_effort_cap`.
 enum class FjPersona : uint8_t {
     // The plain start: the resolved point, else each column's bound.
     kSeeded,

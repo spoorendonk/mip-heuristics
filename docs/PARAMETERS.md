@@ -2620,7 +2620,9 @@ node with positive demand or a required parent; on at most
 `kNetworkReparentNodes` nodes each node then takes the incoming arc that
 cuts the tree's cost by more than `kNetworkReparentGain`, sweep after
 sweep. The tree's flow, its arcs open, replaces the start only within the
-domains with no row violated. **Reading taken**: cuOpt's commit also
+domains with no row violated, and a kept tree skips the lane's affine
+start, which in cuOpt returns once a start is feasible
+(`feasible_found`). **Reading taken**: cuOpt's commit also
 refuses a point no better than a start the lane already committed
 (`try_commit_start`); only its p-median start, not ported, commits before
 this one, so nothing here has to beat one, and a seeded lane's start is

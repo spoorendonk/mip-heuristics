@@ -103,7 +103,13 @@ public:
           arc_of_binary_(ncol_, -1),
           is_capacity_(nrow_, 0),
           node_(nrow_, -1),
-          x_(ncol_, 0.0) {}
+          x_(ncol_, 0.0) {
+        // An arc takes two columns, a node or group row one row.
+        arcs_.reserve(ncol_ / 2);
+        group_rows_.reserve(nrow_);
+        demand_.reserve(nrow_ + 1);
+        terminals_.reserve(nrow_);
+    }
 
     bool certify() {
         return certify_arcs() && fix_other_columns() && certify_nodes() && attach_arcs() &&
