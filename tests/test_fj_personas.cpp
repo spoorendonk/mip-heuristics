@@ -293,13 +293,16 @@ struct StartLog {
     std::mutex mutex;
     std::vector<fj::WorkerStartForTest> starts;
     std::vector<std::vector<double>> points;
+    std::vector<std::vector<double>> uppers;
 
     StartLog() {
         fj::set_start_observer_for_test([this](const fj::WorkerStartForTest& start) {
             const std::scoped_lock lock(mutex);
             starts.push_back(start);
             points.emplace_back(start.start.begin(), start.start.end());
+            uppers.emplace_back(start.upper.begin(), start.upper.end());
             starts.back().start = {};
+            starts.back().upper = {};
         });
     }
     ~StartLog() { fj::set_start_observer_for_test({}); }
@@ -335,9 +338,9 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
     // one: seeded slot 0's, computed here by a worker built as `fj::run`
     // builds it, and persona slots 1 and 3's and slot 2's, which propagates
     // (#386), each its start's charge alone, since that fills the one-unit
-    // cap.  This pins the pass
-    // on every schedule and a start's charge when its slot runs, which it
-    // may not when another ends first; the charge itself is pinned above.
+    // cap.  This pins the pass on every schedule and a start's charge when
+    // its slot runs, which it may not when another ends first; the charge
+    // itself is pinned above.
     const HighsLp lp =
         binary_model(2, {{1, kHighsInf, {{0, 1}, {1, 1}}}, {-kHighsInf, 0, {{0, 1}, {1, 1}}}});
     Highs highs;
@@ -1699,15 +1702,22 @@ TEST_CASE("personas: fj::run propagates only the lanes' slots, and only with the
         HeuristicBudget budget = make_until_stopped_budget(1024, 1);
         budget.total = size_t{1} << 20;
         budget.fj_personas = personas;
-        const auto first_start = [&](int slot) {
+        // The slot's first start, after checking that every worker of the
+        // slot, rebuilds included, searches `upper`.
+        const auto first_start = [&](int slot, const std::vector<double>& upper) {
             StartLog log;
             SolutionSink sink(*s.problem.integrality, 0);
             REQUIRE(sink.offer(3.0, optimum, WorkerTrace{}, 0).accepted);
             REQUIRE(fj::run_until_stopped(s.problem, budget, s.exec, slot, RestartSource{}, sink) >
                     0);
+            for (const std::vector<double>& searched : log.uppers) {
+                CHECK(searched == upper);
+            }
             return log.first(slot);
         };
-        CHECK(first_start(0) == optimum);
-        CHECK(first_start(2) == (personas ? std::vector<double>{0, 0, 5} : optimum));
+        const std::vector<double> model_upper = {10, 10, 10};
+        CHECK(first_start(0, model_upper) == optimum);
+        CHECK(first_start(2, personas ? std::vector<double>{3, 2, 10} : model_upper) ==
+              (personas ? std::vector<double>{0, 0, 5} : optimum));
     }
 }

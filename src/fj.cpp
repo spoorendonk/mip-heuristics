@@ -268,7 +268,8 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
         g_start_observer({.slot = state.trace.worker,
                           .rebuild = restart,
                           .exchange = state.exchange,
-                          .start = start});
+                          .start = start,
+                          .upper = *searched.col_upper});
     }
     // Carry the outgoing worker's charge into the replacement's trace base,
     // so the `[HeurSol] effort_at` of this slot keeps rising instead of

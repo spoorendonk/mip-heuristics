@@ -1410,6 +1410,21 @@ RowActivity row_bounds_activity(const ProblemView& problem, const LaneDomains& d
     return out;
 }
 
+// One column's deduction from one side of its row, cuOpt's loop body: from
+// the upper side `side` and the minimum activity `activity` when `upper`,
+// else from the lower side and the maximum.  The rest reads the column's
+// bounds as they are now, so a bound the row has just moved makes it the
+// looser one: cuOpt's reading, kept.
+bool tighten_from_side(const ProblemView& problem, LaneDomains& d, HighsInt col, double coeff,
+                       double side, double activity, bool upper, double commit) {
+    // Whether the activity took the column at its lower bound.
+    const bool at_lower = (coeff > 0) == upper;
+    const double rest = activity - (coeff * (at_lower ? d.lower[col] : d.upper[col]));
+    const double limit = (side - rest) / coeff;
+    return at_lower ? tighten_upper(problem, d, col, limit, commit)
+                    : tighten_lower(problem, d, col, limit, commit);
+}
+
 // One row of a propagation pass: whether it moved a bound, or nothing once
 // the deadline has passed.
 std::optional<bool> propagate_row(const ProblemView& problem, LaneDomains& d, HighsInt row,
@@ -1431,9 +1446,6 @@ std::optional<bool> propagate_row(const ProblemView& problem, LaneDomains& d, Hi
     if (!from_ub && !from_lb) {
         return false;
     }
-    // Each term's rest reads the column's bounds as they are now, so a
-    // bound this row has just moved makes the rest the looser one: cuOpt's
-    // reading, kept.
     bool changed = false;
     for (HighsInt p = (*problem.ar_start)[row]; p < (*problem.ar_start)[row + 1]; ++p) {
         const double coeff = (*problem.ar_value)[p];
@@ -1442,16 +1454,12 @@ std::optional<bool> propagate_row(const ProblemView& problem, LaneDomains& d, Hi
         }
         const HighsInt col = (*problem.ar_index)[p];
         if (from_ub) {
-            const double rest = activity.min - coeff * (coeff > 0 ? d.lower[col] : d.upper[col]);
-            const double limit = (row_ub - rest) / coeff;
-            changed |= coeff > 0 ? tighten_upper(problem, d, col, limit, commit)
-                                 : tighten_lower(problem, d, col, limit, commit);
+            changed |=
+                tighten_from_side(problem, d, col, coeff, row_ub, activity.min, true, commit);
         }
         if (from_lb) {
-            const double rest = activity.max - coeff * (coeff > 0 ? d.upper[col] : d.lower[col]);
-            const double limit = (row_lb - rest) / coeff;
-            changed |= coeff > 0 ? tighten_lower(problem, d, col, limit, commit)
-                                 : tighten_upper(problem, d, col, limit, commit);
+            changed |=
+                tighten_from_side(problem, d, col, coeff, row_lb, activity.max, false, commit);
         }
     }
     if (budget.charge(width)) {
@@ -1733,7 +1741,8 @@ void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
     }
     // cuOpt's lane worker, after the portfolio's starts and lane 8's
     // precedence start: bound propagation, the start clamped into the
-    // domains, then the network and affine starts on them.
+    // domains, then the network and affine starts on them (lane 11's affine
+    // start is on the model's: an odd lane never propagates).
     std::optional<ProblemView> lane;
     if (domains != nullptr) {
         bound_propagation(problem, *domains, budget);

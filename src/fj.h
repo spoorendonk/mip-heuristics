@@ -75,6 +75,9 @@ struct WorkerStartForTest {
     bool rebuild = false;
     bool exchange = false;
     std::span<const double> start;
+    // The column upper bounds the worker searches: its slot's propagated
+    // ones (#386), else the model's.
+    std::span<const double> upper;
 };
 
 // Test hook (#365): called with every worker start, from the worker's

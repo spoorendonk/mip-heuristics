@@ -2743,7 +2743,10 @@ limit, and its absolute tolerance, for the commit threshold, as
 row's two activities in one read, the same sums; lane 0 does not run it;
 a deadline cut keeps the bounds it proved, each step being valid on its
 own; and no binary index is rebuilt after it, as cuOpt's is, since
-nothing after it reads `ProblemView::binary`.
+nothing after it reads `ProblemView::binary`. With no
+`cap_integer_domains` (#379), a row with an unbounded integer column has
+an infinite activity and stays inert, where cuOpt's capped ±1e7 domain
+lets it propagate.
 
 ### `mip_heuristic_fj_personas` — FJ's lane table
 
