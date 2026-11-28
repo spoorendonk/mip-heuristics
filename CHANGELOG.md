@@ -7,6 +7,12 @@ linked from each entry.
 
 ### Added
 
+- **A Python package** (#364): `pip install
+  git+https://github.com/spoorendonk/mip-heuristics` builds highspy against
+  the patched HiGHS and installs it as `mip_heuristics`, beside any upstream
+  `highspy`; `mip_heuristics.options.heuristic_options()` lists the
+  `mip_heuristic_*` options and their defaults. A default run is unchanged.
+
 - **`mip_heuristic_long_lived`** (bool, default `false`; #332, part of
   #311): the skeleton of long-lived mode. With it on, the main MIP's solve
   keeps an owner from setup to `cleanupSolve` whose threads queue

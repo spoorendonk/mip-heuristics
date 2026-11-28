@@ -61,6 +61,25 @@ if(MIP_HEURISTICS_CUDA)
     message(STATUS "MIP_HEURISTICS_CUDA: enabled (CUDA compiler: ${CMAKE_CUDA_COMPILER})")
 endif()
 
+# The Python package (#364): pyproject.toml's scikit-build-core build sets
+# this, and cmake/Python.cmake installs what it builds.  `HIPO_PYTHON` is
+# upstream's own wheel switch (HiGHS's pyproject.toml sets it): HiGHS then
+# adds `highspy/`, whose `_core` links the patched `highs` statically, and
+# leaves out its app, examples and the `extern/` HiPO plugin, which highspy
+# loads at runtime from a separate `highspy-extras` package.  PIC because our
+# objects go into `highs` and so into a module; HiGHS's own are PIC already.
+# CPU only: a GPU highspy ships `libhighs` and the CUDA runtime beside the
+# module, which this packaging does not do.
+option(MIP_HEURISTICS_PYTHON "Build the mip_heuristics Python package (highspy)" OFF)
+if(MIP_HEURISTICS_PYTHON)
+    if(MIP_HEURISTICS_CUDA)
+        message(FATAL_ERROR "MIP_HEURISTICS_PYTHON builds a CPU-only package: "
+                            "configure it without MIP_HEURISTICS_CUDA.")
+    endif()
+    set(HIPO_PYTHON ON)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+
 # FetchContent records the patch step as a *command line* and re-runs it
 # only when that line changes — editing apply_patch.cmake does not
 # invalidate the stamp.  Without this, every existing build tree silently

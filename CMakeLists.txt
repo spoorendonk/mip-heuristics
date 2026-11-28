@@ -311,6 +311,9 @@ install(FILES ${_core_sources}
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mip_heuristics
     COMPONENT libs)
 
+# The Python package's install rules, in a `MIP_HEURISTICS_PYTHON` tree only.
+include(cmake/Python.cmake)
+
 # --- Tests ---
 # Everything from here to the end of the file is development-only and skipped
 # unless MIP_HEURISTICS_BUILD_TESTS is on (see its declaration at the top).
@@ -652,6 +655,34 @@ if(_bench_py)
                         "docs_build is not registered, so the gate skips the "
                         "Sphinx build of docs/. Install doxygen, and the group "
                         "with: uv sync")
+    endif()
+
+    # The Python package (#364): pip-installed from this source tree into a
+    # clean venv, which builds HiGHS a second time, patched as the git URL
+    # install patches it, then solved with from inside that venv.  Standard
+    # library only on this side (`venv`); pip fetches the build backend and
+    # pytest into the venv, as the gate already fetches HiGHS.
+    # Its build holds 4 ctest slots and runs at most 4 jobs, so it does not
+    # starve the timing-sensitive tests running beside it.
+    execute_process(
+        COMMAND ${_bench_py} -c "import ensurepip, venv"
+        RESULT_VARIABLE _have_venv
+        OUTPUT_QUIET ERROR_QUIET)
+    if(_have_venv EQUAL 0)
+        add_test(
+            NAME python_package
+            COMMAND ${_bench_py} ${CMAKE_CURRENT_SOURCE_DIR}/python/tests/run_package_smoke.py
+                    --source ${CMAKE_CURRENT_SOURCE_DIR}
+                    --work ${CMAKE_CURRENT_BINARY_DIR}/python_package
+                    --instances ${highs_SOURCE_DIR}/check/instances
+        )
+        set_tests_properties(python_package PROPERTIES
+            LABELS python TIMEOUT 3600 PROCESSORS 4
+            ENVIRONMENT "CMAKE_BUILD_PARALLEL_LEVEL=4")
+    else()
+        message(WARNING "${_bench_py} has no venv/ensurepip: python_package "
+                        "is not registered, so the gate skips the Python "
+                        "package's smoke test.")
     endif()
 
     # The core/adapter boundary (#170): no core unit reaches an adapter or

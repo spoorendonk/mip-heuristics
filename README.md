@@ -49,6 +49,27 @@ Includes third-party software components, see THIRD_PARTY_NOTICES.md for full de
 mip-heuristics patch active (custom MIP presolve heuristics; spoorendonk/mip-heuristics)
 ```
 
+## Use from Python
+
+```bash
+pip install git+https://github.com/spoorendonk/mip-heuristics
+```
+
+This builds the patched HiGHS from source (a few minutes; CMake 3.25+ and a C++23 compiler, as above) and installs HiGHS's own Python bindings, highspy, built against it, under the name `mip_heuristics`. So the API is highspy's, and the heuristics' options are ordinary HiGHS options:
+
+```python
+from mip_heuristics import Highs
+
+h = Highs()
+# FJ off; the rest stay at the shipped defaults
+h.setOptionValue("mip_heuristic_fj_effort", 0.0)
+h.readModel("model.mps")
+h.run()
+print(h.getModelStatus(), h.getInfo().objective_function_value)
+```
+
+`mip_heuristics.options.heuristic_options()` lists every `mip_heuristic_*` option of the build with its default, read from the solver at runtime; [`docs/PARAMETERS.md`](docs/PARAMETERS.md) and [`docs/RUNTIME.md`](docs/RUNTIME.md) say what they do. Its types are module-local, so it can be installed and imported beside an upstream `highspy`, in the same process too; an object of one cannot be passed to the other. Linux and macOS, CPU only. Not on PyPI.
+
 ## Heuristics
 
 **FeasibilityJump** — LP-free Lagrangian heuristic. HiGHS's own FJ implementation, routed through our parallel infrastructure for effort budgeting and shared solution-pool integration. This project corrected two defects in `feasibilityjump.hh` so that the search matches the paper (#139); since HiGHS v1.16.0 both corrections are upstream's own, and `third_party/highs_patch/apply_patch.cmake` no longer makes them but refuses a tree that has lost them:
@@ -326,7 +347,7 @@ The benchmark harness has its own Python suite, registered in ctest as `bench_py
 .venv/bin/ruff check bench cmake
 ```
 
-`clang-format` and `clang-tidy` run over `src/` and `tests/` as ctest tests labelled `lint`, adding roughly 30 s to a full run — hence `ctest -LE lint` while iterating. Without the venv above they are **not registered at all** and `ctest` reports green having linted nothing, which is what `-DMIP_HEURISTICS_REQUIRE_LINT=ON` exists to prevent. The versions above are part of the contract: clang-format's output changes between major releases, so a different major fails the gate.
+`clang-format` and `clang-tidy` run over `src/` and `tests/` as ctest tests labelled `lint`, adding roughly 30 s to a full run — hence `ctest -LE 'lint|python'` while iterating (`python` is the package's smoke test, a second HiGHS build). Without the venv above they are **not registered at all** and `ctest` reports green having linted nothing, which is what `-DMIP_HEURISTICS_REQUIRE_LINT=ON` exists to prevent. The versions above are part of the contract: clang-format's output changes between major releases, so a different major fails the gate.
 
 Git hooks live in `.githooks/`, installed by [wcp](https://github.com/spoorendonk/wcp) (Conventional Commits on `commit-msg`; a clang-format and ruff check on `pre-commit`; linear history, a review receipt, then a clean build and the full suite in a fresh worktree on `pre-push`). `cmake -B build` points `core.hooksPath` at them when this is the top-level project; by hand it is `git config core.hooksPath .githooks`.
 

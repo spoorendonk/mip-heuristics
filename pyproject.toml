@@ -1,11 +1,48 @@
-# This is a C++ library; the Python here is its benchmark harness and build
-# scripts, never built or installed (`package = false`).  The `[project]` table
-# exists for `requires-python`, without which uv warns on every `uv run` and
-# writes a lock that follows the local interpreter.
+# Two things share this file.  It is the `mip-heuristics` Python package
+# (#364): highspy's bindings built from the patched HiGHS and installed as
+# `mip_heuristics`, by scikit-build-core through the root CMakeLists.txt with
+# `MIP_HEURISTICS_PYTHON` on (`pip install .`, or from the git URL).  And it
+# is the development environment uv sets up, the benchmark harness's and the
+# gates' toolchain, where the package itself is never built (`package =
+# false` below): `uv sync` compiles nothing.
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.13", "setuptools-scm>=8"]
+build-backend = "scikit_build_core.build"
+
 [project]
-name = "mip-heuristics-dev"
-version = "0"
+name = "mip-heuristics"
+dynamic = ["version"]
+description = "HiGHS with presolve-phase primal heuristics, as highspy's Python API"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+[project.urls]
+"Source Code" = "https://github.com/spoorendonk/mip-heuristics"
+"Bug Tracker" = "https://github.com/spoorendonk/mip-heuristics/issues"
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.version = ">=3.25"
+cmake.build-type = "Release"
+# options.py; the highspy half is installed by cmake/Python.cmake into the
+# same directory, under the one component installed here.
+wheel.packages = ["python/mip_heuristics"]
+install.components = ["mip_heuristics"]
+# From the git tags, so it cannot fall behind a release the way a version
+# kept by hand would.
+metadata.version.provider = "scikit_build_core.metadata.setuptools_scm"
+
+[tool.scikit-build.cmake.define]
+MIP_HEURISTICS_PYTHON = "ON"
+MIP_HEURISTICS_BUILD_TESTS = "OFF"
+MIP_HEURISTICS_INSTALL_GIT_HOOKS = "OFF"
+
+# A source tree with no git history (an archive download) still builds.
+[tool.setuptools_scm]
+fallback_version = "0+unknown"
 
 # The whole Python toolchain, so `uv sync` is the setup, and the `uv run` in
 # pre-commit installs the same set into a clone that never ran it.  The clang
@@ -32,7 +69,8 @@ docs = [
 ]
 
 # docs too, so that `uv sync` keeps the venv able to run the docs_build test
-# rather than removing its packages.
+# rather than removing its packages.  `package = false`: see the top of the
+# file; the package's smoke test builds it in a venv of its own.
 [tool.uv]
 package = false
 default-groups = ["dev", "docs"]
@@ -88,10 +126,15 @@ ignore = [
 ]
 
 [tool.mypy]
-files = ["bench", "cmake"]
+files = ["bench", "cmake", "python"]
 # pre-commit runs `mypy .`, which ignores `files` and walks the tree: keep it
 # out of the build trees, whose `_deps` hold HiGHS's and Catch2's own Python.
 exclude = ['^build', '^dist/']
+
+# The package's highspy half exists only in an installed wheel (#364).
+[[tool.mypy.overrides]]
+module = ["mip_heuristics", "mip_heuristics.*"]
+ignore_missing_imports = true
 
 # Optional at runtime: `generate_survival_plot` skips the plot without it.
 [[tool.mypy.overrides]]
