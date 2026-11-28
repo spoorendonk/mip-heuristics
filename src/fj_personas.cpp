@@ -41,6 +41,9 @@
 // - Above `kPersonaNnzLimit` every lane is seeded (`lane_persona`); cuOpt
 //   gates only its lock, covering and exact-k steps by `start_nnz_limit`, so
 //   its anchor repair and ordinal midpoint still run on such a model.
+// - No `cap_integer_domains` / `clamp_start_magnitude` (cuOpt's ±1e7 on
+//   integer domains and on every start), so a lock step can send a column
+//   to a far finite bound (#379).
 
 void StartBudget::poll() {
     next_poll_ = effort_ + kStartPollEffort;
