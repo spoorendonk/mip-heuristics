@@ -67,8 +67,15 @@ enum class FjPersona : uint8_t {
     kSeeded,
     // cuOpt's `apply_greedy_covering_start` on the plain start.
     kCovering,
-    // cuOpt's `apply_exact_k_start`, then the covering start (cuOpt's lane 8).
+    // cuOpt's `apply_exact_k_start`, then the covering start: lane 8's
+    // construction-time starts, alone when its precedence start does not
+    // apply.
     kExactK,
+    // Lane 8 (#370): its construction-time starts as `lane_persona` would
+    // pick them without this one (exact-k then covering, covering, or none),
+    // then cuOpt's `apply_precedence_completion_start`, which cuOpt runs
+    // after them, on the lane's own worker.
+    kPrecedence,
     // cuOpt's `apply_structural_completion_start` (#369; lanes 1 and 9): the
     // lock-weighted start, the exact-k start, the covering start, then
     // `anchor_repair`.
@@ -103,6 +110,18 @@ inline constexpr HighsInt kOrdinalMinWidth = 3;
 inline constexpr size_t kOrdinalMinGroups = 16;
 inline constexpr int64_t kOrdinalCoverNum = 3;
 inline constexpr int64_t kOrdinalCoverDen = 4;
+// The precedence start's gate (cuOpt's `precedence_lower_num` / `_den`): at
+// least `kPrecedenceLowerNum / kPrecedenceLowerDen` of the rows have a finite
+// lower side and no upper one.
+inline constexpr int64_t kPrecedenceLowerNum = 9;
+inline constexpr int64_t kPrecedenceLowerDen = 10;
+// cuOpt's `precedence_passes`.
+inline constexpr int kPrecedencePasses = 24;
+// The precedence start's own cap, in effort units of its charge, standing in
+// for cuOpt's `precedence_budget_s` of 0.05 s: about a 0.05 s sweep of a
+// row-wise matrix at some 4e8 entries a second.  Reaching it ends the start
+// as cuOpt's clock does; the deadline still cuts it as any step's.
+inline constexpr size_t kPrecedenceEffortCap = 20'000'000;
 
 // cuOpt's lane count.  cuOpt runs at most 16 lanes and numbers no lane past
 // 15; FJ here may have more slots, and they wrap to lane `slot % 16`, so
@@ -116,20 +135,20 @@ constexpr size_t lane_of(size_t slot) {
 // The start persona of each lane, as cuOpt's lanes start in its solver
 // (`apply_lane_diversification`'s start switch and the lane tests after
 // it), in its order: the completion on lanes 1 and 9, covering on lanes 3
-// and 10, exact-k then covering on lane 8, covering then the completion
-// then covering on lane 11, ambiguous lock then covering then the
-// completion on lane 12, the completion then the ordinal midpoint on lane
-// 15.  Lane 4's case runs only without an LP start, and cuOpt's lane 4
-// always sets one (a no-op there: its lanes carry no LP, #377), so it has
-// none; lane 12 shares that case and sets none.  The other lanes' starts
-// are not ported yet (#312's sub-issues) and stay seeded; lane 0 is vanilla
-// FJ.
+// and 10, exact-k then covering then the precedence start on lane 8 (the
+// last on its worker, #370), covering then the completion then covering on
+// lane 11, ambiguous lock then covering then the completion on lane 12, the
+// completion then the ordinal midpoint on lane 15.  cuOpt's lane 0 also
+// takes the precedence start; lane 0 is vanilla here.  Lane 4's case runs only without an LP start,
+// and cuOpt's lane 4 always sets one (a no-op there: its lanes carry no LP, #377), so it has none;
+// lane 12 shares that case and sets none.  The other lanes' starts are not ported yet (#312's
+// sub-issues) and stay seeded; lane 0 is vanilla FJ.
 inline constexpr std::array<FjPersona, kLanePeriod> kLanePersonas = [] {
     std::array<FjPersona, kLanePeriod> lanes{};
     lanes.fill(FjPersona::kSeeded);
     lanes[1] = FjPersona::kCompletion;
     lanes[3] = FjPersona::kCovering;
-    lanes[8] = FjPersona::kExactK;
+    lanes[8] = FjPersona::kPrecedence;
     lanes[9] = FjPersona::kCompletion;
     lanes[10] = FjPersona::kCovering;
     lanes[11] = FjPersona::kCoveringCompletion;
@@ -142,7 +161,8 @@ inline constexpr std::array<FjPersona, kLanePeriod> kLanePersonas = [] {
 // it — covering when a uniform binary row binds from below
 // (`RowStructure::lower_bound_rows`); exact-k when an exact-k row with
 // `k >= 1` exists, else the covering start it is followed by, if that is
-// supported — and seeded otherwise.  The completion personas always apply:
+// supported; the precedence persona when `precedence_start_applies`, else
+// the exact-k choice — and seeded otherwise.  The completion personas always apply:
 // their lock-weighted (or ambiguous-lock) step overwrites the start
 // whatever the rows.  All seeded above `kPersonaNnzLimit`.
 FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot);
@@ -338,7 +358,8 @@ inline double fj_clamped_start(double lower, double upper, double value) {
 // Rewrite `start` (empty: the bound start) for `persona`, its steps in
 // cuOpt's order.  The covering, exact-k and anchor-repair steps keep their
 // result only if it leaves fewer violated rows than they found, as cuOpt's
-// do; the lock-weighted, ambiguous-lock and ordinal-midpoint steps overwrite
+// do, and the precedence step only if it improves by its own test; the
+// lock-weighted, ambiguous-lock and ordinal-midpoint steps overwrite
 // the start unconditionally, as cuOpt's do.  `seed` is the slot's (its
 // first worker's), read by the ambiguous-lock step only.  Charged to
 // `budget`; a deadline already passed returns `start` as it came.  Reads the
@@ -391,6 +412,24 @@ bool structural_completion_start(const ProblemView& problem, const RowStructure&
 // or more.  Unconditional past that gate.
 bool ordinal_midpoint_start(const ProblemView& problem, std::span<const ExactKRow> rows,
                             std::vector<double>& x, StartBudget& budget);
+// Whether cuOpt's precedence start runs on a model of `structure`:
+// `kPrecedenceLowerDen * lower_only_rows >= kPrecedenceLowerNum * rows`, in
+// integer arithmetic as cuOpt's, on a model with rows (cuOpt's passes one
+// without, where the start is a no-op).
+bool precedence_start_applies(const RowStructure& structure);
+// cuOpt's `apply_precedence_completion_start`, when
+// `precedence_start_applies`: up to `kPrecedencePasses` passes over the
+// rows; in each, every lower-only row violated by more than `feastol` with
+// exactly one positive coefficient on a continuous column (the head), in
+// row order, raises the head by its deficit over that coefficient, capped
+// at the head's upper bound, and the activities follow it.  The best pass,
+// by fewer violated rows then less total violation, is kept only if it
+// beats `x` by the same test.  Passes stop at a pass that changes nothing,
+// at a point with no violated row, or once the step has charged
+// `kPrecedenceEffortCap`, which ends the pass in progress and keeps the
+// best as cuOpt's clock does.
+bool precedence_completion_start(const ProblemView& problem, const RowStructure& structure,
+                                 std::vector<double>& x, StartBudget& budget);
 
 // cuOpt's LP start (#217): `cpu/setup/lp.cpp` `apply_lp_rounded_start`,
 // whose pump (`cpu/search/fp.cpp` `run_cpu_feasibility_pump`) runs only

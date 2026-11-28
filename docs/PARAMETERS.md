@@ -2548,18 +2548,35 @@ the reference local searches' restarts can be measured (#201).
 
 ---
 
-## FJ Personas (issues #206, #365, #369)
+## FJ Personas (issues #206, #365, #369, #370)
 
 FJ's lane table, after cuOpt's CPU FJ portfolio
 (`feasibility_jump/cpu/portfolio.cpp`, `apply_lane_diversification`;
 starts in `cpu/starts/covering.cpp`, `cpu/starts/cardinality.cpp`,
-`cpu/starts/affine.cpp` and `cpu/setup/bounds.cpp`). FJ slot `s` is
+`cpu/starts/affine.cpp`, `cpu/starts/chain.cpp` and `cpu/setup/bounds.cpp`). FJ slot `s` is
 cuOpt's lane `s % kLanePeriod` (`lane_of`), in the presolve chain and in a
 long-lived slot alike, and its first worker starts as that lane does. The
 lanes' start personas are `kLanePersonas`: the covering start on lanes 3
 and 10, when a covering, partitioning, `= k` or `>= k` row exists; the
 exact-k start then the covering start on lane 8, when an exact-k row with
 `k >= 1` exists, else the covering start alone if that is supported.
+
+The precedence start (#370; cuOpt's `apply_precedence_completion_start`,
+`precedence_completion_start`) follows lane 8's starts when at least
+`kPrecedenceLowerNum / kPrecedenceLowerDen` of the rows have a finite lower
+side and no upper one (`precedence_start_applies`); lane 8 then takes the
+`kPrecedence` persona, and otherwise the choice above. cuOpt builds lane
+8's exact-k and covering starts with the portfolio and runs the precedence
+start first thing on the lane's own worker, so after them; that order is
+kept. In up to `kPrecedencePasses` passes over the rows in order, each
+lower-only row short by more than `feastol` whose one positive coefficient
+on a continuous column belongs to its head raises the head by the deficit
+over that coefficient, capped at the head's upper bound; the row
+activities follow each raise. The best pass, by fewer violated rows then
+less total violation, is kept only if it beats the start it was given by
+that test. It stops at a pass that changes nothing, at a point with no
+violated row, or at `kPrecedenceEffortCap`. cuOpt's lane 0 also takes it;
+lane 0 is vanilla FJ here.
 
 The structural completion (#369; cuOpt's
 `apply_structural_completion_start`) is the lock-weighted start
@@ -2628,7 +2645,11 @@ lane is seeded, where cuOpt gates only its lock, covering and exact-k
 steps by size and still runs its anchor repair and ordinal midpoint. No
 `cap_integer_domains` or `clamp_start_magnitude` (cuOpt's ±1e7 on integer
 domains and on every start), so a lock step can send a column to a far
-finite bound (#379).
+finite bound (#379). The precedence start stops at `kPrecedenceEffortCap`
+units of its own charge, read at every row, where cuOpt reads a 0.05 s
+clock every 512 rows; its gate reads `detect_structure`'s row count, and a
+model with no rows, which cuOpt's gate passes, stays seeded on lane 8.
+cuOpt's `low_latency` mode, which turns it off, has no counterpart here.
 
 ### `mip_heuristic_fj_personas` — FJ's lane table
 
@@ -2643,8 +2664,8 @@ finite bound (#379).
 ### `kLanePersonas`
 
 - **File**: `src/fj_personas.h`
-- **Default**: covering on lanes 3 and 10; exact-k (then covering) on lane
-  8; the completion on lanes 1 and 9; covering, completion, covering on
+- **Default**: covering on lanes 3 and 10; exact-k (then covering), then
+  the precedence start, on lane 8; the completion on lanes 1 and 9; covering, completion, covering on
   lane 11; ambiguous lock, covering, completion on lane 12; completion,
   ordinal midpoint on lane 15; seeded elsewhere
 - **Meaning**: each lane's start persona, cuOpt's
@@ -2710,6 +2731,33 @@ finite bound (#379).
   rows of at least `kOrdinalMinWidth` members that share no column and have
   one member at 1, at least `kOrdinalMinGroups` of them, holding at least
   `kOrdinalCoverNum / kOrdinalCoverDen` of the binary columns.
+
+### `kPrecedenceLowerNum`, `kPrecedenceLowerDen`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `9`, `10`
+- **Meaning**: cuOpt's `precedence_lower_num` / `precedence_lower_den`: the
+  precedence start runs when `den * lower_only_rows >= num * rows`, in
+  integer arithmetic, on a model with rows.
+
+### `kPrecedencePasses`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `24`
+- **Meaning**: cuOpt's `precedence_passes`: passes of the precedence start
+  over the rows.
+
+### `kPrecedenceEffortCap`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `20'000'000`
+- **Meaning**: the precedence start's own cap, in effort units of its own
+  charge, in place of cuOpt's `precedence_budget_s` of 0.05 s. **Reading
+  taken**: about a 0.05 s sweep of a row-wise matrix at some 4e8 entries a
+  second, an estimate rather than a measurement; an effort cap keeps the
+  start reproducible. Reaching it ends the pass in progress and keeps the
+  best pass, as cuOpt's clock does; the solve's deadline still cuts it as
+  any step (#326), and then it keeps its input.
 
 ### `kStartPollEffort`
 

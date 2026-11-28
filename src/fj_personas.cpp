@@ -41,6 +41,14 @@
 // - Above `kPersonaNnzLimit` every lane is seeded (`lane_persona`); cuOpt
 //   gates only its lock, covering and exact-k steps by `start_nnz_limit`, so
 //   its anchor repair and ordinal midpoint still run on such a model.
+// - The precedence start (`cpu/starts/chain.cpp`, #370) stops at
+//   `kPrecedenceEffortCap` units of its own charge, read at every row,
+//   where cuOpt reads a 0.05 s clock every 512 rows; reaching it ends the
+//   pass and keeps the best pass, as cuOpt's clock does.  Its gate counts
+//   `detect_structure`'s rows, so it is evaluated once per dispatch, and
+//   `lane_persona` seeds lane 8 rather than run it where the gate fails and
+//   the lane has no other start.  cuOpt's `low_latency` mode, which turns
+//   it off, has no counterpart here.
 // - No `cap_integer_domains` / `clamp_start_magnitude` (cuOpt's ±1e7 on
 //   integer domains and on every start), so a lock step can send a column
 //   to a far finite bound (#379).
@@ -312,6 +320,49 @@ bool is_lone_one_hot(const ProblemView& problem, HighsInt row, HighsInt group,
     return selected == 1;
 }
 
+// A point's rows violated by more than `feastol` and their total violation,
+// cuOpt's `recompute_lhs` count and `total_violations`; the activities are
+// left in `activity`.  A deadline cut leaves them partial; the caller checks
+// `budget.expired()`.
+struct RowViolations {
+    HighsInt count = 0;
+    double total = 0.0;
+};
+
+RowViolations evaluate_rows(const ProblemView& problem, const std::vector<double>& x,
+                            std::vector<double>& activity, StartBudget& budget) {
+    RowViolations out;
+    for (HighsInt row = 0; row < problem.nrow; ++row) {
+        if (budget.charge(static_cast<size_t>(row_width(problem, row)) + 1)) {
+            break;
+        }
+        activity[row] = row_activity(problem, row, x);
+        const double lower = (*problem.row_lower)[row];
+        const double upper = (*problem.row_upper)[row];
+        if (is_row_violated(activity[row], lower, upper, problem.feastol)) {
+            ++out.count;
+            out.total += row_violation(activity[row], lower, upper);
+        }
+    }
+    return out;
+}
+
+// cuOpt's precedence test: fewer violated rows, then less violation.
+bool fewer_violations(const RowViolations& a, const RowViolations& b) {
+    return a.count < b.count || (a.count == b.count && a.total < b.total);
+}
+
+// Lane 8's construction-time starts as `lane_persona` picks them: exact-k
+// (then covering) when an exact-k row with `k >= 1` exists, else covering
+// when it is supported, else none.
+FjPersona exact_k_persona(const RowStructure& structure) {
+    // A `k = 0` row only re-fixes what the bound start already has at zero.
+    if (std::ranges::any_of(structure.exact_k, [](const ExactKRow& r) { return r.k >= 1; })) {
+        return FjPersona::kExactK;
+    }
+    return structure.lower_bound_rows > 0 ? FjPersona::kCovering : FjPersona::kSeeded;
+}
+
 }  // namespace
 
 HighsInt count_violated_rows(const ProblemView& problem, const std::vector<double>& x,
@@ -532,6 +583,134 @@ bool ordinal_midpoint_start(const ProblemView& problem, std::span<const ExactKRo
     return true;
 }
 
+bool precedence_start_applies(const RowStructure& structure) {
+    // `detect_structure` gives every row exactly one kind.  cuOpt's gate
+    // also passes a model with no rows, where the start can change nothing:
+    // that one stays seeded here.
+    const int64_t rows =
+        std::accumulate(structure.count.begin(), structure.count.end(), int64_t{0});
+    return rows > 0 &&
+           kPrecedenceLowerDen * int64_t{structure.lower_only_rows} >= kPrecedenceLowerNum * rows;
+}
+
+namespace {
+
+// A precedence row's head: its one positive coefficient on a continuous
+// column.
+struct Head {
+    HighsInt col;
+    double coeff;
+};
+
+// The head of `row`, or nothing for a row with none or several, which the
+// precedence start leaves to the search.
+std::optional<Head> precedence_head(const ProblemView& problem, HighsInt row) {
+    std::optional<Head> head;
+    for (HighsInt p = (*problem.ar_start)[row]; p < (*problem.ar_start)[row + 1]; ++p) {
+        const HighsInt var = (*problem.ar_index)[p];
+        const double coeff = (*problem.ar_value)[p];
+        if (coeff <= 0.0 || is_integer(*problem.integrality, var)) {
+            continue;
+        }
+        if (head) {
+            return std::nullopt;
+        }
+        head = Head{.col = var, .coeff = coeff};
+    }
+    return head;
+}
+
+// Raise `head` of a row short by `deficit` by the deficit over its
+// coefficient, capped at its upper bound, `activity` following through its
+// column; whether it moved.
+bool raise_head(const ProblemView& problem, Head head, double deficit, std::vector<double>& x,
+                std::vector<double>& activity, StartBudget& budget) {
+    const double old_val = x[head.col];
+    const double new_val =
+        std::min((*problem.col_upper)[head.col], old_val + (deficit / head.coeff));
+    const double delta = new_val - old_val;
+    if (!(delta > 0.0) || !std::isfinite(new_val)) {
+        return false;
+    }
+    x[head.col] = new_val;
+    const CscMatrix& csc = *problem.csc;
+    const HighsInt col_begin = csc.col_start[head.col];
+    const HighsInt col_end = csc.col_start[head.col + 1];
+    budget.charge(static_cast<size_t>(col_end - col_begin));
+    for (HighsInt q = col_begin; q < col_end; ++q) {
+        activity[csc.col_row[q]] += csc.col_val[q] * delta;
+    }
+    return true;
+}
+
+// One pass of the precedence start over the rows in order, until `budget`
+// has charged `cap_at` (cuOpt reads its clock every 512 rows; the cap is
+// read at every row).  `activity` follows every raise of the pass, as
+// cuOpt's `h_lhs`.  Whether a head moved; the caller checks the deadline.
+bool precedence_pass(const ProblemView& problem, std::vector<double>& x,
+                     std::vector<double>& activity, StartBudget& budget, size_t cap_at) {
+    bool changed = false;
+    for (HighsInt row = 0; row < problem.nrow && budget.effort() < cap_at; ++row) {
+        if (budget.charge(1)) {
+            break;
+        }
+        const double lower = (*problem.row_lower)[row];
+        if (!std::isfinite(lower) || std::isfinite((*problem.row_upper)[row])) {
+            continue;
+        }
+        const double deficit = lower - activity[row];
+        if (deficit <= problem.feastol) {
+            continue;
+        }
+        budget.charge(static_cast<size_t>(row_width(problem, row)));
+        const std::optional<Head> head = precedence_head(problem, row);
+        changed = (head && raise_head(problem, *head, deficit, x, activity, budget)) || changed;
+    }
+    return changed;
+}
+
+}  // namespace
+
+bool precedence_completion_start(const ProblemView& problem, const RowStructure& structure,
+                                 std::vector<double>& x, StartBudget& budget) {
+    if (!precedence_start_applies(structure)) {
+        return false;
+    }
+    const size_t cap_at = budget.effort() + kPrecedenceEffortCap;
+    std::vector<double> activity(static_cast<size_t>(problem.nrow));
+    RowViolations best_violations = evaluate_rows(problem, x, activity, budget);
+    if (budget.expired()) {
+        return false;
+    }
+    std::vector<double> current = x;
+    // Empty until a pass beats the start it was given.
+    std::vector<double> best;
+    for (int pass = 0; pass < kPrecedencePasses; ++pass) {
+        const bool changed = precedence_pass(problem, current, activity, budget, cap_at);
+        // cuOpt's `recompute_lhs` after each pass.
+        const RowViolations after = evaluate_rows(problem, current, activity, budget);
+        if (budget.expired()) {
+            return false;
+        }
+        if (fewer_violations(after, best_violations)) {
+            best_violations = after;
+            best = current;
+            budget.charge(static_cast<size_t>(problem.ncol));
+            if (after.count == 0) {
+                break;
+            }
+        }
+        if (!changed || budget.effort() >= cap_at) {
+            break;
+        }
+    }
+    if (best.empty()) {
+        return false;
+    }
+    x = std::move(best);
+    return true;
+}
+
 FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot) {
     const FjPersona persona = kLanePersonas[lane_of(slot)];
     if (nnz > kPersonaNnzLimit) {
@@ -545,12 +724,10 @@ FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot) {
         case FjPersona::kCovering:
             return covering;
         case FjPersona::kExactK:
-            // A `k = 0` row only re-fixes what the bound start already has
-            // at zero.
-            return std::ranges::any_of(structure.exact_k,
-                                       [](const ExactKRow& r) { return r.k >= 1; })
-                       ? FjPersona::kExactK
-                       : covering;
+            return exact_k_persona(structure);
+        case FjPersona::kPrecedence:
+            return precedence_start_applies(structure) ? FjPersona::kPrecedence
+                                                       : exact_k_persona(structure);
         case FjPersona::kCompletion:
         case FjPersona::kCoveringCompletion:
         case FjPersona::kAmbiguousLock:
@@ -700,6 +877,20 @@ void apply_persona(FjPersona persona, const ProblemView& problem, const RowStruc
             exact_k_start(problem, structure.exact_k, start, budget);
             greedy_covering_start(problem, start, budget);
             break;
+        case FjPersona::kPrecedence: {
+            // cuOpt builds lane 8's exact-k and covering starts with the
+            // portfolio, and its precedence start on the lane's own worker,
+            // after them.
+            const FjPersona construction = exact_k_persona(structure);
+            if (construction == FjPersona::kExactK) {
+                exact_k_start(problem, structure.exact_k, start, budget);
+            }
+            if (construction != FjPersona::kSeeded) {
+                greedy_covering_start(problem, start, budget);
+            }
+            precedence_completion_start(problem, structure, start, budget);
+            break;
+        }
         case FjPersona::kCompletion:
             structural_completion_start(problem, structure, start, budget);
             break;

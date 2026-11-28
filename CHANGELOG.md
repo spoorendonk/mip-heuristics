@@ -118,6 +118,14 @@ linked from each entry.
   lane 5 (and lane 9 of an extreme hub) skips very high-degree columns at
   random. The exchange's members (`mip_heuristic_fj_exchange`) respect the
   tabu on those lanes. A default run is unchanged: the option stays off.
+- **FJ's lane 8 gains cuOpt's precedence completion start** (#370, part of
+  #312): with `mip_heuristic_fj_personas` on and at least nine rows in ten
+  bounded from below only, lane 8 follows its exact-k and covering starts
+  with up to 24 passes that raise each violated row's one positive
+  continuous column, kept only if fewer rows (or less violation) remain;
+  capped by effort (`kPrecedenceEffortCap`), not cuOpt's 0.05 s clock.
+  `[FjPersonas]` gains `slots_precedence=`. A default run is unchanged: the
+  option stays off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper

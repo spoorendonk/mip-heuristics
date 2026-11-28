@@ -91,6 +91,7 @@ RowStructure detect_structure(const ProblemView& problem) {
         const bool has_lower = std::isfinite(lower);
         const bool has_upper = std::isfinite(upper);
         const bool equality = has_lower && has_upper && std::abs(lower - upper) <= kExactKTol;
+        out.lower_only_rows += static_cast<HighsInt>(has_lower && !has_upper);
 
         // A singleton or empty row is a bound, not structure.
         if (width < 2) {

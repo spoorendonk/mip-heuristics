@@ -84,9 +84,10 @@ HighsLp chain_cover() {
 }
 
 // Every persona that builds a start.
-constexpr std::array kStartPersonas = {FjPersona::kCovering,      FjPersona::kExactK,
-                                       FjPersona::kCompletion,    FjPersona::kCoveringCompletion,
-                                       FjPersona::kAmbiguousLock, FjPersona::kOrdinalMidpoint};
+constexpr std::array kStartPersonas = {FjPersona::kCovering,           FjPersona::kExactK,
+                                       FjPersona::kPrecedence,         FjPersona::kCompletion,
+                                       FjPersona::kCoveringCompletion, FjPersona::kAmbiguousLock,
+                                       FjPersona::kOrdinalMidpoint};
 
 }  // namespace
 
@@ -124,6 +125,8 @@ TEST_CASE("personas: every row kind is detected", "[core][fj_personas]") {
     // Partitioning, covering and the `= 4` row bind from below; packing and
     // the `<= 2` row do not.
     CHECK(structure.lower_bound_rows == 3);
+    // Covering, the general `>= 2` row and the `>= 0` one have no upper side.
+    CHECK(structure.lower_only_rows == 3);
     REQUIRE(structure.exact_k.size() == 2);
     CHECK(structure.exact_k[0].row == 0);
     CHECK(structure.exact_k[0].k == 1);
@@ -258,6 +261,9 @@ TEST_CASE("personas: a start past the deadline returns at once, unchanged", "[co
     CHECK_FALSE(ambiguous_lock_start(s.problem, rng, x, budget));
     CHECK_FALSE(anchor_repair(s.problem, x, budget));
     CHECK_FALSE(structural_completion_start(s.problem, structure, x, budget));
+    // The chain cover's rows are all lower-only: only the deadline stops it.
+    REQUIRE(precedence_start_applies(structure));
+    CHECK_FALSE(precedence_completion_start(s.problem, structure, x, budget));
     CHECK(x == zeros);
     // chain_cover has no exact-k rows, so the exact-k step is cut on a model
     // that has them, or it would stop at its empty-rows exit instead (the
@@ -462,8 +468,27 @@ TEST_CASE("personas: each lane takes its persona as far as the structure support
     RowStructure exact;
     exact.exact_k.push_back({0, 1});
     CHECK(lane_personas(exact, 10) == on_lanes({{8, P::kExactK}}));
+
+    // Nine rows in ten lower-only: lane 8 takes the precedence start (#370),
+    // whatever else the model has; one fewer and it falls back.
+    RowStructure precedence;
+    precedence.count[static_cast<size_t>(RowKind::kGeneral)] = 10;
+    precedence.lower_only_rows = 9;
+    CHECK(lane_personas(precedence, 10) == on_lanes({{8, P::kPrecedence}}));
+    RowStructure precedence_cover = cover;
+    precedence_cover.count[static_cast<size_t>(RowKind::kGeneral)] = 7;
+    precedence_cover.lower_only_rows = 9;
+    CHECK(lane_personas(precedence_cover, 10) ==
+          on_lanes({{3, P::kCovering}, {8, P::kPrecedence}, {10, P::kCovering}}));
+    precedence.lower_only_rows = 8;
+    CHECK(lane_personas(precedence, 10) == on_lanes({}));
+    precedence_cover.lower_only_rows = 8;
+    CHECK(lane_personas(precedence_cover, 10) == covering);
     // Above the limit every lane is seeded, the completion lanes too.
     CHECK(lane_personas(both, kPersonaNnzLimit + 1) ==
+          std::vector<FjPersona>(2 * kLanePeriod, P::kSeeded));
+    precedence.lower_only_rows = 10;
+    CHECK(lane_personas(precedence, kPersonaNnzLimit + 1) ==
           std::vector<FjPersona>(2 * kLanePeriod, P::kSeeded));
 }
 
@@ -915,4 +940,219 @@ TEST_CASE("personas: an ordinal midpoint past the deadline writes nothing", "[co
     CHECK_FALSE(ordinal_midpoint_start(s.problem, structure.exact_k, x, budget));
     CHECK(budget.expired());
     CHECK(x == before);
+}
+
+// ── The precedence start (#370) ──
+
+namespace {
+
+// `n` rows `s[i+1] - s[i] >= 1` over continuous `s[0..n]` in `[0, upper]`,
+// listed from `i = n - 1` down to 0, so each pass of the precedence start
+// carries the repair one row further down the chain.  Built column-wise
+// directly: `model` is quadratic in the size.
+HighsLp reverse_chain(HighsInt n, double upper) {
+    HighsLp lp;
+    lp.num_col_ = n + 1;
+    lp.num_row_ = n;
+    lp.col_cost_.assign(static_cast<size_t>(n) + 1, 0.0);
+    lp.col_lower_.assign(static_cast<size_t>(n) + 1, 0.0);
+    lp.col_upper_.assign(static_cast<size_t>(n) + 1, upper);
+    lp.integrality_.assign(static_cast<size_t>(n) + 1, HighsVarType::kContinuous);
+    lp.row_lower_.assign(static_cast<size_t>(n), 1.0);
+    lp.row_upper_.assign(static_cast<size_t>(n), kHighsInf);
+    lp.a_matrix_.format_ = MatrixFormat::kColwise;
+    lp.a_matrix_.num_col_ = lp.num_col_;
+    lp.a_matrix_.num_row_ = lp.num_row_;
+    lp.a_matrix_.start_.assign(1, 0);
+    // Row `n - 1 - i` is link `i`: column `j` is `-1` in link `j` and `+1`
+    // in link `j - 1`, in increasing row order.
+    for (HighsInt j = 0; j <= n; ++j) {
+        if (j < n) {
+            lp.a_matrix_.index_.push_back(n - 1 - j);
+            lp.a_matrix_.value_.push_back(-1.0);
+        }
+        if (j > 0) {
+            lp.a_matrix_.index_.push_back(n - j);
+            lp.a_matrix_.value_.push_back(1.0);
+        }
+        lp.a_matrix_.start_.push_back(static_cast<HighsInt>(lp.a_matrix_.index_.size()));
+    }
+    return lp;
+}
+
+// Continuous `s0..s3` in `[0, s3_upper]` (only `s3` capped), integer `i4`
+// in `[0, 10]`: `s3 - s2 >= 4`, `s2 - s1 >= 2`, `s1 - s0 >= 3` in that
+// order, then `s0 + s1 >= 100` (two heads) and `i4 - s0 >= 1` (no
+// continuous head), which the start leaves alone.
+HighsLp schedule(double s3_upper) {
+    using V = HighsVarType;
+    return model({V::kContinuous, V::kContinuous, V::kContinuous, V::kContinuous, V::kInteger},
+                 {100, 100, 100, s3_upper, 10},
+                 {{4, kHighsInf, {{3, 1}, {2, -1}}},
+                  {2, kHighsInf, {{2, 1}, {1, -1}}},
+                  {3, kHighsInf, {{1, 1}, {0, -1}}},
+                  {100, kHighsInf, {{0, 1}, {1, 1}}},
+                  {1, kHighsInf, {{4, 1}, {0, -1}}}});
+}
+
+std::vector<double> precedence_start(const Setup& s, std::vector<double> x) {
+    const RowStructure structure = detect_structure(s.problem);
+    StartBudget budget(s.exec);
+    precedence_completion_start(s.problem, structure, x, budget);
+    return x;
+}
+
+}  // namespace
+
+TEST_CASE("personas: the precedence start raises each row's continuous head, pass after pass",
+          "[core][fj_personas]") {
+    // From zeros: pass 1 sets s3 = 4, s2 = 2, s1 = 3; pass 2 s3 = 6, s2 = 5;
+    // pass 3 s3 = 9.  Pass 4 changes nothing and ends it, with the two rows
+    // it cannot repair still violated: two of five, kept over five.
+    const HighsLp lp = schedule(100);
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    REQUIRE(precedence_start_applies(structure));
+    std::vector<double> x(5, 0.0);
+    StartBudget budget(s.exec);
+    REQUIRE(precedence_completion_start(s.problem, structure, x, budget));
+    CHECK(x == std::vector<double>{0, 3, 5, 9, 0});
+    CHECK(count_violated_rows(s.problem, x, budget) == 2);
+
+    // Lane 8 takes it, and with no exact-k or covering row to build first,
+    // the persona is the step alone on the bound start.
+    CHECK(lane_persona(structure, s.problem.nnz, 8) == FjPersona::kPrecedence);
+    CHECK(lane_persona(structure, s.problem.nnz, 24) == FjPersona::kPrecedence);
+    std::vector<double> start;
+    StartBudget persona_budget(s.exec);
+    apply_persona(FjPersona::kPrecedence, s.problem, structure, 0, start, persona_budget);
+    CHECK(start == std::vector<double>{0, 3, 5, 9, 0});
+}
+
+TEST_CASE("personas: the precedence start stops at the head's bound and keeps only a gain",
+          "[core][fj_personas]") {
+    Highs highs;
+    // s3 <= 7: pass 3 saturates it and pass 4 cannot move it, so the first
+    // row stays short by 2, and that is still fewer violated rows.
+    const HighsLp capped = schedule(7);
+    const Setup c(capped, highs.getOptions().log_options);
+    CHECK(precedence_start(c, std::vector<double>(5, 0.0)) == std::vector<double>{0, 3, 5, 7, 0});
+
+    // s1 - s0 >= 3 then -s1 >= `bound`: raising s1 to 3 breaks the second
+    // row, which has no positive continuous head.
+    const auto two_rows = [](double bound) {
+        return model({HighsVarType::kContinuous, HighsVarType::kContinuous}, {100, 100},
+                     {{3, kHighsInf, {{1, 1}, {0, -1}}}, {bound, kHighsInf, {{1, -1}}}});
+    };
+    // -s1 >= 0: one row short by 3 either way, no gain, the anchor kept.
+    const HighsLp tie = two_rows(0);
+    const Setup t(tie, highs.getOptions().log_options);
+    CHECK(precedence_start(t, {0, 0}) == std::vector<double>{0, 0});
+    // -s1 >= -1: one row short by 2 instead of 3, less violation, kept.
+    const HighsLp gain = two_rows(-1);
+    const Setup g(gain, highs.getOptions().log_options);
+    CHECK(precedence_start(g, {0, 0}) == std::vector<double>{0, 3});
+
+    // Three rows of four lower-only: below nine in ten, no start.
+    using V = HighsVarType;
+    const HighsLp gated = model({V::kContinuous, V::kContinuous, V::kContinuous, V::kContinuous},
+                                {100, 100, 100, 100},
+                                {{1, kHighsInf, {{3, 1}, {2, -1}}},
+                                 {1, kHighsInf, {{2, 1}, {1, -1}}},
+                                 {1, kHighsInf, {{1, 1}, {0, -1}}},
+                                 {-kHighsInf, 50, {{0, 1}}}});
+    const Setup gs(gated, highs.getOptions().log_options);
+    const RowStructure gated_structure = detect_structure(gs.problem);
+    CHECK(gated_structure.lower_only_rows == 3);
+    CHECK_FALSE(precedence_start_applies(gated_structure));
+    CHECK(precedence_start(gs, std::vector<double>(4, 0.0)) == std::vector<double>(4, 0.0));
+}
+
+TEST_CASE("personas: the precedence start runs at most cuOpt's passes", "[core][fj_personas]") {
+    // Pass p carries the chain one link further, so after `kPrecedencePasses`
+    // column j stands at min(j, passes), with links past them still short.
+    constexpr HighsInt kLinks = kPrecedencePasses + 6;
+    const HighsLp lp = reverse_chain(kLinks, 1000);
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const std::vector<double> x = precedence_start(s, std::vector<double>(kLinks + 1, 0.0));
+    for (HighsInt j = 0; j <= kLinks; ++j) {
+        CHECK(x[static_cast<size_t>(j)] == std::min<double>(j, kPrecedencePasses));
+    }
+}
+
+TEST_CASE("personas: the precedence start stops at its effort cap and keeps the best pass",
+          "[core][fj_personas]") {
+    // Some 3.6 units a link per pass, so the cap ends it a few passes in,
+    // far short of the chain's `kPrecedencePasses` it would otherwise run.
+    constexpr HighsInt kLinks = 400'000;
+    const HighsLp lp = reverse_chain(kLinks, 1e6);
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    std::vector<double> x(static_cast<size_t>(kLinks) + 1, 0.0);
+    StartBudget budget(s.exec);
+    REQUIRE(precedence_completion_start(s.problem, structure, x, budget));
+    CHECK_FALSE(budget.expired());
+    CHECK(budget.effort() >= kPrecedenceEffortCap);
+    CHECK(budget.effort() < 2 * kPrecedenceEffortCap);
+    CHECK(x.back() >= 1.0);
+    CHECK(x.back() < kPrecedencePasses);
+}
+
+TEST_CASE("personas: lane 8 builds its exact-k and covering starts before the precedence start",
+          "[core][fj_personas]") {
+    // b0 + b1 = 1 and b2 + b3 = 1 over binaries, s4 - 5 b0 - 5 b1 >= 0, and
+    // 17 rows s4 >= 0 that hold, so 18 rows of 20 are lower-only.  Exact-k
+    // fixes both equalities and breaks the third row, which covering cannot
+    // repair without breaking an equality again (dropped); only the
+    // precedence start after them repairs it, by s4 = 5.  Run first, it
+    // would find no lower-only row violated.
+    using V = HighsVarType;
+    std::vector<Row> rows = {{1, 1, {{0, 1}, {1, 1}}},
+                             {1, 1, {{2, 1}, {3, 1}}},
+                             {0, kHighsInf, {{4, 1}, {0, -5}, {1, -5}}}};
+    for (int i = 0; i < 17; ++i) {
+        rows.push_back({0, kHighsInf, {{4, 1}}});
+    }
+    const HighsLp lp = model({V::kInteger, V::kInteger, V::kInteger, V::kInteger, V::kContinuous},
+                             {1, 1, 1, 1, 100}, rows);
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    REQUIRE(structure.exact_k.size() == 2);
+    REQUIRE(precedence_start_applies(structure));
+    CHECK(lane_persona(structure, s.problem.nnz, 8) == FjPersona::kPrecedence);
+
+    std::vector<double> start;
+    StartBudget persona_budget(s.exec);
+    apply_persona(FjPersona::kPrecedence, s.problem, structure, 0, start, persona_budget);
+    CHECK(start[4] == 5.0);
+    CHECK(is_feasible(lp, start));
+
+    std::vector<double> x(5, 0.0);
+    StartBudget budget(s.exec);
+    REQUIRE(exact_k_start(s.problem, structure.exact_k, x, budget));
+    CHECK_FALSE(greedy_covering_start(s.problem, x, budget));
+    REQUIRE(precedence_completion_start(s.problem, structure, x, budget));
+    CHECK(start == x);
+    // The other order ends where exact-k leaves the third row.
+    std::vector<double> early(5, 0.0);
+    CHECK_FALSE(precedence_completion_start(s.problem, structure, early, budget));
+}
+
+TEST_CASE("personas: a precedence start past the deadline writes nothing", "[core][fj_personas]") {
+    const HighsLp lp = schedule(100);
+    Highs highs;
+    Setup s(lp, highs.getOptions().log_options);
+    const std::atomic<bool> stopped{true};
+    s.exec.stop = &stopped;
+    const RowStructure structure = detect_structure(s.problem);
+    const std::vector<double> zeros(5, 0.0);
+    std::vector<double> x = zeros;
+    StartBudget budget(s.exec);
+    CHECK_FALSE(precedence_completion_start(s.problem, structure, x, budget));
+    CHECK(budget.expired());
+    CHECK(x == zeros);
 }
