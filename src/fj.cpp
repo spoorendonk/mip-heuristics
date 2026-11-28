@@ -297,6 +297,7 @@ DispatchOutcome run(const ProblemView& problem, const HeuristicBudget& budget,
     // bail: one O(nnz) classification pass, only with
     // `mip_heuristic_fj_personas` or `mip_heuristic_fj_exchange` on, and one
     // O(ncol) read of the costs when a slot is on lane 3, 9 or 15 (#366),
+    // and one O(nnz) extreme-hub read when a slot is on lane 9 (#367),
     // each skipped past the deadline and charged to this dispatch, out of
     // its total (#326).  The lane starts themselves run in `build_worker`, behind
     // the gate, charged to the slot's first attempt, and stop at the
