@@ -2584,8 +2584,11 @@ when a slot has a persona lane (or, with `mip_heuristic_fj_exchange`, an
 exchange lane), and comes out of the dispatch's total; each persona start —
 its passes over the rows, O(passes · nnz log width), gated by
 `kPersonaNnzLimit` — is added to its slot's first attempt and taken off
-that worker's own budget (`StartBudget`). A long-lived slot books its pass
-and start with its first attempt. A start polls the solve's deadline and
+that worker's own budget (`StartBudget`). A long-lived slot plans its lane,
+builds its first worker and books both in its first attempt. **Reading
+taken**: a long-lived slot resumed after a root restart starts as its lane
+again in the new presolved space, seeding rule included, as the chain's FJ
+dispatch on that space does; cuOpt has no restart of this kind to follow. A start polls the solve's deadline and
 stops there, keeping the last step that finished; the detection pass is
 skipped past the deadline. With the option on, a `[FjPersonas]` verbose
 line gives the chain's row counts and slot assignment, and each FJ
@@ -2604,6 +2607,17 @@ row sum.
 - **Meaning**: `HeuristicBudget::fj_personas`, read by `fj::run` and
   `fj::run_until_stopped`: each FJ slot's first worker starts as its lane
   (`lane_persona`, `apply_lane_start`).
+
+### `kLanePersonas`
+
+- **File**: `src/fj_personas.h`
+- **Default**: covering on lanes 3, 10, 11, 12; exact-k (then covering) on
+  lane 8; seeded elsewhere
+- **Meaning**: each lane's start persona, cuOpt's
+  `apply_lane_diversification` start switch over the starts this repo has
+  (`lane_persona` narrows it to what the rows support). Lanes whose cuOpt
+  start is not ported yet stay seeded; lane 4's runs in cuOpt only without
+  an LP start, which its lane 4 always sets, so it has none.
 
 ### `kLanePeriod`
 

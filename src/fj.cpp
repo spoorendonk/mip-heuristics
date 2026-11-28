@@ -303,20 +303,19 @@ size_t run_until_stopped(const ProblemView& problem, const HeuristicBudget& budg
     }
     // The slot is its lane, as in the chain (#365): its plan is for this
     // slot alone, so a slot whose lane needs no structure runs no pass.
-    const Lanes lanes = plan_lanes(problem, budget, exec, static_cast<size_t>(worker), 1);
+    // Planned, and the first worker built, by the first attempt, which books
+    // both: a run stopped before it does neither.
+    Lanes lanes;
     return run_on_caller_thread(
-        exec, budget, worker,
-        [&](int worker_idx, Rng& rng) -> FjState {
-            // Built here rather than lazily: `attempt_with_rebuild` needs a
-            // worker to ask `finished()`, and constructing one costs nothing
-            // — the solver is built by its first attempt.  The lane plan and
-            // start are booked by the first attempt.
-            FjState state = make_state(exec, budget, lanes, worker_idx);
-            state.pending = build_worker(state, rng, problem, budget, exec, sink, source, lanes);
-            state.pending.effort += lanes.effort;
-            return state;
-        },
+        exec, budget, worker, [](int /*worker_idx*/, Rng& /*rng*/) { return FjState{}; },
         [&](FjState& state, Rng& rng, size_t run_cap) -> AttemptResult {
+            if (!state.worker) {
+                lanes = plan_lanes(problem, budget, exec, static_cast<size_t>(worker), 1);
+                state = make_state(exec, budget, lanes, worker);
+                state.pending =
+                    build_worker(state, rng, problem, budget, exec, sink, source, lanes);
+                state.pending.effort += lanes.effort;
+            }
             // A retired worker ends the run: zero effort retires the slot.
             if (budget.fj_stall_ends_run && state.worker->finished()) {
                 return {};

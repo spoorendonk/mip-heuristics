@@ -268,6 +268,10 @@ struct StartLog {
     std::mutex mutex;
     std::vector<fj::WorkerStartForTest> starts;
     std::vector<std::vector<double>> points;
+    // Raised once `stop_after` slots, if set, have each built a first worker.
+    std::atomic<bool> stop{false};
+    size_t stop_after = 0;
+    size_t first_starts = 0;
 
     StartLog() {
         fj::set_start_observer_for_test([this](const fj::WorkerStartForTest& start) {
@@ -275,6 +279,10 @@ struct StartLog {
             starts.push_back(start);
             points.emplace_back(start.start.begin(), start.start.end());
             starts.back().start = {};
+            first_starts += start.rebuild ? 0 : 1;
+            if (stop_after > 0 && first_starts >= stop_after) {
+                stop.store(true);
+            }
         });
     }
     ~StartLog() { fj::set_start_observer_for_test({}); }
@@ -473,10 +481,12 @@ TEST_CASE("personas: fj::run seeds lanes from the pool's point by cuOpt's rule",
           "[core][fj_personas]") {
     // chain_cover, maximising the ones: all ones is its one optimum, so the
     // pool's best stays that point whatever the slots find.  Lane 1 keeps it
-    // as slot 0 does; lane 2 drops it and has no persona.  A slot starts only
-    // while the total lasts, and one without a thread waits for a peer to
-    // end, which is when the total is spent: so a thread per slot.  Lane 8,
-    // which needs nine, is checked on a long-lived slot below.
+    // as slot 0 does; lane 2 drops it and has no persona.  The run stops
+    // once every slot has built its first worker, not on a total the first
+    // slots could spend before a late one starts; the total is only a fuse.
+    // A slot without a thread waits for a peer to end, which is that stop:
+    // so a thread per slot.  Lane 8, which needs nine, is checked on a
+    // long-lived slot below.
     HighsLp lp = chain_cover();
     lp.col_cost_.assign(4, -1.0);
     Highs highs;
@@ -493,13 +503,15 @@ TEST_CASE("personas: fj::run seeds lanes from the pool's point by cuOpt's rule",
     REQUIRE(sink.offer(-4.0, ones, WorkerTrace{}, 0).accepted);
 
     constexpr size_t kLarge = size_t{1} << 40;
-    const HeuristicBudget budget{.total = size_t{1} << 24,
+    const HeuristicBudget budget{.total = kLarge,
                                  .per_worker = kLarge,
                                  .attempt_cap = 1024,
                                  .stale = kLarge,
                                  .worker_stale = kLarge,
                                  .fj_personas = true};
     StartLog log;
+    log.stop_after = kSlots;
+    s.exec.stop = &log.stop;
     fj::run(s.problem, budget, s.exec, sink);
 
     CHECK(log.first(0) == ones);

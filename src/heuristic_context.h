@@ -676,8 +676,10 @@ inline HeuristicBudget make_budget(size_t total, size_t num_workers, size_t stal
 //     10% cut in its violated rows.
 // `make_until_stopped_budget` lifts `total` and `stale`.  So a stop is seen
 // within one poll interval, except while a worker is being built: FJ's
-// solver construction and LocalMIP's cold-start construction sweep (one
-// O(nnz) pass) poll nothing, as in the presolve dispatch.  The other
+// solver construction, FJ's lane plan (`fj_personas`/`fj_exchange`: one
+// O(nnz) structure pass, the deadline polled once ahead of it) and
+// LocalMIP's cold-start construction sweep (one O(nnz) pass) poll nothing,
+// as in the presolve dispatch.  The other
 // exception is recombine's bound-prop arm: it takes a `Deadline`, which sees
 // the flag only when the caller puts it on `exec.deadline.stop` as well.
 // Without that a stop waits out the recombination in progress, and
