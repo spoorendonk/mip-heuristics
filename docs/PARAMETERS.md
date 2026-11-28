@@ -2642,7 +2642,8 @@ bounds, not a lane's propagated ones (cuOpt's even lanes propagate first;
 the deadline cuts keeps its input, where cuOpt's clock cut of the anchor
 repair keeps a partial repair that helps. Above `kPersonaNnzLimit` every
 lane is seeded, where cuOpt gates only its lock, covering and exact-k
-steps by size and still runs its anchor repair and ordinal midpoint. No
+steps by size and still runs its anchor repair, ordinal midpoint and
+precedence start. No
 `cap_integer_domains` or `clamp_start_magnitude` (cuOpt's ±1e7 on integer
 domains and on every start), so a lock step can send a column to a far
 finite bound (#379). The precedence start stops at `kPrecedenceEffortCap`

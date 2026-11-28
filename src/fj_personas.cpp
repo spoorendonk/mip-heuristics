@@ -40,7 +40,8 @@
 //   of the anchor repair still keeps a partial repair that helps.
 // - Above `kPersonaNnzLimit` every lane is seeded (`lane_persona`); cuOpt
 //   gates only its lock, covering and exact-k steps by `start_nnz_limit`, so
-//   its anchor repair and ordinal midpoint still run on such a model.
+//   its anchor repair, ordinal midpoint and precedence start still run on
+//   such a model.
 // - The precedence start (`cpu/starts/chain.cpp`, #370) stops at
 //   `kPrecedenceEffortCap` units of its own charge, read at every row,
 //   where cuOpt reads a 0.05 s clock every 512 rows; reaching it ends the

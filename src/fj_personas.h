@@ -138,11 +138,12 @@ constexpr size_t lane_of(size_t slot) {
 // and 10, exact-k then covering then the precedence start on lane 8 (the
 // last on its worker, #370), covering then the completion then covering on
 // lane 11, ambiguous lock then covering then the completion on lane 12, the
-// completion then the ordinal midpoint on lane 15.  cuOpt's lane 0 also
-// takes the precedence start; lane 0 is vanilla here.  Lane 4's case runs only without an LP start,
-// and cuOpt's lane 4 always sets one (a no-op there: its lanes carry no LP, #377), so it has none;
-// lane 12 shares that case and sets none.  The other lanes' starts are not ported yet (#312's
-// sub-issues) and stay seeded; lane 0 is vanilla FJ.
+// completion then the ordinal midpoint on lane 15.  Lane 4's case runs
+// only without an LP start, and cuOpt's lane 4 always sets one (a no-op
+// there: its lanes carry no LP, #377), so it has none; lane 12 shares that
+// case and sets none.  The other lanes' starts are not ported yet (#312's
+// sub-issues) and stay seeded; lane 0 is vanilla FJ, though cuOpt's also
+// takes the precedence start.
 inline constexpr std::array<FjPersona, kLanePeriod> kLanePersonas = [] {
     std::array<FjPersona, kLanePeriod> lanes{};
     lanes.fill(FjPersona::kSeeded);

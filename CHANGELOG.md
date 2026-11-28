@@ -122,7 +122,7 @@ linked from each entry.
   #312): with `mip_heuristic_fj_personas` on and at least nine rows in ten
   bounded from below only, lane 8 follows its exact-k and covering starts
   with up to 24 passes that raise each violated row's one positive
-  continuous column, kept only if fewer rows (or less violation) remain;
+  continuous column, kept only if fewer rows (then less violation) remain;
   capped by effort (`kPrecedenceEffortCap`), not cuOpt's 0.05 s clock.
   `[FjPersonas]` gains `slots_precedence=`. A default run is unchanged: the
   option stays off.

@@ -261,7 +261,8 @@ TEST_CASE("personas: a start past the deadline returns at once, unchanged", "[co
     CHECK_FALSE(ambiguous_lock_start(s.problem, rng, x, budget));
     CHECK_FALSE(anchor_repair(s.problem, x, budget));
     CHECK_FALSE(structural_completion_start(s.problem, structure, x, budget));
-    // The chain cover's rows are all lower-only: only the deadline stops it.
+    // The chain cover's rows are all lower-only, so it passes the gate and
+    // returns on the deadline (its own cut test is on a model it changes).
     REQUIRE(precedence_start_applies(structure));
     CHECK_FALSE(precedence_completion_start(s.problem, structure, x, budget));
     CHECK(x == zeros);
@@ -1084,7 +1085,7 @@ TEST_CASE("personas: the precedence start runs at most cuOpt's passes", "[core][
 
 TEST_CASE("personas: the precedence start stops at its effort cap and keeps the best pass",
           "[core][fj_personas]") {
-    // Some 3.6 units a link per pass, so the cap ends it a few passes in,
+    // Some 9 units a link per pass, so the cap ends it a few passes in,
     // far short of the chain's `kPrecedencePasses` it would otherwise run.
     constexpr HighsInt kLinks = 400'000;
     const HighsLp lp = reverse_chain(kLinks, 1e6);
