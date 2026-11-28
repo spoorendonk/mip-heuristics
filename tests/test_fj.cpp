@@ -44,6 +44,11 @@ TEST_CASE("FJ personas: a partitioning model gets a covering and an exact-k slot
         require_option(h, "mip_max_nodes", 1);
     });
     CHECK(log_contains(lines, "slots_covering=1 slots_exact_k=1"));
+    // Lane 1 is the structural completion (#369); 11, 12 and 15 are past
+    // nine workers.
+    CHECK(log_contains(lines,
+                       "slots_completion=1 slots_covering_completion=0 "
+                       "slots_ambiguous_lock=0 slots_ordinal_midpoint=0"));
 }
 
 TEST_CASE("FJ exchange: a partitioning model gets an exchange slot without personas",

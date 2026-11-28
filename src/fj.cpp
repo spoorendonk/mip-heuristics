@@ -121,12 +121,15 @@ void log_lanes(const Lanes& lanes, const ExecutionContext& exec) {
     highsLogDev(exec.log_options, HighsLogType::kVerbose,
                 "[FjPersonas] partitioning=%d packing=%d covering=%d cardinality=%d "
                 "precedence=%d flow=%d exact_k=%d slots_covering=%d slots_exact_k=%d "
-                "slots_exchange=%d\n",
+                "slots_exchange=%d slots_completion=%d slots_covering_completion=%d "
+                "slots_ambiguous_lock=%d slots_ordinal_midpoint=%d\n",
                 kind(RowKind::kPartitioning), kind(RowKind::kPacking), kind(RowKind::kCovering),
                 kind(RowKind::kCardinality), kind(RowKind::kPrecedence),
                 kind(RowKind::kFlowConservation), static_cast<int>(lanes.structure.exact_k.size()),
                 slots_with(FjPersona::kCovering), slots_with(FjPersona::kExactK),
-                static_cast<int>(std::ranges::count(lanes.exchange, uint8_t{1})));
+                static_cast<int>(std::ranges::count(lanes.exchange, uint8_t{1})),
+                slots_with(FjPersona::kCompletion), slots_with(FjPersona::kCoveringCompletion),
+                slots_with(FjPersona::kAmbiguousLock), slots_with(FjPersona::kOrdinalMidpoint));
 }
 
 // Slot `worker_idx`, with no worker built yet.  Its first worker is pinned
@@ -208,7 +211,7 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
     if (!restart && budget.fj_personas) {
         StartBudget start_budget(exec);
         apply_lane_start(static_cast<size_t>(state.trace.worker), state.persona, problem,
-                         lanes.structure, start, start_budget);
+                         lanes.structure, state.initial_seed, start, start_budget);
         charge = {.effort = start_budget.effort(), .cut = start_budget.expired()};
     }
     if (g_start_observer) {

@@ -69,12 +69,40 @@ enum class FjPersona : uint8_t {
     kCovering,
     // cuOpt's `apply_exact_k_start`, then the covering start (cuOpt's lane 8).
     kExactK,
+    // cuOpt's `apply_structural_completion_start` (#369; lanes 1 and 9): the
+    // lock-weighted start, the exact-k start, the covering start, then
+    // `anchor_repair`.
+    kCompletion,
+    // Lane 11: the covering start, the completion, the covering start again.
+    kCoveringCompletion,
+    // Lane 12: cuOpt's `apply_ambiguous_lock_start`, the covering start, then
+    // the completion.
+    kAmbiguousLock,
+    // Lane 15: the completion, then cuOpt's `apply_ordinal_midpoint_start`.
+    kOrdinalMidpoint,
 };
 
 // cuOpt's `start_nnz_limit`: no start persona on a larger model.
 inline constexpr size_t kPersonaNnzLimit = 8'000'000;
 // cuOpt's `max_passes` of its covering start.
 inline constexpr int kCoveringPasses = 2;
+// cuOpt's `anchor_repair_violated_share`: the anchor repair runs only when
+// more than `nrow / kAnchorRepairViolatedShare` rows (integer division) are
+// violated.
+inline constexpr HighsInt kAnchorRepairViolatedShare = 5;
+// The ambiguous-lock start: a column whose up and down locks differ by at
+// most this goes to a random bound (cuOpt's `std::abs(up - down) <= 1`).
+inline constexpr HighsInt kAmbiguousLockGap = 1;
+// cuOpt's `fj_ambiguous_lock_rng_stream`: the ambiguous-lock coins are their
+// own stream of the slot's seed (`ambiguous_lock_rng`).
+inline constexpr uint64_t kAmbiguousLockStream = 1;
+// The ordinal-midpoint start's gate (cuOpt's literals): groups of at least
+// `kOrdinalMinWidth` members, at least `kOrdinalMinGroups` of them, covering
+// at least `kOrdinalCoverNum / kOrdinalCoverDen` of the binary columns.
+inline constexpr HighsInt kOrdinalMinWidth = 3;
+inline constexpr size_t kOrdinalMinGroups = 16;
+inline constexpr int64_t kOrdinalCoverNum = 3;
+inline constexpr int64_t kOrdinalCoverDen = 4;
 
 // cuOpt's lane count.  cuOpt runs at most 16 lanes and numbers no lane past
 // 15; FJ here may have more slots, and they wrap to lane `slot % 16`, so
@@ -86,20 +114,27 @@ constexpr size_t lane_of(size_t slot) {
 }
 
 // The start persona of each lane, as cuOpt's lanes start in its solver
-// (`apply_lane_diversification`'s start switch), from the starts this repo
-// has: covering on lanes 3, 10, 11 and 12, exact-k then covering on lane 8.
-// Lane 4's case runs only without an LP start, and cuOpt's lane 4 always
-// sets one (a no-op there: its lanes carry no LP, #377), so it has none.
-// The other lanes' starts are not ported yet (#312's sub-issues) and stay
-// seeded; lane 0 is vanilla FJ.
+// (`apply_lane_diversification`'s start switch and the lane tests after
+// it), in its order: the completion on lanes 1 and 9, covering on lanes 3
+// and 10, exact-k then covering on lane 8, covering then the completion
+// then covering on lane 11, ambiguous lock then covering then the
+// completion on lane 12, the completion then the ordinal midpoint on lane
+// 15.  Lane 4's case runs only without an LP start, and cuOpt's lane 4
+// always sets one (a no-op there: its lanes carry no LP, #377), so it has
+// none; lane 12 shares that case and sets none.  The other lanes' starts
+// are not ported yet (#312's sub-issues) and stay seeded; lane 0 is vanilla
+// FJ.
 inline constexpr std::array<FjPersona, kLanePeriod> kLanePersonas = [] {
     std::array<FjPersona, kLanePeriod> lanes{};
     lanes.fill(FjPersona::kSeeded);
+    lanes[1] = FjPersona::kCompletion;
     lanes[3] = FjPersona::kCovering;
     lanes[8] = FjPersona::kExactK;
+    lanes[9] = FjPersona::kCompletion;
     lanes[10] = FjPersona::kCovering;
-    lanes[11] = FjPersona::kCovering;
-    lanes[12] = FjPersona::kCovering;
+    lanes[11] = FjPersona::kCoveringCompletion;
+    lanes[12] = FjPersona::kAmbiguousLock;
+    lanes[15] = FjPersona::kOrdinalMidpoint;
     return lanes;
 }();
 
@@ -107,7 +142,9 @@ inline constexpr std::array<FjPersona, kLanePeriod> kLanePersonas = [] {
 // it — covering when a uniform binary row binds from below
 // (`RowStructure::lower_bound_rows`); exact-k when an exact-k row with
 // `k >= 1` exists, else the covering start it is followed by, if that is
-// supported — and seeded otherwise.  All seeded above `kPersonaNnzLimit`.
+// supported — and seeded otherwise.  The completion personas always apply:
+// their lock-weighted (or ambiguous-lock) step overwrites the start
+// whatever the rows.  All seeded above `kPersonaNnzLimit`.
 FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot);
 
 // cuOpt's seeding rule (#365; `early_cpufj.cu:start`,
@@ -235,13 +272,16 @@ inline double fj_clamped_start(double lower, double upper, double value) {
                                 : fj_bound_start(lower, upper);
 }
 
-// Rewrite `start` (empty: the bound start) for `persona`.  Each step keeps
-// its result only if it leaves fewer violated rows than it found, as
-// cuOpt's do, so a feasible start comes back unchanged.  Charged to
+// Rewrite `start` (empty: the bound start) for `persona`, its steps in
+// cuOpt's order.  The covering, exact-k and anchor-repair steps keep their
+// result only if it leaves fewer violated rows than they found, as cuOpt's
+// do; the lock-weighted, ambiguous-lock and ordinal-midpoint steps overwrite
+// the start unconditionally, as cuOpt's do.  `seed` is the slot's (its
+// first worker's), read by the ambiguous-lock step only.  Charged to
 // `budget`; a deadline already passed returns `start` as it came.  Reads the
 // view only; safe on any thread.
 void apply_persona(FjPersona persona, const ProblemView& problem, const RowStructure& structure,
-                   std::vector<double>& start, StartBudget& budget);
+                   uint32_t seed, std::vector<double>& start, StartBudget& budget);
 
 // The first start of lane-table slot `slot`, from `start`, the point its
 // slot resolved (empty: none).  `lane_ignores_point` decides: a slot that
@@ -249,14 +289,45 @@ void apply_persona(FjPersona persona, const ProblemView& problem, const RowStruc
 // drops it; with no point left, `persona` is applied to the bound start.
 // Rebuilds never call this (cuOpt's lanes never return to their start).
 void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
-                      const RowStructure& structure, std::vector<double>& start,
+                      const RowStructure& structure, uint32_t seed, std::vector<double>& start,
                       StartBudget& budget);
 
-// The two steps, exposed for the tests.  Both return whether they kept
-// their result, never one the deadline cut short.  `x` must be a full point.
+// The steps, exposed for the tests.  Each returns whether it kept its
+// result, never one the deadline cut short.  `x` must be a full point.
 bool greedy_covering_start(const ProblemView& problem, std::vector<double>& x, StartBudget& budget);
 bool exact_k_start(const ProblemView& problem, std::span<const ExactKRow> rows,
                    std::vector<double>& x, StartBudget& budget);
+// cuOpt's `apply_lock_weighted_start`: each column with finite, distinct
+// bounds to its upper bound if raising it is locked by no more rows than
+// lowering it, else to its lower; integer columns at the rounded bound.
+// Unconditional.
+bool lock_weighted_start(const ProblemView& problem, std::vector<double>& x, StartBudget& budget);
+// cuOpt's `apply_ambiguous_lock_start`: as the lock-weighted start, but a
+// column with up locks below down locks goes up, one whose locks differ by
+// at most `kAmbiguousLockGap` otherwise goes up on a coin of `rng`, and any
+// other goes down.  Unconditional.
+bool ambiguous_lock_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
+                          StartBudget& budget);
+// The ambiguous-lock coins of the slot seeded `seed`.
+Rng ambiguous_lock_rng(uint32_t seed);
+// cuOpt's `repair_difficult_anchor`: when more than
+// `nrow / kAnchorRepairViolatedShare` rows are violated, each violated row,
+// in row order, moved towards its side by the covering start's one-step
+// moves; kept only if fewer rows are then violated.
+bool anchor_repair(const ProblemView& problem, std::vector<double>& x, StartBudget& budget);
+// cuOpt's `apply_lock_weighted_start`, `apply_exact_k_start`,
+// `apply_greedy_covering_start` and `repair_difficult_anchor`, in order;
+// whether any step kept its result.
+bool structural_completion_start(const ProblemView& problem, const RowStructure& structure,
+                                 std::vector<double>& x, StartBudget& budget);
+// cuOpt's `apply_ordinal_midpoint_start`: each exact-k row of
+// `kOrdinalMinWidth` members or more that shares no column with another and
+// has exactly one member at 1 in `x` set to its middle member (entry
+// `width / 2`) alone, when there are `kOrdinalMinGroups` such rows or more
+// and they hold `kOrdinalCoverNum / kOrdinalCoverDen` of the binary columns
+// or more.  Unconditional past that gate.
+bool ordinal_midpoint_start(const ProblemView& problem, std::span<const ExactKRow> rows,
+                            std::vector<double>& x, StartBudget& budget);
 
 // cuOpt's LP start (#217): `cpu/setup/lp.cpp` `apply_lp_rounded_start`,
 // whose pump (`cpu/search/fp.cpp` `run_cpu_feasibility_pump`) runs only

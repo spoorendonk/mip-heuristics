@@ -2548,21 +2548,35 @@ the reference local searches' restarts can be measured (#201).
 
 ---
 
-## FJ Personas (issues #206, #365)
+## FJ Personas (issues #206, #365, #369)
 
 FJ's lane table, after cuOpt's CPU FJ portfolio
 (`feasibility_jump/cpu/portfolio.cpp`, `apply_lane_diversification`;
-starts in `cpu/starts/covering.cpp` and `cpu/starts/cardinality.cpp`). FJ
-slot `s` is cuOpt's lane `s % kLanePeriod` (`lane_of`), in the presolve
-chain and in a long-lived slot alike, and its first worker starts as that
-lane does. The lanes' start personas are `kLanePersonas`: the covering
-start on lanes 3, 10, 11 and 12, when a covering, partitioning, `= k` or
-`>= k` row exists; the exact-k start then the covering start on lane 8,
-when an exact-k row with `k >= 1` exists, else the covering start alone if
-that is supported. Lane 4's start runs in cuOpt only without an LP start,
-which its lane 4 always sets, so it has none here (#377 owns the LP lanes).
-The other lanes' starts are #312's later sub-issues, and those lanes stay
-seeded; lane 0 is vanilla FJ.
+starts in `cpu/starts/covering.cpp`, `cpu/starts/cardinality.cpp`,
+`cpu/starts/affine.cpp` and `cpu/setup/bounds.cpp`). FJ slot `s` is
+cuOpt's lane `s % kLanePeriod` (`lane_of`), in the presolve chain and in a
+long-lived slot alike, and its first worker starts as that lane does. The
+lanes' start personas are `kLanePersonas`: the covering start on lanes 3
+and 10, when a covering, partitioning, `= k` or `>= k` row exists; the
+exact-k start then the covering start on lane 8, when an exact-k row with
+`k >= 1` exists, else the covering start alone if that is supported.
+
+The structural completion (#369; cuOpt's
+`apply_structural_completion_start`) is the lock-weighted start
+(`lock_weighted_start`), the exact-k start, the covering start, then the
+anchor repair (`anchor_repair`). Lanes 1 and 9 run it; lane 11 runs the
+covering start, the completion, then the covering start again; lane 12
+runs the ambiguous-lock start (`ambiguous_lock_start`), the covering
+start, then the completion; lane 15 runs the completion, then the ordinal
+midpoint (`ordinal_midpoint_start`). These lanes take their persona
+whatever the rows, since the lock-weighted step always writes the start.
+**Reading taken**: on lane 12 the completion's lock-weighted step then
+sets every column the ambiguous-lock coins set, from the same bounds, so
+lane 12 starts as lane 1 does; cuOpt's code does the same, and it is kept.
+Lane 4's start runs in cuOpt only without an LP start, which its lane 4
+always sets, so it has none here (#377 owns the LP lanes). The other
+lanes' starts are #312's later sub-issues, and those lanes stay seeded;
+lane 0 is vanilla FJ.
 
 The seeding rule is cuOpt's (`early_cpufj.cu:start`,
 `root_heuristics.hpp:start_persistent_lanes`): with a point to start from
@@ -2576,9 +2590,11 @@ without an incumbent, not a clamped zero. The seeding rule ignores
 `kPersonaNnzLimit`; only the persona starts are gated by size.
 
 Only a slot's first worker takes its lane start; rebuilds restart from the
-pool as before (cuOpt's lanes never return to their start). Each start
-keeps its result only if it leaves fewer violated rows than it found, so a
-feasible start passes through unchanged. The starts are charged to FJ's
+pool as before (cuOpt's lanes never return to their start). The covering,
+exact-k and anchor-repair steps keep their result only if it leaves fewer
+violated rows than they found, so a feasible start passes them unchanged;
+the lock-weighted, ambiguous-lock and ordinal-midpoint steps overwrite the
+start unconditionally, as cuOpt's do. The starts are charged to FJ's
 effort (#326): the detection pass, one read of every nonzero, runs only
 when a slot has a persona lane (or, with `mip_heuristic_fj_exchange`, an
 exchange lane), and comes out of the dispatch's total; each persona start —
@@ -2598,7 +2614,13 @@ line gives the chain's row counts and slot assignment, and each FJ
 start budget of its own (cuOpt: 0.4 s covering, 0.5 s exact-k), so the
 start is reproducible unless the solve's deadline ends it; stable sorts;
 `feastol` where cuOpt hard-codes `1e-6`; a plain rather than compensated
-row sum.
+row sum. The lock-weighted and ambiguous-lock starts read the model's
+bounds, not a lane's propagated ones (cuOpt's even lanes propagate first;
+#374); the ambiguous-lock coins are an `Rng` of the slot's seed and
+`kAmbiguousLockStream`, not cuOpt's PCG. The ordinal-midpoint groups are
+`detect_structure`'s exact-k rows, not cuOpt's cardinality index. A step
+the deadline cuts keeps its input, where cuOpt's clock cut of the anchor
+repair keeps a partial repair that helps.
 
 ### `mip_heuristic_fj_personas` — FJ's lane table
 
@@ -2612,13 +2634,16 @@ row sum.
 ### `kLanePersonas`
 
 - **File**: `src/fj_personas.h`
-- **Default**: covering on lanes 3, 10, 11, 12; exact-k (then covering) on
-  lane 8; seeded elsewhere
+- **Default**: covering on lanes 3 and 10; exact-k (then covering) on lane
+  8; the completion on lanes 1 and 9; covering, completion, covering on
+  lane 11; ambiguous lock, covering, completion on lane 12; completion,
+  ordinal midpoint on lane 15; seeded elsewhere
 - **Meaning**: each lane's start persona, cuOpt's
   `apply_lane_diversification` start switch over the starts this repo has
-  (`lane_persona` narrows it to what the rows support). Lanes whose cuOpt
-  start is not ported yet stay seeded; lane 4's runs in cuOpt only without
-  an LP start, which its lane 4 always sets, so it has none.
+  (`lane_persona` narrows the covering and exact-k lanes to what the rows
+  support). Lanes whose cuOpt start is not ported yet stay seeded; lane 4's
+  runs in cuOpt only without an LP start, which its lane 4 always sets, so
+  it has none.
 
 ### `kLanePeriod`
 
@@ -2642,6 +2667,40 @@ row sum.
 - **Default**: `2`
 - **Meaning**: cuOpt's `max_passes` of the greedy covering start: passes
   over the rows, shortest first.
+
+### `kAnchorRepairViolatedShare`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `5`
+- **Meaning**: cuOpt's `anchor_repair_violated_share`: the anchor repair
+  runs only when more than `nrow / kAnchorRepairViolatedShare` rows
+  (integer division) are violated, so a fifth.
+
+### `kAmbiguousLockGap`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1`
+- **Meaning**: the ambiguous-lock start sends a column whose up and down
+  lock counts differ by at most this to a random bound (cuOpt's literal
+  `std::abs(up - down) <= 1`), unless its up locks are fewer, when it goes
+  up.
+
+### `kAmbiguousLockStream`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1`
+- **Meaning**: cuOpt's `fj_ambiguous_lock_rng_stream`: the ambiguous-lock
+  coins are this stream of the slot's seed (`ambiguous_lock_rng`), apart
+  from the worker's own draws.
+
+### `kOrdinalMinWidth`, `kOrdinalMinGroups`, `kOrdinalCoverNum`, `kOrdinalCoverDen`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `3`, `16`, `3`, `4`
+- **Meaning**: the ordinal-midpoint start's gate (cuOpt's literals): exact-k
+  rows of at least `kOrdinalMinWidth` members that share no column and have
+  one member at 1, at least `kOrdinalMinGroups` of them, holding at least
+  `kOrdinalCoverNum / kOrdinalCoverDen` of the binary columns.
 
 ### `kStartPollEffort`
 

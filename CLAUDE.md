@@ -167,6 +167,8 @@ git update-ref "refs/reviews/$sha" "$sha"
 xk lock -- git push --atomic origin "$sha:refs/heads/$branch" "refs/reviews/$sha"
 ```
 
+xk is Linux-only: on macOS run the same `git push` without `xk lock --`.
+
 The receipt is a ref named by the reviewed commit, `refs/reviews/<sha>`, and it
 travels with the push, so a later check can audit every commit on the trunk —
 including one pushed with `--no-verify`, or from a clone whose hooks never ran.

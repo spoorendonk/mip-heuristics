@@ -83,6 +83,11 @@ HighsLp chain_cover() {
                             {1, kHighsInf, {{2, 1}, {3, 1}}}});
 }
 
+// Every persona that builds a start.
+constexpr std::array kStartPersonas = {FjPersona::kCovering,      FjPersona::kExactK,
+                                       FjPersona::kCompletion,    FjPersona::kCoveringCompletion,
+                                       FjPersona::kAmbiguousLock, FjPersona::kOrdinalMidpoint};
+
 }  // namespace
 
 TEST_CASE("personas: every row kind is detected", "[core][fj_personas]") {
@@ -190,7 +195,7 @@ TEST_CASE("personas: an empty start becomes the bound start, then the persona's"
     const RowStructure structure = detect_structure(s.problem);
     std::vector<double> start;
     StartBudget budget(s.exec);
-    apply_persona(FjPersona::kCovering, s.problem, structure, start, budget);
+    apply_persona(FjPersona::kCovering, s.problem, structure, 0, start, budget);
     REQUIRE(start.size() == 4);
     CHECK(is_feasible(lp, start));
 }
@@ -207,10 +212,10 @@ TEST_CASE("personas: a start on a bundled MIP is charged its passes over the row
     const Setup s(lp, highs.getOptions().log_options);
     const RowStructure structure = detect_structure(s.problem);
     REQUIRE(structure.lower_bound_rows > 0);
-    for (const FjPersona persona : {FjPersona::kCovering, FjPersona::kExactK}) {
+    for (const FjPersona persona : kStartPersonas) {
         std::vector<double> start;
         StartBudget budget(s.exec);
-        apply_persona(persona, s.problem, structure, start, budget);
+        apply_persona(persona, s.problem, structure, 0, start, budget);
         CHECK_FALSE(budget.expired());
         // At least the covering step's two counts of every row.
         CHECK(budget.effort() >= 2 * s.problem.nnz);
@@ -218,7 +223,7 @@ TEST_CASE("personas: a start on a bundled MIP is charged its passes over the row
     // A seeded slot builds no start, so is charged nothing.
     std::vector<double> start;
     StartBudget seeded(s.exec);
-    apply_persona(FjPersona::kSeeded, s.problem, structure, start, seeded);
+    apply_persona(FjPersona::kSeeded, s.problem, structure, 0, start, seeded);
     CHECK(seeded.effort() == 0);
 }
 
@@ -230,16 +235,16 @@ TEST_CASE("personas: a start past the deadline returns at once, unchanged", "[co
     s.exec.stop = &stopped;
     const RowStructure structure = detect_structure(s.problem);
     const std::vector<double> zeros(4, 0.0);
-    for (const FjPersona persona : {FjPersona::kCovering, FjPersona::kExactK}) {
+    for (const FjPersona persona : kStartPersonas) {
         std::vector<double> start = zeros;
         StartBudget budget(s.exec);
-        apply_persona(persona, s.problem, structure, start, budget);
+        apply_persona(persona, s.problem, structure, 0, start, budget);
         CHECK(budget.expired());
         CHECK(budget.effort() == 0);
         CHECK(start == zeros);
         std::vector<double> empty;
         StartBudget again(s.exec);
-        apply_persona(persona, s.problem, structure, empty, again);
+        apply_persona(persona, s.problem, structure, 0, empty, again);
         CHECK(empty.empty());
     }
     // Each step keeps its input, never a result the deadline cut short.
@@ -247,8 +252,16 @@ TEST_CASE("personas: a start past the deadline returns at once, unchanged", "[co
     StartBudget budget(s.exec);
     CHECK_FALSE(greedy_covering_start(s.problem, x, budget));
     CHECK(x == zeros);
-    // chain_cover has no exact-k rows, so the exact-k step is cut on a model
-    // that has them, or it would stop at its empty-rows exit instead.
+    // The unconditional steps too: a step the deadline cuts writes nothing.
+    CHECK_FALSE(lock_weighted_start(s.problem, x, budget));
+    Rng rng = ambiguous_lock_rng(0);
+    CHECK_FALSE(ambiguous_lock_start(s.problem, rng, x, budget));
+    CHECK_FALSE(anchor_repair(s.problem, x, budget));
+    CHECK_FALSE(structural_completion_start(s.problem, structure, x, budget));
+    CHECK(x == zeros);
+    // chain_cover has no exact-k rows, so the exact-k and ordinal-midpoint
+    // steps are cut on a model that has them, or they would stop at their
+    // empty-rows exits instead.
     const HighsLp exact =
         binary_model(4, {{1, 1, {{0, 1}, {1, 1}, {2, 1}}}, {1, 1, {{2, 1}, {3, 1}}}});
     Setup e(exact, highs.getOptions().log_options);
@@ -258,6 +271,7 @@ TEST_CASE("personas: a start past the deadline returns at once, unchanged", "[co
     StartBudget exact_budget(e.exec);
     CHECK_FALSE(exact_k_start(e.problem, exact_structure.exact_k, x, exact_budget));
     CHECK(exact_budget.expired());
+    CHECK_FALSE(ordinal_midpoint_start(e.problem, exact_structure.exact_k, x, exact_budget));
     CHECK(x == zeros);
 }
 
@@ -310,14 +324,15 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
     // x0 + x1 >= 1 and x0 + x1 <= 0 over binaries: a covering row, and no
     // feasible point, so nothing reaches the pool and every slot's first
     // attempt is the same whatever the threads do.  Covering is lane 3, so
-    // four slots.  A search total of one unit past the structure pass and
-    // lane 3's read of the costs (#366) lets each slot that starts before the
-    // first attempt ends build its worker and run that attempt alone, so the
-    // dispatch's effort is that pass and that read plus the first
-    // attempts of the slots that built one: slots 0 to 2's, computed here by
-    // workers built as `fj::run` builds them, and slot 3's, its start's
+    // four slots; lane 1 is the completion (#369).  A search total of one
+    // unit past the structure pass and lane 3's read of the costs (#366)
+    // lets each slot that starts before the first attempt ends build its
+    // worker and run that attempt alone, so the dispatch's effort is that
+    // pass and that read plus the first attempts of the slots that built
+    // one: seeded slots 0 and 2's, computed here by workers built as
+    // `fj::run` builds them, and persona slots 1 and 3's, each its start's
     // charge alone, since that fills the one-unit cap.  This pins the pass
-    // on every schedule and the start's charge when slot 3 runs, which it
+    // on every schedule and a start's charge when its slot runs, which it
     // may not when another ends first; the charge itself is pinned above.
     const HighsLp lp =
         binary_model(2, {{1, kHighsInf, {{0, 1}, {1, 1}}}, {-kHighsInf, 0, {{0, 1}, {1, 1}}}});
@@ -328,9 +343,9 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
     constexpr int kSlots = 4;
     s.exec.num_workers = kSlots;
     const RowStructure structure = detect_structure(s.problem);
-    for (size_t slot = 0; slot + 1 < kSlots; ++slot) {
-        REQUIRE(lane_persona(structure, s.problem.nnz, slot) == FjPersona::kSeeded);
-    }
+    REQUIRE(lane_persona(structure, s.problem.nnz, 0) == FjPersona::kSeeded);
+    REQUIRE(lane_persona(structure, s.problem.nnz, 1) == FjPersona::kCompletion);
+    REQUIRE(lane_persona(structure, s.problem.nnz, 2) == FjPersona::kSeeded);
     REQUIRE(lane_persona(structure, s.problem.nnz, 3) == FjPersona::kCovering);
 
     constexpr size_t kLarge = size_t{1} << 40;
@@ -341,24 +356,27 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
                                  .worker_stale = kLarge,
                                  .fj_personas = true};
 
-    std::vector<double> persona_start;
-    StartBudget start_budget(s.exec);
-    apply_persona(FjPersona::kCovering, s.problem, structure, persona_start, start_budget);
-    const size_t start_effort = start_budget.effort();
-    REQUIRE(start_effort > 0);
-
     const uint32_t seed = s.exec.base_seed - kBaseSeedOffset;
     SolutionSink scratch(*s.problem.integrality, 0);
     // Each slot's first attempt as the dispatch books it, with its lane's
     // weight policy (#366).
     std::array<size_t, kSlots> booked{};
-    for (int slot = 0; slot + 1 < kSlots; ++slot) {
-        FjWorker worker(s.problem, s.exec, scratch, kLarge, kLarge,
-                        seed + static_cast<uint32_t>(slot), {}, WorkerTrace{slot, 0});
-        worker.set_weight_policy(lane_weight_policy(static_cast<size_t>(slot), false));
-        booked[slot] = worker.run_attempt(1).effort;
+    for (int slot = 0; slot < kSlots; ++slot) {
+        const uint32_t slot_seed = seed + static_cast<uint32_t>(slot);
+        const FjPersona persona = lane_persona(structure, s.problem.nnz, static_cast<size_t>(slot));
+        if (persona == FjPersona::kSeeded) {
+            FjWorker worker(s.problem, s.exec, scratch, kLarge, kLarge, slot_seed, {},
+                            WorkerTrace{slot, 0});
+            worker.set_weight_policy(lane_weight_policy(static_cast<size_t>(slot), false));
+            booked[slot] = worker.run_attempt(1).effort;
+            continue;
+        }
+        std::vector<double> persona_start;
+        StartBudget start_budget(s.exec);
+        apply_persona(persona, s.problem, structure, slot_seed, persona_start, start_budget);
+        booked[slot] = start_budget.effort();
+        REQUIRE(booked[slot] > 0);
     }
-    booked[3] = start_effort;
     REQUIRE(scratch.accepted() == 0);
 
     SolutionSink sink(*s.problem.integrality, 0);
@@ -387,10 +405,21 @@ std::vector<FjPersona> lane_personas(const RowStructure& structure, size_t nnz) 
     return out;
 }
 
-// What `lane_personas` gives when every lane in `lanes` takes `persona`
-// and every other is seeded.
+// What `lane_personas` gives when every lane in `lanes` takes `persona`,
+// the completion lanes (#369) take theirs, which need no structure, and
+// every other is seeded.
 std::vector<FjPersona> on_lanes(std::initializer_list<std::pair<size_t, FjPersona>> lanes) {
     std::vector<FjPersona> out(2 * kLanePeriod, FjPersona::kSeeded);
+    const std::array<std::pair<size_t, FjPersona>, 5> completion = {{
+        {1, FjPersona::kCompletion},
+        {9, FjPersona::kCompletion},
+        {11, FjPersona::kCoveringCompletion},
+        {12, FjPersona::kAmbiguousLock},
+        {15, FjPersona::kOrdinalMidpoint},
+    }};
+    for (const auto& [lane, persona] : completion) {
+        out[lane] = out[lane + kLanePeriod] = persona;
+    }
     for (const auto& [lane, persona] : lanes) {
         out[lane] = out[lane + kLanePeriod] = persona;
     }
@@ -415,11 +444,7 @@ TEST_CASE("personas: each lane takes its persona as far as the structure support
     RowStructure cover;
     cover.count[static_cast<size_t>(RowKind::kCovering)] = 3;
     cover.lower_bound_rows = 3;
-    const auto covering = on_lanes({{3, P::kCovering},
-                                    {8, P::kCovering},
-                                    {10, P::kCovering},
-                                    {11, P::kCovering},
-                                    {12, P::kCovering}});
+    const auto covering = on_lanes({{3, P::kCovering}, {8, P::kCovering}, {10, P::kCovering}});
     CHECK(lane_personas(cover, 10) == covering);
 
     // Only `= 0` exact-k rows: nothing for the exact-k start to set.
@@ -429,16 +454,15 @@ TEST_CASE("personas: each lane takes its persona as far as the structure support
 
     RowStructure both = cover;
     both.exact_k.push_back({0, 1});
-    CHECK(lane_personas(both, 10) == on_lanes({{3, P::kCovering},
-                                               {8, P::kExactK},
-                                               {10, P::kCovering},
-                                               {11, P::kCovering},
-                                               {12, P::kCovering}}));
-    // Exact-k rows alone: lane 8 only.
+    CHECK(lane_personas(both, 10) ==
+          on_lanes({{3, P::kCovering}, {8, P::kExactK}, {10, P::kCovering}}));
+    // Exact-k rows alone: lane 8 only, beside the completion lanes.
     RowStructure exact;
     exact.exact_k.push_back({0, 1});
     CHECK(lane_personas(exact, 10) == on_lanes({{8, P::kExactK}}));
-    CHECK(lane_personas(both, kPersonaNnzLimit + 1) == on_lanes({}));
+    // Above the limit every lane is seeded, the completion lanes too.
+    CHECK(lane_personas(both, kPersonaNnzLimit + 1) ==
+          std::vector<FjPersona>(2 * kLanePeriod, P::kSeeded));
 }
 
 TEST_CASE("personas: with a point, lane 0 and odd lanes keep it, even lanes drop it",
@@ -460,14 +484,14 @@ TEST_CASE("personas: with a point, lane 0 and odd lanes keep it, even lanes drop
     const std::vector<double> zeros(4, 0.0);
     std::vector<double> covered;
     StartBudget cover_budget(s.exec);
-    apply_persona(FjPersona::kCovering, s.problem, structure, covered, cover_budget);
+    apply_persona(FjPersona::kCovering, s.problem, structure, 0, covered, cover_budget);
     REQUIRE(covered != zeros);
     REQUIRE(is_feasible(lp, covered));
     const auto lane_start = [&](size_t slot, const std::vector<double>& point) {
         std::vector<double> start = point;
         StartBudget budget(s.exec);
         apply_lane_start(slot, lane_persona(structure, s.problem.nnz, slot), s.problem, structure,
-                         start, budget);
+                         0, start, budget);
         return start;
     };
     CHECK(lane_start(0, zeros) == zeros);
@@ -476,10 +500,12 @@ TEST_CASE("personas: with a point, lane 0 and odd lanes keep it, even lanes drop
     CHECK(lane_start(3, zeros) == zeros);
     CHECK(lane_start(10, zeros) == covered);
     CHECK(lane_start(16, zeros) == zeros);
-    // With no point, every lane with a persona applies it.
+    // With no point, every lane with a persona applies it: lane 11's
+    // completion sends every column to the bound its `>= 1` rows prefer, up.
     CHECK(lane_start(3, {}) == covered);
-    CHECK(lane_start(11, {}) == covered);
-    CHECK(lane_start(1, {}).empty());
+    CHECK(lane_start(11, {}) == std::vector<double>(4, 1.0));
+    CHECK(lane_start(1, {}) == std::vector<double>(4, 1.0));
+    CHECK(lane_start(2, {}).empty());
 }
 
 TEST_CASE("personas: fj::run seeds lanes from the pool's point by cuOpt's rule",
@@ -624,4 +650,247 @@ TEST_CASE("personas: the LP start gives up where cuOpt drops it", "[core][fj_per
     // An integer column with no integral value in its bounds is cuOpt's
     // other give-up, but the core `make_problem` refuses such a model, so
     // no view reaches it here.
+}
+
+// ── The completion starts (#369) ──
+
+namespace {
+
+// b0, b1, b2 binary, c3 continuous in [0, inf), c4 continuous fixed at 2.
+// b0's one `>= 1` row locks it down only, so it goes up; b1 is locked up
+// twice and down once, so it goes down; b2's locks tie, so it goes up.  c3
+// has an infinite bound and c4 equal ones: both keep their value.
+HighsLp lock_model() {
+    using V = HighsVarType;
+    HighsLp lp = model({V::kInteger, V::kInteger, V::kInteger, V::kContinuous, V::kContinuous},
+                       {1, 1, 1, kHighsInf, 2},
+                       {{1, kHighsInf, {{0, 1}, {1, 1}}},
+                        {-kHighsInf, 5, {{1, 1}, {3, 1}}},
+                        {-kHighsInf, 3, {{1, 1}, {4, 1}}},
+                        {-kHighsInf, 4, {{2, -1}, {3, 1}}},
+                        {-kHighsInf, 10, {{2, 1}, {4, 1}}}});
+    lp.col_lower_[4] = 2;
+    return lp;
+}
+
+// `groups` one-hot rows of width 3 over columns 3g..3g+2, then `extra`
+// binary columns in no row.
+HighsLp one_hot_groups(HighsInt groups, HighsInt extra) {
+    std::vector<Row> rows;
+    rows.reserve(static_cast<size_t>(groups));
+    for (HighsInt g = 0; g < groups; ++g) {
+        rows.push_back({1, 1, {{3 * g, 1}, {(3 * g) + 1, 1}, {(3 * g) + 2, 1}}});
+    }
+    return binary_model((3 * groups) + extra, rows);
+}
+
+// Each group's first member at 1, every other column at 0.
+std::vector<double> first_members(HighsInt ncol, HighsInt groups) {
+    std::vector<double> x(static_cast<size_t>(ncol), 0.0);
+    for (size_t g = 0; std::cmp_less(g, groups); ++g) {
+        x[3 * g] = 1.0;
+    }
+    return x;
+}
+
+}  // namespace
+
+TEST_CASE("personas: the lock-weighted start goes where the locks point, unconditionally",
+          "[core][fj_personas]") {
+    const HighsLp lp = lock_model();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    // Feasible, and still overwritten.
+    std::vector<double> x = {0, 1, 0, 3, 2};
+    REQUIRE(is_feasible(lp, x));
+    StartBudget budget(s.exec);
+    REQUIRE(lock_weighted_start(s.problem, x, budget));
+    CHECK(x == std::vector<double>{1, 0, 1, 3, 2});
+    CHECK(budget.effort() >= s.problem.nnz);
+}
+
+TEST_CASE("personas: the ambiguous-lock start flips a coin only on close locks",
+          "[core][fj_personas]") {
+    // b0: down-locked twice, up-locked once: close, but up < down, so up.
+    // b1: up-locked three times: a gap above one, so down.  b2..b17: one
+    // up lock each: close, so a coin.
+    constexpr HighsInt kCoins = 16;
+    std::vector<Row> rows = {{0, kHighsInf, {{0, 1}}},  {0, kHighsInf, {{0, 1}}},
+                             {-kHighsInf, 1, {{0, 1}}}, {-kHighsInf, 1, {{1, 1}}},
+                             {-kHighsInf, 1, {{1, 1}}}, {-kHighsInf, 1, {{1, 1}}}};
+    for (HighsInt col = 2; col < 2 + kCoins; ++col) {
+        rows.push_back({-kHighsInf, 1, {{col, 1}}});
+    }
+    const HighsLp lp = binary_model(2 + kCoins, rows);
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const auto start = [&](uint32_t seed) {
+        std::vector<double> x(static_cast<size_t>(lp.num_col_), 0.0);
+        Rng rng = ambiguous_lock_rng(seed);
+        StartBudget budget(s.exec);
+        REQUIRE(ambiguous_lock_start(s.problem, rng, x, budget));
+        return x;
+    };
+    std::set<std::vector<double>> coins;
+    for (uint32_t seed = 0; seed < 8; ++seed) {
+        const std::vector<double> x = start(seed);
+        CHECK(x[0] == 1.0);
+        CHECK(x[1] == 0.0);
+        // The same seed, the same coins.
+        CHECK(start(seed) == x);
+        coins.insert(x);
+    }
+    CHECK(coins.size() > 1);
+}
+
+TEST_CASE("personas: the anchor repair moves rows from their activity at the anchor",
+          "[core][fj_personas]") {
+    // x0 + x1 >= 1 and x0 + x2 >= 1 from zeros: both rows violated.  The
+    // first row raises x0, and the second, still reading its activity at
+    // the anchor (cuOpt's), raises x2 as well, though x0 already covers it.
+    const HighsLp lp =
+        binary_model(3, {{1, kHighsInf, {{0, 1}, {1, 1}}}, {1, kHighsInf, {{0, 1}, {2, 1}}}});
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    std::vector<double> x(3, 0.0);
+    StartBudget budget(s.exec);
+    REQUIRE(anchor_repair(s.problem, x, budget));
+    CHECK(x == std::vector<double>{1, 0, 1});
+}
+
+TEST_CASE("personas: the anchor repair runs past a fifth of the rows and keeps only a drop",
+          "[core][fj_personas]") {
+    Highs highs;
+    // One of five rows violated: not more than 5 / 5, so no repair.
+    const HighsLp few = binary_model(5, {{1, kHighsInf, {{0, 1}}},
+                                         {-kHighsInf, 1, {{1, 1}}},
+                                         {-kHighsInf, 1, {{2, 1}}},
+                                         {-kHighsInf, 1, {{3, 1}}},
+                                         {-kHighsInf, 1, {{4, 1}}}});
+    const Setup few_setup(few, highs.getOptions().log_options);
+    std::vector<double> x(5, 0.0);
+    StartBudget budget(few_setup.exec);
+    CHECK_FALSE(anchor_repair(few_setup.problem, x, budget));
+    CHECK(x == std::vector<double>(5, 0.0));
+    // x0 + x1 >= 1 and x0 + x1 <= 0: repairing the first row breaks the
+    // second, no drop, so the anchor is kept.
+    const HighsLp clash =
+        binary_model(2, {{1, kHighsInf, {{0, 1}, {1, 1}}}, {-kHighsInf, 0, {{0, 1}, {1, 1}}}});
+    const Setup clash_setup(clash, highs.getOptions().log_options);
+    std::vector<double> y(2, 0.0);
+    StartBudget clash_budget(clash_setup.exec);
+    CHECK_FALSE(anchor_repair(clash_setup.problem, y, clash_budget));
+    CHECK(y == std::vector<double>(2, 0.0));
+}
+
+TEST_CASE("personas: the ordinal midpoint sets each one-hot group to its middle member",
+          "[core][fj_personas]") {
+    constexpr HighsInt kGroups = 17;
+    const HighsLp lp = one_hot_groups(kGroups, 0);
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    REQUIRE(structure.exact_k.size() == kGroups);
+    std::vector<double> x = first_members(lp.num_col_, kGroups);
+    StartBudget budget(s.exec);
+    REQUIRE(ordinal_midpoint_start(s.problem, structure.exact_k, x, budget));
+    for (size_t g = 0; g < static_cast<size_t>(kGroups); ++g) {
+        const size_t first = 3 * g;
+        CHECK(x[first] == 0.0);
+        CHECK(x[first + 1] == 1.0);
+        CHECK(x[first + 2] == 0.0);
+    }
+    // A group with no member at 1 is left as it is.
+    const HighsLp more = one_hot_groups(kGroups + 1, 0);
+    const Setup more_setup(more, highs.getOptions().log_options);
+    const RowStructure more_structure = detect_structure(more_setup.problem);
+    std::vector<double> y = first_members(more.num_col_, kGroups);
+    StartBudget more_budget(more_setup.exec);
+    REQUIRE(ordinal_midpoint_start(more_setup.problem, more_structure.exact_k, y, more_budget));
+    for (HighsInt col = 3 * kGroups; col < more.num_col_; ++col) {
+        CHECK(y[static_cast<size_t>(col)] == 0.0);
+    }
+}
+
+TEST_CASE("personas: the ordinal midpoint needs enough disjoint groups covering the binaries",
+          "[core][fj_personas]") {
+    Highs highs;
+    const auto unchanged = [&](const HighsLp& lp, HighsInt groups) {
+        const Setup s(lp, highs.getOptions().log_options);
+        const RowStructure structure = detect_structure(s.problem);
+        const std::vector<double> before = first_members(lp.num_col_, groups);
+        std::vector<double> x = before;
+        StartBudget budget(s.exec);
+        CHECK_FALSE(ordinal_midpoint_start(s.problem, structure.exact_k, x, budget));
+        CHECK(x == before);
+    };
+    // Fifteen groups: below sixteen.
+    unchanged(one_hot_groups(15, 0), 15);
+    // Seventeen groups over 51 of 69 binaries: below three quarters.
+    unchanged(one_hot_groups(17, 18), 17);
+    // Seventeen groups, two sharing a column: fifteen disjoint ones left.
+    HighsLp shared = one_hot_groups(17, 0);
+    const HighsInt last = shared.num_col_ - 1;
+    shared.a_matrix_.index_.insert(
+        shared.a_matrix_.index_.begin() + shared.a_matrix_.start_[last + 1], 0);
+    shared.a_matrix_.value_.insert(
+        shared.a_matrix_.value_.begin() + shared.a_matrix_.start_[last + 1], 1.0);
+    shared.a_matrix_.start_[last + 1] += 1;
+    // Column `last` now sits in row 0 as well as its own row 16.
+    unchanged(shared, 17);
+}
+
+TEST_CASE("personas: each completion persona runs its steps in cuOpt's lane order",
+          "[core][fj_personas]") {
+    // issue-2095 has exact-k and covering rows, so every step has rows to
+    // read.  Each persona against its steps applied by hand to the bound
+    // start.
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    REQUIRE(highs.readModel(instances_dir() + "/issue-2095.mps") == HighsStatus::kOk);
+    const HighsLp& lp = highs.getLp();
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    REQUIRE_FALSE(structure.exact_k.empty());
+    std::vector<double> bound_start(static_cast<size_t>(s.problem.ncol));
+    for (HighsInt col = 0; col < s.problem.ncol; ++col) {
+        bound_start[col] = fj_bound_start((*s.problem.col_lower)[col], (*s.problem.col_upper)[col]);
+    }
+    constexpr uint32_t kSeed = 5;
+    const auto persona_start = [&](FjPersona persona) {
+        std::vector<double> start;
+        StartBudget budget(s.exec);
+        apply_persona(persona, s.problem, structure, kSeed, start, budget);
+        return start;
+    };
+    StartBudget budget(s.exec);
+    const auto completion = [&](std::vector<double> x) {
+        structural_completion_start(s.problem, structure, x, budget);
+        return x;
+    };
+    const auto covering = [&](std::vector<double> x) {
+        greedy_covering_start(s.problem, x, budget);
+        return x;
+    };
+
+    std::vector<double> x = bound_start;
+    lock_weighted_start(s.problem, x, budget);
+    exact_k_start(s.problem, structure.exact_k, x, budget);
+    greedy_covering_start(s.problem, x, budget);
+    anchor_repair(s.problem, x, budget);
+    CHECK(completion(bound_start) == x);
+    CHECK(persona_start(FjPersona::kCompletion) == x);
+
+    CHECK(persona_start(FjPersona::kCoveringCompletion) ==
+          covering(completion(covering(bound_start))));
+
+    std::vector<double> ambiguous = bound_start;
+    Rng rng = ambiguous_lock_rng(kSeed);
+    ambiguous_lock_start(s.problem, rng, ambiguous, budget);
+    CHECK(persona_start(FjPersona::kAmbiguousLock) == completion(covering(ambiguous)));
+
+    std::vector<double> ordinal = completion(bound_start);
+    ordinal_midpoint_start(s.problem, structure.exact_k, ordinal, budget);
+    CHECK(persona_start(FjPersona::kOrdinalMidpoint) == ordinal);
+    CHECK_FALSE(budget.expired());
 }

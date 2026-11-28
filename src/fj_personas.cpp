@@ -26,6 +26,17 @@
 // - `problem.feastol` where cuOpt hard-codes `1e-6` (HiGHS's default
 //   `mip_feasibility_tolerance` is that value), and a plain row sum where it
 //   uses a compensated one.
+// - The lock-weighted and ambiguous-lock starts (`cpu/setup/bounds.cpp`)
+//   read the model's bounds, not a lane's propagated ones (cuOpt's even
+//   lanes propagate first; #374 owns that).  The ambiguous-lock coins are an
+//   `Rng` of the slot's seed and cuOpt's stream number, not its PCG.
+// - The ordinal-midpoint groups (`cpu/starts/cardinality.cpp`) are
+//   `detect_structure`'s exact-k rows, which the exchange (#218) also reads
+//   for cuOpt's cardinality index; that index also takes rows with a
+//   negative uniform coefficient and reads a count side to `1e-6`, not
+//   `kCountTol`.
+// - A step the deadline cuts short keeps its input, where cuOpt's clock cut
+//   of the anchor repair still keeps a partial repair that helps.
 
 void StartBudget::poll() {
     next_poll_ = effort_ + kStartPollEffort;
@@ -208,6 +219,92 @@ std::vector<int8_t> exact_k_states(const ProblemView& problem, std::span<const E
     return state;
 }
 
+// Each column's locks (cuOpt's `apply_lock_weighted_start` count): the
+// rows with a finite side that raising (`up`) or lowering (`down`) it moves
+// towards.  One pass over the rows, each charged its width plus one;
+// nothing once the deadline cuts it.
+struct Locks {
+    std::vector<HighsInt> up;
+    std::vector<HighsInt> down;
+};
+
+std::optional<Locks> count_locks(const ProblemView& problem, StartBudget& budget) {
+    const auto ncol = static_cast<size_t>(problem.ncol);
+    Locks locks{.up = std::vector<HighsInt>(ncol, 0), .down = std::vector<HighsInt>(ncol, 0)};
+    for (HighsInt row = 0; row < problem.nrow; ++row) {
+        if (budget.charge(static_cast<size_t>(row_width(problem, row)) + 1)) {
+            return std::nullopt;
+        }
+        const HighsInt has_lb = std::isfinite((*problem.row_lower)[row]) ? 1 : 0;
+        const HighsInt has_ub = std::isfinite((*problem.row_upper)[row]) ? 1 : 0;
+        for (HighsInt p = (*problem.ar_start)[row]; p < (*problem.ar_start)[row + 1]; ++p) {
+            const HighsInt col = (*problem.ar_index)[p];
+            const double coeff = (*problem.ar_value)[p];
+            if (coeff > 0) {
+                locks.up[col] += has_ub;
+                locks.down[col] += has_lb;
+            } else if (coeff < 0) {
+                locks.up[col] += has_lb;
+                locks.down[col] += has_ub;
+            }
+        }
+    }
+    return locks;
+}
+
+// Set every column with finite, distinct bounds to the bound `goes_up`
+// picks for it, rounded for an integer column; the others keep their value.
+template <class GoesUp>
+void set_lock_bounds(const ProblemView& problem, std::vector<double>& x, GoesUp&& goes_up) {
+    for (HighsInt col = 0; col < problem.ncol; ++col) {
+        const double lower = (*problem.col_lower)[col];
+        const double upper = (*problem.col_upper)[col];
+        if (!std::isfinite(lower) || !std::isfinite(upper) || lower >= upper) {
+            continue;
+        }
+        const double value = goes_up(col) ? upper : lower;
+        x[col] = is_integer(*problem.integrality, col) ? std::round(value) : value;
+    }
+}
+
+// cuOpt's `card_group_of_variable` over `rows`: the one row (its index in
+// `rows`) holding a column, -1 for none, -2 for several.  Nothing once the
+// deadline cuts it.
+std::optional<std::vector<HighsInt>> group_owners(const ProblemView& problem,
+                                                  std::span<const ExactKRow> rows,
+                                                  StartBudget& budget) {
+    const auto& start = *problem.ar_start;
+    const auto& index = *problem.ar_index;
+    std::vector<HighsInt> owner(static_cast<size_t>(problem.ncol), -1);
+    for (size_t g = 0; g < rows.size(); ++g) {
+        const HighsInt row = rows[g].row;
+        if (budget.charge(static_cast<size_t>(row_width(problem, row)) + 1)) {
+            return std::nullopt;
+        }
+        const auto group = static_cast<HighsInt>(g);
+        for (HighsInt p = start[row]; p < start[row + 1]; ++p) {
+            HighsInt& o = owner[index[p]];
+            o = o == -1 || o == group ? group : -2;
+        }
+    }
+    return owner;
+}
+
+// Whether `row`, group `group` of `owner`, shares no column with another
+// group and has exactly one member at 1 in `x` (cuOpt's one-hot test).
+bool is_lone_one_hot(const ProblemView& problem, HighsInt row, HighsInt group,
+                     const std::vector<HighsInt>& owner, const std::vector<double>& x) {
+    HighsInt selected = 0;
+    for (HighsInt p = (*problem.ar_start)[row]; p < (*problem.ar_start)[row + 1]; ++p) {
+        const HighsInt col = (*problem.ar_index)[p];
+        if (owner[col] != group) {
+            return false;
+        }
+        selected += x[col] > 0.5 ? 1 : 0;
+    }
+    return selected == 1;
+}
+
 }  // namespace
 
 HighsInt count_violated_rows(const ProblemView& problem, const std::vector<double>& x,
@@ -288,18 +385,172 @@ bool exact_k_start(const ProblemView& problem, std::span<const ExactKRow> rows,
     return true;
 }
 
+bool lock_weighted_start(const ProblemView& problem, std::vector<double>& x, StartBudget& budget) {
+    const std::optional<Locks> locks = count_locks(problem, budget);
+    if (!locks) {
+        return false;
+    }
+    set_lock_bounds(problem, x, [&](HighsInt col) { return locks->up[col] <= locks->down[col]; });
+    budget.charge(static_cast<size_t>(problem.ncol));
+    return true;
+}
+
+Rng ambiguous_lock_rng(uint32_t seed) {
+    return Rng((kAmbiguousLockStream << 32) | seed);
+}
+
+bool ambiguous_lock_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
+                          StartBudget& budget) {
+    const std::optional<Locks> locks = count_locks(problem, budget);
+    if (!locks) {
+        return false;
+    }
+    std::uniform_real_distribution<double> coin(0.0, 1.0);
+    // cuOpt's order: a coin only for a column that does not go up outright.
+    set_lock_bounds(problem, x, [&](HighsInt col) {
+        const HighsInt up = locks->up[col];
+        const HighsInt down = locks->down[col];
+        const bool ambiguous = std::abs(up - down) <= kAmbiguousLockGap;
+        return up < down || (ambiguous && coin(rng) < 0.5);
+    });
+    budget.charge(static_cast<size_t>(problem.ncol));
+    return true;
+}
+
+bool anchor_repair(const ProblemView& problem, std::vector<double>& x, StartBudget& budget) {
+    // The activities at the anchor and the rows violated there.
+    std::vector<double> activity(static_cast<size_t>(problem.nrow));
+    std::vector<HighsInt> violated;
+    for (HighsInt row = 0; row < problem.nrow; ++row) {
+        if (budget.charge(static_cast<size_t>(row_width(problem, row)) + 1)) {
+            return false;
+        }
+        activity[row] = row_activity(problem, row, x);
+        if (is_row_violated(activity[row], (*problem.row_lower)[row], (*problem.row_upper)[row],
+                            problem.feastol)) {
+            violated.push_back(row);
+        }
+    }
+    const auto baseline = static_cast<HighsInt>(violated.size());
+    if (baseline == 0 || baseline <= problem.nrow / kAnchorRepairViolatedShare) {
+        return false;
+    }
+    std::vector<double> candidate = x;
+    std::vector<RepairMove> candidates;
+    for (const HighsInt row : violated) {
+        if (budget.charge(static_cast<size_t>(row_width(problem, row)))) {
+            return false;
+        }
+        const double lb = (*problem.row_lower)[row];
+        const double ub = (*problem.row_upper)[row];
+        // cuOpt moves each row from its activity at the anchor (its `h_lhs`,
+        // not recomputed as earlier rows move shared columns), with no
+        // tolerance on where it stops: kept as written.
+        double sum = activity[row];
+        double direction = 0.0;
+        double target = 0.0;
+        if (sum < lb) {
+            direction = 1.0;
+            target = lb;
+        } else if (sum > ub) {
+            direction = -1.0;
+            target = ub;
+        } else {
+            continue;
+        }
+        collect_repair_moves(problem, row, direction, candidate, candidates);
+        budget.charge(sort_effort(candidates.size()));
+        for (const RepairMove& m : candidates) {
+            if (direction > 0 ? sum >= target : sum <= target) {
+                break;
+            }
+            sum += m.coeff * (m.new_val - candidate[m.var]);
+            candidate[m.var] = m.new_val;
+        }
+    }
+    const HighsInt after = count_violated_rows(problem, candidate, budget);
+    if (budget.expired() || after >= baseline) {
+        return false;
+    }
+    x = std::move(candidate);
+    return true;
+}
+
+bool structural_completion_start(const ProblemView& problem, const RowStructure& structure,
+                                 std::vector<double>& x, StartBudget& budget) {
+    const bool locked = lock_weighted_start(problem, x, budget);
+    const bool exact = exact_k_start(problem, structure.exact_k, x, budget);
+    const bool covered = greedy_covering_start(problem, x, budget);
+    const bool repaired = anchor_repair(problem, x, budget);
+    return locked || exact || covered || repaired;
+}
+
+bool ordinal_midpoint_start(const ProblemView& problem, std::span<const ExactKRow> rows,
+                            std::vector<double>& x, StartBudget& budget) {
+    if (rows.empty()) {
+        return false;
+    }
+    const std::optional<std::vector<HighsInt>> owner = group_owners(problem, rows, budget);
+    if (!owner) {
+        return false;
+    }
+    std::vector<HighsInt> groups;
+    int64_t covered = 0;
+    for (size_t g = 0; g < rows.size(); ++g) {
+        const HighsInt row = rows[g].row;
+        const HighsInt width = row_width(problem, row);
+        if (budget.charge(static_cast<size_t>(width) + 1)) {
+            return false;
+        }
+        if (width >= kOrdinalMinWidth &&
+            is_lone_one_hot(problem, row, static_cast<HighsInt>(g), *owner, x)) {
+            groups.push_back(row);
+            covered += width;
+        }
+    }
+    const auto n_binary = static_cast<int64_t>(std::ranges::count(problem.binary, uint8_t{1}));
+    if (budget.charge(static_cast<size_t>(problem.ncol)) || groups.size() < kOrdinalMinGroups ||
+        n_binary == 0 || kOrdinalCoverDen * covered < kOrdinalCoverNum * n_binary) {
+        return false;
+    }
+    const auto& start = *problem.ar_start;
+    const auto& index = *problem.ar_index;
+    for (const HighsInt row : groups) {
+        const HighsInt middle = start[row] + (row_width(problem, row) / 2);
+        for (HighsInt p = start[row]; p < start[row + 1]; ++p) {
+            x[index[p]] = p == middle ? 1.0 : 0.0;
+        }
+    }
+    budget.charge(static_cast<size_t>(covered));
+    return true;
+}
+
 FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot) {
     const FjPersona persona = kLanePersonas[lane_of(slot)];
-    if (persona == FjPersona::kSeeded || nnz > kPersonaNnzLimit) {
+    if (nnz > kPersonaNnzLimit) {
         return FjPersona::kSeeded;
     }
-    const bool covering = structure.lower_bound_rows > 0;
-    // A `k = 0` row only re-fixes what the bound start already has at zero.
-    if (persona == FjPersona::kExactK &&
-        std::ranges::any_of(structure.exact_k, [](const ExactKRow& r) { return r.k >= 1; })) {
-        return FjPersona::kExactK;
+    const FjPersona covering =
+        structure.lower_bound_rows > 0 ? FjPersona::kCovering : FjPersona::kSeeded;
+    switch (persona) {
+        case FjPersona::kSeeded:
+            return FjPersona::kSeeded;
+        case FjPersona::kCovering:
+            return covering;
+        case FjPersona::kExactK:
+            // A `k = 0` row only re-fixes what the bound start already has
+            // at zero.
+            return std::ranges::any_of(structure.exact_k,
+                                       [](const ExactKRow& r) { return r.k >= 1; })
+                       ? FjPersona::kExactK
+                       : covering;
+        case FjPersona::kCompletion:
+        case FjPersona::kCoveringCompletion:
+        case FjPersona::kAmbiguousLock:
+        case FjPersona::kOrdinalMidpoint:
+            return persona;
     }
-    return covering ? FjPersona::kCovering : FjPersona::kSeeded;
+    return FjPersona::kSeeded;
 }
 
 bool continuous_objective_model(const ProblemView& problem) {
@@ -317,7 +568,7 @@ bool continuous_objective_model(const ProblemView& problem) {
 }
 
 void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
-                      const RowStructure& structure, std::vector<double>& start,
+                      const RowStructure& structure, uint32_t seed, std::vector<double>& start,
                       StartBudget& budget) {
     if (!start.empty()) {
         if (!lane_ignores_point(slot)) {
@@ -325,7 +576,7 @@ void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem
         }
         start.clear();
     }
-    apply_persona(persona, problem, structure, start, budget);
+    apply_persona(persona, problem, structure, seed, start, budget);
 }
 
 bool lp_rounded_start(const ProblemView& problem, std::span<const double> lp_x, Rng& rng,
@@ -359,7 +610,7 @@ bool lp_rounded_start(const ProblemView& problem, std::span<const double> lp_x, 
 }
 
 void apply_persona(FjPersona persona, const ProblemView& problem, const RowStructure& structure,
-                   std::vector<double>& start, StartBudget& budget) {
+                   uint32_t seed, std::vector<double>& start, StartBudget& budget) {
     // The zero charge polls the deadline before anything is touched.
     if (persona == FjPersona::kSeeded || budget.charge(0)) {
         return;
@@ -374,8 +625,38 @@ void apply_persona(FjPersona persona, const ProblemView& problem, const RowStruc
         start[col] = fj_clamped_start(lower, upper, start[col]);
     }
     budget.charge(static_cast<size_t>(problem.ncol));
-    if (persona == FjPersona::kExactK) {
-        exact_k_start(problem, structure.exact_k, start, budget);
+    // cuOpt's `apply_lane_diversification` order for each lane.
+    switch (persona) {
+        case FjPersona::kSeeded:
+            break;
+        case FjPersona::kCovering:
+            greedy_covering_start(problem, start, budget);
+            break;
+        case FjPersona::kExactK:
+            exact_k_start(problem, structure.exact_k, start, budget);
+            greedy_covering_start(problem, start, budget);
+            break;
+        case FjPersona::kCompletion:
+            structural_completion_start(problem, structure, start, budget);
+            break;
+        case FjPersona::kCoveringCompletion:
+            greedy_covering_start(problem, start, budget);
+            structural_completion_start(problem, structure, start, budget);
+            greedy_covering_start(problem, start, budget);
+            break;
+        case FjPersona::kAmbiguousLock: {
+            // As in cuOpt, the completion's lock-weighted step then sets
+            // every column the coins set, from the same bounds, so lane 12
+            // starts as lane 1 does; kept as written.
+            Rng rng = ambiguous_lock_rng(seed);
+            ambiguous_lock_start(problem, rng, start, budget);
+            greedy_covering_start(problem, start, budget);
+            structural_completion_start(problem, structure, start, budget);
+            break;
+        }
+        case FjPersona::kOrdinalMidpoint:
+            structural_completion_start(problem, structure, start, budget);
+            ordinal_midpoint_start(problem, structure.exact_k, start, budget);
+            break;
     }
-    greedy_covering_start(problem, start, budget);
 }

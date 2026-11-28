@@ -248,7 +248,11 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # donation, the objective-weight floor and initial weight), and
 # `setConstraintWeight` / `constraintWeight` / `currentObjectiveWeight` /
 # `numWeightBumps`.  With no policy set the solver is upstream's.
-set(PATCH_VERSION "53")
+#
+# Version 54 rewords `mip_heuristic_fj_personas` for the completion lanes
+# (#369: lanes 1, 9, 11, 12, 15) and `mip_heuristic_skip_submip_chain` for
+# the skip long-lived slots imply (#337, #378).
+set(PATCH_VERSION "54")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -608,11 +612,11 @@ set(_patch_options
     "mip_heuristic_ruin_patience:double:0.0:${kEffortMax}:Patience for the ruin-and-repair LNS presolve heuristic: improvement-free effort tolerated before it gives up, as a multiple of nnz<<10, the same unit as this heuristic's effort option, clamped to a quarter of it (0 disables the gate)"
     "mip_heuristic_recombine_patience:double:0.0:${kEffortMax}:Patience for the recombination presolve heuristic: improvement-free effort tolerated before it gives up, as a multiple of nnz<<10, the same unit as this heuristic's effort option, clamped to a quarter of it (0 disables the gate)"
     "mip_heuristic_presolve_only:bool:false:-:Exit the solve after the presolve heuristic chain, before the root LP, keeping the incumbent it found"
-    "mip_heuristic_skip_submip_chain:bool:false:-:Run no presolve heuristic in a RINS/RENS sub-MIP, which inherits every other option from its parent. The default false runs the chain there as in the top-level solve"
+    "mip_heuristic_skip_submip_chain:bool:false:-:Run no presolve heuristic in a RINS/RENS sub-MIP, which inherits every other option from its parent. The default false runs the chain there as in the top-level solve, except while long-lived slots run (mip_heuristic_long_lived on, mip_heuristic_long_lived_threads above 0 and a slot heuristic enabled), when a sub-MIP skips it too"
     "mip_heuristic_fj_restart:int:0:2:Point a rebuilt FeasibilityJump presolve worker restarts from. 0 the default (the pool's best). 1 best (the same for FJ). 2 hybrid (Local-MIP v2's hybrid restart, each column the best's value or a random one within its bounds, 50/50)"
     "mip_heuristic_local_mip_restart:int:0:2:Point a rebuilt LocalMIP presolve worker restarts from. 0 the default (a pool draw, perturbed). 1 best (the pool's best, unperturbed). 2 hybrid (Local-MIP v2's hybrid restart, each column the best's value or a random one within its bounds, 50/50)"
     "mip_heuristic_local_mip_restart_weights:bool:false:-:Start a rebuilt LocalMIP presolve worker's weights, with probability one half, at draws from {1, 2} instead of 1 (CP-SAT's restart weight draw)"
-    "mip_heuristic_fj_personas:bool:false:-:Run FeasibilityJump's slots, long-lived ones included, as cuOpt's lane table, slot s being lane s mod 16. A slot's first worker starts as its lane does, by cuOpt's seeding rule (with a point, lane 0 and odd lanes keep it and the other even lanes drop it) and from the lane's structural start where the model supports it (greedy covering on lanes 3, 10, 11 and 12, exact-k then covering on lane 8)"
+    "mip_heuristic_fj_personas:bool:false:-:Run FeasibilityJump's slots, long-lived ones included, as cuOpt's lane table, slot s being lane s mod 16. A slot's first worker starts as its lane does, by cuOpt's seeding rule (with a point, lane 0 and odd lanes keep it and the other even lanes drop it) and from the lane's structural start where the model supports it (greedy covering on lanes 3 and 10, exact-k then covering on lane 8, and on lanes 1, 9, 11, 12 and 15 the structural completion, with covering around it on lane 11, ambiguous-lock bounds and covering before it on lane 12 and the ordinal midpoint after it on lane 15)"
     "mip_heuristic_fj_lp_persona:bool:false:-:Give the last worker of the dive-time fpr_lp heuristic, when it has two or more, to FeasibilityJump started from the dive's LP solution rounded at random (cuOpt's LP start persona) instead of an LP-FPR arm, when its budget holds FJ's callback period (about 488 nonzeros per worker at the default share). Needs mip_heuristic_fpr_lp_effort above 0"
     "mip_heuristic_fj_exchange:bool:false:-:Give the FeasibilityJump workers on cuOpt's exchange lanes (slots 1, 7, 11 and 15 mod 16, long-lived ones included) cuOpt's cardinality exchange, a compound move that sets one member of a uniform binary equality row from 1 to 0 and another from 0 to 1 so the row's count is kept"
     "mip_heuristic_scylla_cuopt_pump:bool:false:-:Run the Scylla presolve heuristic's pump as cuOpt's: an L1 distance projection blended with the objective, its weight reset on each improvement, a PDLP tolerance set by how integral the last LP point is, a warm start from the rounding, and fix-and-propagate with repair on every chain. Needs mip_heuristic_scylla_effort above 0"

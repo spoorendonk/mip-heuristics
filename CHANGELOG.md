@@ -97,6 +97,18 @@ linked from each entry.
   initial objective weight on lanes 3, 9 and 15 of continuous-objective
   models. Lane 0 stays vanilla FJ. A default run is unchanged: the option
   stays off.
+- **FJ's lane table gains cuOpt's completion starts** (#369, part of #312):
+  with `mip_heuristic_fj_personas` on, lanes 1 and 9 start from cuOpt's
+  structural completion (lock-weighted bounds, the exact-k start, the
+  covering start, then a greedy anchor repair when more than a fifth of the
+  rows are violated), lane 11 from covering, the completion and covering
+  again, lane 12 from ambiguous-lock bounds and covering before the
+  completion, and lane 15 from the completion then the ordinal midpoint of
+  its one-hot groups. These lanes take their start on any model, so the
+  row-structure pass now runs whenever a slot reaches lane 1, and
+  `[FjPersonas]` gains `slots_completion=`, `slots_covering_completion=`,
+  `slots_ambiguous_lock=` and `slots_ordinal_midpoint=`. A default run is
+  unchanged: the option stays off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper
