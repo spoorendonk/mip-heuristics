@@ -1527,3 +1527,20 @@ TEST_CASE("personas: every lane but 0 and 8 tries the network start, and not on 
     REQUIRE(lane_ignores_point(6));
     CHECK(lane_start(6, point) == kNetworkTree);
 }
+
+TEST_CASE("personas: a seeded lane's slot plans the structure its network start reads",
+          "[core][fj_personas]") {
+    // Lane 5 has no persona, so only its network start asks `fj`'s lane
+    // plan for the structure pass; one slot, on the caller's thread.
+    const HighsLp lp = fixed_charge_network();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    const Setup s(lp, highs.getOptions().log_options);
+    HeuristicBudget budget = make_until_stopped_budget(1024, 1);
+    budget.total = size_t{1} << 20;
+    budget.fj_personas = true;
+    StartLog log;
+    SolutionSink sink(*s.problem.integrality, 0);
+    REQUIRE(fj::run_until_stopped(s.problem, budget, s.exec, 5, RestartSource{}, sink) > 0);
+    CHECK(log.first(5) == kNetworkTree);
+}

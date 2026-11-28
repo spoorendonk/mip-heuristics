@@ -11,6 +11,11 @@
 //   cuOpt's clock does; reached earlier, or at the deadline, nothing is kept.
 // - The jitter is an `Rng` of the slot's seed and `kNetworkStream`, not the
 //   lane's PCG after its other draws.
+// - It reads the model's integrality, as all of FJ here does: cuOpt's
+//   climber first promotes implied integers (`detect_implied_integers`, a
+//   lone continuous column with integral bounds in an integral equality),
+//   so a flow column fixed integral by a leaf's node row fails cuOpt's
+//   capacity-row test and the network goes uncertified there, not here.
 // - It reads the model's bounds, not a lane's propagated ones (#374), and
 //   `feastol` for the final check, where cuOpt reads its absolute tolerance;
 //   the tree cost is a plain sum where cuOpt's is compensated.

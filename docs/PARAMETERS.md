@@ -2626,7 +2626,9 @@ start, which in cuOpt returns once a start is feasible
 refuses a point no better than a start the lane already committed
 (`try_commit_start`); only its p-median start, not ported, commits before
 this one, so nothing here has to beat one, and a seeded lane's start is
-replaced or left as it came.
+replaced or left as it came. It reads the model's integrality, where
+cuOpt's climber first promotes implied integers, which can fail a flow
+column's capacity row there.
 
 The structural completion (#369; cuOpt's
 `apply_structural_completion_start`) is the lock-weighted start
@@ -2713,8 +2715,8 @@ violated-row count and its bound and integrality check where cuOpt reads
 its row and variable tolerances; its exchange draws are an `Rng` of the
 slot's seed and `kAffineStream`, not cuOpt's PCG; and it follows no bound
 propagation (cuOpt's even lanes propagate first, #374) and no
-unit-commitment, p-median or fixed-charge-network start, which cuOpt's
-worker may run before it and which are not ported.
+unit-commitment or p-median start, which cuOpt's worker may run before it
+and which are not ported; it follows the network start (#383).
 
 ### `mip_heuristic_fj_personas` — FJ's lane table
 
