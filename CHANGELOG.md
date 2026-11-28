@@ -179,6 +179,15 @@ linked from each entry.
   capped by effort (`kNetworkEffortCap`, or 1/10 of what the worker's effort
   has left), not cuOpt's `min(0.5 s, 0.1 × the lane's time left)`. A default
   run is unchanged: the option stays off.
+- **FJ's even lanes propagate their bounds** (#386, part of #374): with
+  `mip_heuristic_fj_personas` on, lanes 2, 4, 6, 8, 12 and 14 run up to 10
+  passes of cuOpt's activity-based bound tightening on a lane-local copy of
+  the column bounds after their construction and precedence starts, clamp
+  the start into the tightened domains, and search them with every worker
+  of the slot; the network and affine starts that follow read them. The
+  shared model and HiGHS's state are untouched. `[FjPersonas]` gains
+  `slots_boundprop=`, and a per-slot line `boundprop_passes=` and
+  `bounds_tightened=`. A default run is unchanged: the option stays off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper

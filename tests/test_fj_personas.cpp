@@ -332,9 +332,10 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
     // lets each slot that starts before the first attempt ends build its
     // worker and run that attempt alone, so the dispatch's effort is that
     // pass and that read plus the first attempts of the slots that built
-    // one: seeded slots 0 and 2's, computed here by workers built as
-    // `fj::run` builds them, and persona slots 1 and 3's, each its start's
-    // charge alone, since that fills the one-unit cap.  This pins the pass
+    // one: seeded slot 0's, computed here by a worker built as `fj::run`
+    // builds it, and persona slots 1 and 3's and slot 2's, which propagates
+    // (#386), each its start's charge alone, since that fills the one-unit
+    // cap.  This pins the pass
     // on every schedule and a start's charge when its slot runs, which it
     // may not when another ends first; the charge itself is pinned above.
     const HighsLp lp =
@@ -368,7 +369,10 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
     for (int slot = 0; slot < kSlots; ++slot) {
         const uint32_t slot_seed = seed + static_cast<uint32_t>(slot);
         const FjPersona persona = lane_persona(structure, s.problem.nnz, static_cast<size_t>(slot));
-        if (persona == FjPersona::kSeeded) {
+        // Slot 2 is seeded but propagates (#386): its start's charge is the
+        // propagation's.
+        const bool propagates = lane_propagates(static_cast<size_t>(slot));
+        if (persona == FjPersona::kSeeded && !propagates) {
             FjWorker worker(s.problem, s.exec, scratch, kLarge, kLarge, slot_seed, {},
                             WorkerTrace{slot, 0});
             worker.set_weight_policy(lane_weight_policy(static_cast<size_t>(slot), false));
@@ -379,7 +383,9 @@ TEST_CASE("personas: fj::run charges the structure pass and the start to the dis
         }
         std::vector<double> persona_start;
         StartBudget start_budget(s.exec);
-        apply_persona(persona, false, s.problem, structure, slot_seed, persona_start, start_budget);
+        LaneDomains domains;
+        apply_persona(persona, false, s.problem, structure, slot_seed, persona_start, start_budget,
+                      propagates ? &domains : nullptr);
         booked[slot] = start_budget.effort();
         REQUIRE(booked[slot] > 0);
     }
@@ -552,7 +558,9 @@ TEST_CASE("personas: a slot seeds its lane from the pool's point by cuOpt's rule
     // chain_cover, maximising the ones: all ones is its one optimum, so the
     // pool's best stays that point whatever the slot finds.  Lane 1 keeps it
     // as slot 0 does; lane 2 drops it, and has no persona, since chain_cover
-    // has no equality row for its affine start (#371).  With no source a
+    // has no equality row for its affine start (#371), but propagates its
+    // bounds (#386), which proves nothing here, so it starts from the bound
+    // start, all zeros, built by the propagation step.  With no source a
     // slot's first worker reads the pool, the path `fj::run`'s slots take
     // (`build_worker`); each slot runs alone on the caller's thread, so no
     // slot waits on the scheduler for a thread (#388).  Lane 8 is checked
@@ -576,7 +584,7 @@ TEST_CASE("personas: a slot seeds its lane from the pool's point by cuOpt's rule
     };
     CHECK(first_start(0) == ones);
     CHECK(first_start(1) == ones);
-    CHECK(first_start(2).empty());
+    CHECK(first_start(2) == std::vector<double>(4, 0.0));
 }
 
 TEST_CASE("personas: a long-lived slot starts as its lane and keeps its exchange",
@@ -627,9 +635,10 @@ TEST_CASE("personas: a long-lived slot starts as its lane and keeps its exchange
         }
     }
     // Lane 2's affine start (#371) solves the two rows; lane 6, seeded and
-    // even, drops the point.
+    // even, drops the point, and its propagation (#386), which proves
+    // nothing here, builds the bound start.
     CHECK(is_feasible(lp, run_slot(2)->first(2)));
-    CHECK(run_slot(6)->first(6).empty());
+    CHECK(run_slot(6)->first(6) == std::vector<double>(4, 0.0));
 }
 
 // cuOpt's LP start (#217).  i0 integer in [0, 10], c1 continuous in
@@ -1524,4 +1533,181 @@ TEST_CASE("personas: a seeded lane's slot plans the structure its network start 
     SolutionSink sink(*s.problem.integrality, 0);
     REQUIRE(fj::run_until_stopped(s.problem, budget, s.exec, 5, RestartSource{}, sink) > 0);
     CHECK(log.first(5) == kNetworkTree);
+}
+
+namespace {
+
+// Integer i0, i1 in [0, 10], continuous c2 in [0, 10]: `2 i0 + 3 i1 <= 7`
+// implies i0 <= 3 and i1 <= 2 once rounded down; `c2 - i0 >= 5` implies
+// c2 >= 5.  All three in the first pass, and the second changes nothing.
+HighsLp implied() {
+    using V = HighsVarType;
+    return model({V::kInteger, V::kInteger, V::kContinuous}, {10, 10, 10},
+                 {{-kHighsInf, 7, {{0, 2}, {1, 3}}}, {5, kHighsInf, {{2, 1}, {0, -1}}}});
+}
+
+LaneDomains propagated(const Setup& s) {
+    LaneDomains d{.lower = *s.problem.col_lower, .upper = *s.problem.col_upper};
+    StartBudget budget(s.exec);
+    bound_propagation(s.problem, d, budget);
+    return d;
+}
+
+}  // namespace
+
+TEST_CASE("personas: bound propagation tightens the implied bounds", "[core][fj_personas]") {
+    const HighsLp lp = implied();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const LaneDomains d = propagated(s);
+    CHECK(d.lower == std::vector<double>{0, 0, 5});
+    CHECK(d.upper == std::vector<double>{3, 2, 10});
+    CHECK(d.passes == 2);
+    CHECK(d.tightened == 3);
+    // The shared view is untouched.
+    CHECK(*s.problem.col_lower == std::vector<double>{0, 0, 0});
+    CHECK(*s.problem.col_upper == std::vector<double>{10, 10, 10});
+}
+
+TEST_CASE("personas: bound propagation rounds an integer limit within feastol",
+          "[core][fj_personas]") {
+    // i0 >= 2.0000005 and i0 <= 6.9999995: within `feastol` of 2 and 7, so
+    // the domain is [2, 7], where plain rounding would make it [3, 6].
+    const HighsLp lp = model({HighsVarType::kInteger}, {10},
+                             {{2.0000005, kHighsInf, {{0, 1}}}, {-kHighsInf, 6.9999995, {{0, 1}}}});
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const LaneDomains d = propagated(s);
+    CHECK(d.lower == std::vector<double>{2});
+    CHECK(d.upper == std::vector<double>{7});
+}
+
+TEST_CASE("personas: bound propagation commits only a move past its threshold",
+          "[core][fj_personas]") {
+    // Continuous c0, c1 in [0, 10]: c0 <= 9.9995 moves its bound by less
+    // than `kBoundPropCommitScale * feastol`, c1 <= 9.99 by more.
+    REQUIRE(kBoundPropCommitScale * kFeasTol > 0.0005);
+    REQUIRE(kBoundPropCommitScale * kFeasTol < 0.01);
+    using V = HighsVarType;
+    const HighsLp lp = model({V::kContinuous, V::kContinuous}, {10, 10},
+                             {{-kHighsInf, 9.9995, {{0, 1}}}, {-kHighsInf, 9.99, {{1, 1}}}});
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const LaneDomains d = propagated(s);
+    CHECK(d.upper == std::vector<double>{10, 9.99});
+    CHECK(d.tightened == 1);
+}
+
+TEST_CASE("personas: bound propagation stops at cuOpt's round cap", "[core][fj_personas]") {
+    // `reverse_chain`'s links `x_{i+1} - x_i >= 1`, in reverse row order:
+    // each pass raises every lower bound by one, as far as its column's
+    // index, and the upper bounds all fall in the first pass.  Twelve links
+    // would need twelve passes; the cap leaves every lower bound at most 10.
+    constexpr HighsInt kLinks = 12;
+    static_assert(kLinks > kBoundPropRounds);
+    const HighsLp lp = reverse_chain(kLinks, 100);
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const LaneDomains d = propagated(s);
+    CHECK(d.passes == kBoundPropRounds);
+    for (HighsInt k = 0; k <= kLinks; ++k) {
+        CHECK(d.lower[k] == static_cast<double>(std::min<HighsInt>(k, kBoundPropRounds)));
+        CHECK(d.upper[k] == static_cast<double>(100 - kLinks + k));
+    }
+}
+
+TEST_CASE("personas: bound propagation leaves a row with an infinite activity inert",
+          "[core][fj_personas]") {
+    // Free c0 and integer i1 in [0, 10]: `c0 + i1 <= 5` has no finite
+    // minimum activity and `c0 + i1 >= 3` no finite maximum.
+    using V = HighsVarType;
+    HighsLp lp = model({V::kContinuous, V::kInteger}, {kHighsInf, 10},
+                       {{-kHighsInf, 5, {{0, 1}, {1, 1}}}, {3, kHighsInf, {{0, 1}, {1, 1}}}});
+    lp.col_lower_[0] = -kHighsInf;
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const LaneDomains d = propagated(s);
+    CHECK(d.lower == *s.problem.col_lower);
+    CHECK(d.upper == *s.problem.col_upper);
+    CHECK(d.passes == 1);
+    CHECK(d.tightened == 0);
+}
+
+TEST_CASE("personas: bound propagation past the deadline proves nothing", "[core][fj_personas]") {
+    const HighsLp lp = implied();
+    Highs highs;
+    Setup s(lp, highs.getOptions().log_options);
+    const std::atomic<bool> stopped{true};
+    s.exec.stop = &stopped;
+    const LaneDomains d = propagated(s);
+    CHECK(d.lower == *s.problem.col_lower);
+    CHECK(d.upper == *s.problem.col_upper);
+}
+
+TEST_CASE("personas: the even lanes but 0 and 10 propagate", "[core][fj_personas]") {
+    for (size_t slot = 0; slot < 2 * kLanePeriod; ++slot) {
+        const size_t lane = slot % kLanePeriod;
+        CHECK(lane_propagates(slot) ==
+              (lane == 2 || lane == 4 || lane == 6 || lane == 8 || lane == 12 || lane == 14));
+    }
+}
+
+TEST_CASE("personas: a propagating lane's start is clamped into its domains",
+          "[core][fj_personas]") {
+    const HighsLp lp = implied();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    REQUIRE(lane_persona(structure, s.problem.nnz, 6) == FjPersona::kSeeded);
+    // Lane 6 drops the point and propagates: the bound start, clamped.
+    std::vector<double> start = {9, 9, 0};
+    StartBudget budget(s.exec);
+    LaneDomains d;
+    apply_lane_start(6, FjPersona::kSeeded, s.problem, structure, 0, start, budget, &d);
+    CHECK(d.upper == std::vector<double>{3, 2, 10});
+    CHECK(start == std::vector<double>{0, 0, 5});
+    // The view the slot's workers search reads the domains, the rest the
+    // model's.
+    const ProblemView lane = with_domains(s.problem, d);
+    CHECK(lane.col_lower == &d.lower);
+    CHECK(lane.col_upper == &d.upper);
+    CHECK(lane.row_lower == s.problem.row_lower);
+    // Without domains a seeded lane's start stays empty, as upstream's.
+    std::vector<double> plain;
+    StartBudget plain_budget(s.exec);
+    apply_lane_start(6, FjPersona::kSeeded, s.problem, structure, 0, plain, plain_budget);
+    CHECK(plain.empty());
+    CHECK(plain_budget.effort() == 0);
+}
+
+TEST_CASE("personas: fj::run propagates only the lanes' slots, and only with the option",
+          "[core][fj_personas]") {
+    // `implied`, minimising `c2 - i0 - i1`, whose one optimum (0, 2, 5) is in
+    // the pool, so its best stays that point whatever the slot finds.  Slot
+    // 2 is seeded (no equality row for its affine start) and propagates: it
+    // drops the point and starts from the bound start clamped into its
+    // domains.  Slot 0, and slot 2 with the option off, start from the
+    // pool's point, as upstream's.  Each slot runs alone on the caller's
+    // thread, the path `fj::run`'s slots take (`build_worker`), as above.
+    HighsLp lp = implied();
+    lp.col_cost_ = {-1, -1, 1};
+    const std::vector<double> optimum = {0, 2, 5};
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    const Setup s(lp, highs.getOptions().log_options);
+    for (const bool personas : {true, false}) {
+        HeuristicBudget budget = make_until_stopped_budget(1024, 1);
+        budget.total = size_t{1} << 20;
+        budget.fj_personas = personas;
+        const auto first_start = [&](int slot) {
+            StartLog log;
+            SolutionSink sink(*s.problem.integrality, 0);
+            REQUIRE(sink.offer(3.0, optimum, WorkerTrace{}, 0).accepted);
+            REQUIRE(fj::run_until_stopped(s.problem, budget, s.exec, slot, RestartSource{}, sink) >
+                    0);
+            return log.first(slot);
+        };
+        CHECK(first_start(0) == optimum);
+        CHECK(first_start(2) == (personas ? std::vector<double>{0, 0, 5} : optimum));
+    }
 }

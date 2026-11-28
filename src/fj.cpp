@@ -34,7 +34,18 @@ struct StartCharge {
     bool cut = false;
 };
 
+// A propagating slot's domains (#386) and the view its workers search,
+// which points at them; behind a pointer, so the view survives `FjState`'s
+// moves.
+struct LaneView {
+    LaneDomains domains;
+    ProblemView view;
+};
+
 struct FjState {
+    // Declared before `worker`, which holds a reference to `lane->view`, so
+    // it is destroyed after it.
+    std::unique_ptr<LaneView> lane;
     std::unique_ptr<FjWorker> worker;
     uint32_t initial_seed = 0;
     bool first_creation = true;
@@ -63,6 +74,8 @@ struct Lanes {
     size_t first = 0;
     std::vector<FjPersona> persona;
     std::vector<uint8_t> exchange;
+    // The slots in the range that propagate their bounds (#386), for the log.
+    int boundprop = 0;
     // `continuous_objective_model`, read for the lanes' weight policy (#366)
     // only if a slot in the range is one of `lane_reads_objective`'s.
     bool continuous_objective = false;
@@ -94,6 +107,7 @@ Lanes plan_lanes(const ProblemView& problem, const HeuristicBudget& budget,
         needed = needed || lane_needs_pass(slot);
         reads_objective = reads_objective || (budget.fj_personas && lane_reads_objective(slot));
         reads_hub = reads_hub || (budget.fj_personas && lane_reads_hub(slot));
+        out.boundprop += budget.fj_personas && lane_propagates(slot) ? 1 : 0;
     }
     if (reads_objective && !exec.past_deadline()) {
         out.continuous_objective = continuous_objective_model(problem);
@@ -136,7 +150,7 @@ void log_lanes(const Lanes& lanes, const ExecutionContext& exec) {
                 "precedence=%d flow=%d exact_k=%d slots_covering=%d slots_exact_k=%d "
                 "slots_exchange=%d slots_completion=%d slots_covering_completion=%d "
                 "slots_ambiguous_lock=%d slots_ordinal_midpoint=%d slots_precedence=%d "
-                "slots_affine=%d affine_rows=%d\n",
+                "slots_affine=%d affine_rows=%d slots_boundprop=%d\n",
                 kind(RowKind::kPartitioning), kind(RowKind::kPacking), kind(RowKind::kCovering),
                 kind(RowKind::kCardinality), kind(RowKind::kPrecedence),
                 kind(RowKind::kFlowConservation), static_cast<int>(lanes.structure.exact_k.size()),
@@ -145,7 +159,7 @@ void log_lanes(const Lanes& lanes, const ExecutionContext& exec) {
                 slots_with(FjPersona::kCompletion), slots_with(FjPersona::kCoveringCompletion),
                 slots_with(FjPersona::kAmbiguousLock), slots_with(FjPersona::kOrdinalMidpoint),
                 slots_with(FjPersona::kPrecedence), slots_with(FjPersona::kAffine),
-                static_cast<int>(lanes.structure.affine_rows));
+                static_cast<int>(lanes.structure.affine_rows), lanes.boundprop);
 }
 
 // Slot `worker_idx`, with no worker built yet.  Its first worker is pinned
@@ -227,13 +241,29 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
     // The lane table sets the first worker's start only (#206, #365).
     StartCharge charge;
     if (!restart && budget.fj_personas) {
+        const auto slot = static_cast<size_t>(state.trace.worker);
+        // A propagating slot's domains are built with its first start and
+        // kept for its whole run (#386).
+        if (lane_propagates(slot)) {
+            state.lane = std::make_unique<LaneView>();
+        }
         // The worker's effort, which the start's charge comes off, sets
         // the affine start's share of it (#371).
         StartBudget start_budget(exec, budget.per_worker);
-        apply_lane_start(static_cast<size_t>(state.trace.worker), state.persona, problem,
-                         lanes.structure, state.initial_seed, start, start_budget);
+        apply_lane_start(slot, state.persona, problem, lanes.structure, state.initial_seed, start,
+                         start_budget, state.lane ? &state.lane->domains : nullptr);
         charge = {.effort = start_budget.effort(), .cut = start_budget.expired()};
+        if (state.lane) {
+            state.lane->view = with_domains(problem, state.lane->domains);
+            highsLogDev(exec.log_options, HighsLogType::kVerbose,
+                        "[FjPersonas] slot=%d boundprop_passes=%d bounds_tightened=%d\n",
+                        state.trace.worker, state.lane->domains.passes,
+                        static_cast<int>(state.lane->domains.tightened));
+        }
     }
+    // The model every worker of the slot searches: its propagated domains',
+    // if it has them.
+    const ProblemView& searched = state.lane ? state.lane->view : problem;
     if (g_start_observer) {
         g_start_observer({.slot = state.trace.worker,
                           .rebuild = restart,
@@ -267,7 +297,7 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
         return charge;
     }
     state.worker = std::make_unique<FjWorker>(
-        problem, exec, sink, per_worker, budget.worker_stale, seed, std::move(start), state.trace,
+        searched, exec, sink, per_worker, budget.worker_stale, seed, std::move(start), state.trace,
         std::numeric_limits<double>::infinity(), exchange_rows);
     state.worker->set_weight_policy(state.weights);
     state.worker->set_move_policy(state.moves);

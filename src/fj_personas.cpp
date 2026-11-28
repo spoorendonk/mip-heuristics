@@ -27,10 +27,17 @@
 // - `problem.feastol` where cuOpt hard-codes `1e-6` (HiGHS's default
 //   `mip_feasibility_tolerance` is that value), and a plain row sum where it
 //   uses a compensated one.
-// - The lock-weighted and ambiguous-lock starts (`cpu/setup/bounds.cpp`)
-//   read the model's bounds, not a lane's propagated ones (cuOpt's even
-//   lanes propagate first; #374 owns that).  The ambiguous-lock coins are an
-//   `Rng` of the slot's seed and cuOpt's stream number, not its PCG.
+// - The ambiguous-lock coins (`cpu/setup/bounds.cpp`) are an `Rng` of the
+//   slot's seed and cuOpt's stream number, not its PCG.
+// - Bound propagation (`cpu/setup/bounds.cpp`, #386) reads `feastol` where
+//   cuOpt reads its integrality tolerance, to round a limit, and its
+//   absolute tolerance, for the commit threshold: `FjWorker` rounds an
+//   integer column's bounds with `feastol` too.  It takes a row's two
+//   activities in one read of the row, the same sums.  Like cuOpt's it runs
+//   whatever the model's size, after the lane's construction-time starts,
+//   which read the model's bounds; unlike cuOpt's, lane 0 does not run it
+//   (vanilla FJ here), and a deadline cut keeps the bounds it proved.  No
+//   binary index is rebuilt after it, since nothing that follows reads one.
 // - The ordinal-midpoint groups (`cpu/starts/cardinality.cpp`) are
 //   `detect_structure`'s exact-k rows, which the exchange (#218) also reads
 //   for cuOpt's cardinality index; that index also takes rows with a
@@ -59,7 +66,8 @@
 //   `feastol` for its violated-row count and its bound and integrality
 //   check, where cuOpt reads its row and variable tolerances; its exchange
 //   draws are an `Rng` of the slot's seed and `kAffineStream`, not cuOpt's
-//   PCG.  It follows no bound propagation (#374) and none of cuOpt's
+//   PCG.  On lanes 2 and 4 it follows bound propagation (#386) and reads
+//   the propagated domains, as cuOpt's; it follows none of cuOpt's
 //   unit-commitment or p-median starts, which are not ported (it follows
 //   the network start, #383); like every lane, lanes 2 and 4 are seeded above
 //   `kPersonaNnzLimit`.
@@ -1329,6 +1337,164 @@ bool affine_equality_start(const ProblemView& problem, Rng& rng, std::vector<dou
     return true;
 }
 
+namespace {
+
+// cuOpt's `tighten_lower_bound`: `limit`, rounded up for an integer column,
+// as `col`'s lower bound, if it moves it by more than `commit` and stays
+// within the upper.
+bool tighten_lower(const ProblemView& problem, LaneDomains& d, HighsInt col, double limit,
+                   double commit) {
+    if (!std::isfinite(limit)) {
+        return false;
+    }
+    if (is_integer(*problem.integrality, col)) {
+        limit = std::ceil(limit - problem.feastol);
+    }
+    if (limit > d.upper[col] || limit <= d.lower[col] + commit) {
+        return false;
+    }
+    d.lower[col] = limit;
+    return true;
+}
+
+// cuOpt's `tighten_upper_bound`, its mirror.
+bool tighten_upper(const ProblemView& problem, LaneDomains& d, HighsInt col, double limit,
+                   double commit) {
+    if (!std::isfinite(limit)) {
+        return false;
+    }
+    if (is_integer(*problem.integrality, col)) {
+        limit = std::floor(limit + problem.feastol);
+    }
+    if (limit < d.lower[col] || limit >= d.upper[col] - commit) {
+        return false;
+    }
+    d.upper[col] = limit;
+    return true;
+}
+
+// A row's minimum and maximum activity over the domains, each valid only if
+// every term of it is finite.  One read of the row, where cuOpt's reads it
+// for the finiteness test and again for each sum it takes: the same sums,
+// since a term it skips adds nothing to them.
+struct RowActivity {
+    double min = 0.0;
+    double max = 0.0;
+    bool finite_min = true;
+    bool finite_max = true;
+};
+
+RowActivity row_bounds_activity(const ProblemView& problem, const LaneDomains& d, HighsInt row) {
+    Dot2 min_sum;
+    Dot2 max_sum;
+    RowActivity out;
+    for (HighsInt p = (*problem.ar_start)[row]; p < (*problem.ar_start)[row + 1]; ++p) {
+        const double coeff = (*problem.ar_value)[p];
+        if (coeff == 0.0) {
+            continue;
+        }
+        const HighsInt col = (*problem.ar_index)[p];
+        const double min_x = coeff > 0 ? d.lower[col] : d.upper[col];
+        const double max_x = coeff > 0 ? d.upper[col] : d.lower[col];
+        out.finite_min = out.finite_min && std::isfinite(min_x);
+        out.finite_max = out.finite_max && std::isfinite(max_x);
+        if (out.finite_min) {
+            min_sum.add(coeff, min_x);
+        }
+        if (out.finite_max) {
+            max_sum.add(coeff, max_x);
+        }
+    }
+    out.min = min_sum.value();
+    out.max = max_sum.value();
+    return out;
+}
+
+// One row of a propagation pass: whether it moved a bound, or nothing once
+// the deadline has passed.
+std::optional<bool> propagate_row(const ProblemView& problem, LaneDomains& d, HighsInt row,
+                                  double commit, StartBudget& budget) {
+    const double row_lb = (*problem.row_lower)[row];
+    const double row_ub = (*problem.row_upper)[row];
+    const bool has_lb = std::isfinite(row_lb);
+    const bool has_ub = std::isfinite(row_ub);
+    if (!has_lb && !has_ub) {
+        return false;
+    }
+    const auto width = static_cast<size_t>(row_width(problem, row));
+    const RowActivity activity = row_bounds_activity(problem, d, row);
+    if (budget.charge(width)) {
+        return std::nullopt;
+    }
+    const bool from_ub = activity.finite_min && has_ub;
+    const bool from_lb = activity.finite_max && has_lb;
+    if (!from_ub && !from_lb) {
+        return false;
+    }
+    // Each term's rest reads the column's bounds as they are now, so a
+    // bound this row has just moved makes the rest the looser one: cuOpt's
+    // reading, kept.
+    bool changed = false;
+    for (HighsInt p = (*problem.ar_start)[row]; p < (*problem.ar_start)[row + 1]; ++p) {
+        const double coeff = (*problem.ar_value)[p];
+        if (coeff == 0.0) {
+            continue;
+        }
+        const HighsInt col = (*problem.ar_index)[p];
+        if (from_ub) {
+            const double rest = activity.min - coeff * (coeff > 0 ? d.lower[col] : d.upper[col]);
+            const double limit = (row_ub - rest) / coeff;
+            changed |= coeff > 0 ? tighten_upper(problem, d, col, limit, commit)
+                                 : tighten_lower(problem, d, col, limit, commit);
+        }
+        if (from_lb) {
+            const double rest = activity.max - coeff * (coeff > 0 ? d.upper[col] : d.lower[col]);
+            const double limit = (row_lb - rest) / coeff;
+            changed |= coeff > 0 ? tighten_lower(problem, d, col, limit, commit)
+                                 : tighten_upper(problem, d, col, limit, commit);
+        }
+    }
+    if (budget.charge(width)) {
+        return std::nullopt;
+    }
+    return changed;
+}
+
+}  // namespace
+
+ProblemView with_domains(const ProblemView& problem, const LaneDomains& domains) {
+    ProblemView lane = problem;
+    lane.col_lower = &domains.lower;
+    lane.col_upper = &domains.upper;
+    return lane;
+}
+
+void bound_propagation(const ProblemView& problem, LaneDomains& domains, StartBudget& budget) {
+    const double commit = kBoundPropCommitScale * problem.feastol;
+    bool changed = true;
+    bool cut = false;
+    int pass = 0;
+    for (; changed && !cut && pass < kBoundPropRounds; ++pass) {
+        changed = false;
+        for (HighsInt row = 0; row < problem.nrow; ++row) {
+            const std::optional<bool> moved = propagate_row(problem, domains, row, commit, budget);
+            if (!moved) {
+                cut = true;
+                break;
+            }
+            changed = changed || *moved;
+        }
+    }
+    domains.passes = pass;
+    domains.tightened = 0;
+    for (HighsInt col = 0; col < problem.ncol; ++col) {
+        const bool moved = domains.lower[col] != (*problem.col_lower)[col] ||
+                           domains.upper[col] != (*problem.col_upper)[col];
+        domains.tightened += moved ? 1 : 0;
+    }
+    budget.charge(static_cast<size_t>(problem.ncol));
+}
+
 FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot) {
     const FjPersona persona = kLanePersonas[lane_of(slot)];
     if (nnz > kPersonaNnzLimit) {
@@ -1436,7 +1602,7 @@ bool extreme_hub_model(const ProblemView& problem) {
 
 void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
                       const RowStructure& structure, uint32_t seed, std::vector<double>& start,
-                      StartBudget& budget) {
+                      StartBudget& budget, LaneDomains* domains) {
     if (!start.empty()) {
         if (!lane_ignores_point(slot)) {
             return;
@@ -1445,7 +1611,7 @@ void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem
     }
     const bool network = lane_runs_network(slot) && problem.nnz <= kPersonaNnzLimit &&
                          network_start_applies(structure);
-    apply_persona(persona, network, problem, structure, seed, start, budget);
+    apply_persona(persona, network, problem, structure, seed, start, budget, domains);
 }
 
 bool lp_rounded_start(const ProblemView& problem, std::span<const double> lp_x, Rng& rng,
@@ -1480,9 +1646,9 @@ bool lp_rounded_start(const ProblemView& problem, std::span<const double> lp_x, 
 
 namespace {
 
-// `persona`'s steps up to the network start (#383), in cuOpt's
-// `apply_lane_diversification` order for each lane; the affine starts run
-// after the network start, in `apply_persona`.
+// `persona`'s steps up to bound propagation (#386) and the network start
+// (#383), in cuOpt's `apply_lane_diversification` order for each lane; the
+// rest run after them, in `apply_persona`.
 void apply_construction_steps(FjPersona persona, const ProblemView& problem,
                               const RowStructure& structure, uint32_t seed,
                               std::vector<double>& start, StartBudget& budget) {
@@ -1497,6 +1663,7 @@ void apply_construction_steps(FjPersona persona, const ProblemView& problem,
     }
     budget.charge(static_cast<size_t>(problem.ncol));
     switch (persona) {
+        // The affine start runs after the switch.
         case FjPersona::kSeeded:
         case FjPersona::kAffine:
             break;
@@ -1552,31 +1719,45 @@ void apply_construction_steps(FjPersona persona, const ProblemView& problem,
 
 void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
                    const RowStructure& structure, uint32_t seed, std::vector<double>& start,
-                   StartBudget& budget) {
+                   StartBudget& budget, LaneDomains* domains) {
+    if (domains != nullptr) {
+        *domains = LaneDomains{.lower = *problem.col_lower, .upper = *problem.col_upper};
+    }
     // The zero charge polls the deadline before anything is touched.
-    if ((persona == FjPersona::kSeeded && !network) || budget.charge(0)) {
+    if ((persona == FjPersona::kSeeded && !network && domains == nullptr) || budget.charge(0)) {
         return;
     }
-    if (persona != FjPersona::kSeeded) {
+    // A propagating lane builds its start even when seeded, to clamp it.
+    if (persona != FjPersona::kSeeded || domains != nullptr) {
         apply_construction_steps(persona, problem, structure, seed, start, budget);
     }
-    // cuOpt runs the network start and then the affine start on the lane's
-    // own worker, after the portfolio's starts (and lane 8's precedence
-    // start, a lane the network start skips).  The network start ignores
-    // the start it is given, so a seeded lane's is left as it came unless
-    // the network start keeps its point.
+    // cuOpt's lane worker, after the portfolio's starts and lane 8's
+    // precedence start: bound propagation, the start clamped into the
+    // domains, then the network and affine starts on them.
+    std::optional<ProblemView> lane;
+    if (domains != nullptr) {
+        bound_propagation(problem, *domains, budget);
+        for (HighsInt col = 0; col < problem.ncol; ++col) {
+            start[col] = std::clamp(start[col], domains->lower[col], domains->upper[col]);
+        }
+        budget.charge(static_cast<size_t>(problem.ncol));
+        lane = with_domains(problem, *domains);
+    }
+    const ProblemView& searched = lane ? *lane : problem;
+    // The network start ignores the start it is given, so a seeded lane's
+    // is left as it came unless the network start keeps its point (lane 8,
+    // whose precedence start runs first, skips it).
     bool kept_tree = false;
     if (network) {
         Rng rng = network_rng(seed);
-        kept_tree = fixed_charge_network_start(problem, rng, start, budget);
+        kept_tree = fixed_charge_network_start(searched, rng, start, budget);
     }
-    // cuOpt's lanes 2, 4 and 11 run the affine start on the lane's own
-    // worker, after the portfolio's starts and the network start; a kept
-    // tree sets cuOpt's `feasible_found`, which the affine start returns on.
+    // cuOpt's lanes 2, 4 and 11 run the affine start last; a kept tree sets
+    // cuOpt's `feasible_found`, which the affine start returns on.
     if (!kept_tree &&
         (persona == FjPersona::kAffine ||
          (persona == FjPersona::kCoveringCompletion && affine_start_applies(structure)))) {
         Rng rng = affine_rng(seed);
-        affine_equality_start(problem, rng, start, budget);
+        affine_equality_start(searched, rng, start, budget);
     }
 }

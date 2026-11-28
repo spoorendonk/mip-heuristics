@@ -180,6 +180,12 @@ inline constexpr uint64_t kAffineStream = 2;
 // The affine start's setup reads its cap and the deadline every this many
 // columns of each sweep, where cuOpt's reads its clock (`sweep_stop`).
 inline constexpr size_t kAffineCheckColumns = 256;
+// Bound propagation (#386; cuOpt's `bound_prop_rounds` and
+// `bound_prop_commit_scale`): at most `kBoundPropRounds` passes over the
+// rows, and a bound moved only by more than `kBoundPropCommitScale` times
+// the view's `feastol`, where cuOpt's reads its absolute tolerance.
+inline constexpr int kBoundPropRounds = 10;
+inline constexpr double kBoundPropCommitScale = 1e3;
 
 // The fixed-charge network start (#383; cuOpt's literals in
 // `apply_fixed_charge_network_start`): arc weights jittered by
@@ -277,6 +283,24 @@ constexpr bool is_exchange_slot(size_t slot) {
     const size_t lane = lane_of(slot);
     return lane == 1 || lane == 7 || lane == 11 || lane == 15;
 }
+
+// Whether `slot` propagates its bounds before it searches (#386): cuOpt's
+// `use_bound_prop` lanes, every even one but lane 10, which cuOpt turns off
+// for its LP start, and lane 0, vanilla FJ here (cuOpt's low-latency mode,
+// which turns it off too, has no counterpart).  Each such lane ignores a
+// point, so its start is always built (`apply_lane_start`).
+constexpr bool lane_propagates(size_t slot) {
+    const size_t lane = lane_of(slot);
+    return lane != 0 && lane != 10 && lane % 2 == 0;
+}
+static_assert([] {
+    for (size_t lane = 0; lane < kLanePeriod; ++lane) {
+        if (lane_propagates(lane) && !lane_ignores_point(lane)) {
+            return false;
+        }
+    }
+    return true;
+}());
 
 // One lane's weight dynamics (#366; cuOpt's `apply_lane_diversification`),
 // for the patched `FeasibilityJumpSolver::setWeightPolicy`, whose
@@ -481,6 +505,38 @@ inline double fj_clamped_start(double lower, double upper, double value) {
                                 : fj_bound_start(lower, upper);
 }
 
+// A propagating lane's own column domains (#386): the model's bounds or
+// tighter, and what its propagation did.  `fj::run` keeps a slot's for the
+// slot's whole run, as cuOpt's lane keeps its domains, and every worker of
+// the slot searches them (`with_domains`).
+struct LaneDomains {
+    std::vector<double> lower;
+    std::vector<double> upper;
+    int passes = 0;
+    HighsInt tightened = 0;
+};
+
+// `problem` with `domains`' column bounds, pointing at them: `domains` must
+// outlive it.  Nothing else is reclassified, as cuOpt rebuilds its binary
+// index: nothing after propagation reads `ProblemView::binary`.
+ProblemView with_domains(const ProblemView& problem, const LaneDomains& domains);
+
+// cuOpt's `apply_bound_propagation` (#386) on `domains`, which hold
+// `problem`'s bounds or tighter: up to `kBoundPropRounds` passes over the
+// rows, while a pass changes a bound.  Each row with a finite side takes its
+// minimum and maximum activity over the domains, each a compensated sum
+// (cuOpt's `compensated_dot2`) and only if every term is finite; each of its
+// columns then takes the limit the rest of the row leaves it, rounded for an
+// integer column (`ceil(limit - feastol)` up, `floor(limit + feastol)`
+// down), committed only if it moves the bound by more than
+// `kBoundPropCommitScale * feastol` and does not cross the other bound.  A
+// row's activities are not refreshed as its own columns narrow, as in
+// cuOpt's: a stale bound is the looser one, so the deduction is only weaker.
+// Counts its passes and the columns it tightened.  Charged one unit per
+// entry read; the deadline stops it, keeping what it proved, each step
+// being valid on its own.
+void bound_propagation(const ProblemView& problem, LaneDomains& domains, StartBudget& budget);
+
 // Rewrite `start` (empty: the bound start) for `persona`, its steps in
 // cuOpt's order, and with `network` the fixed-charge network start after
 // them, ahead of the affine step; seeded with `network`, the start stays as
@@ -491,21 +547,27 @@ inline double fj_clamped_start(double lower, double upper, double value) {
 // ambiguous-lock and ordinal-midpoint steps overwrite the start
 // unconditionally, as cuOpt's do.  `seed` is the slot's (its first
 // worker's), read by the ambiguous-lock, network and affine steps only.
-// Charged to `budget`; a deadline already passed returns `start` as it
-// came.  Reads the view only; safe on any thread.
+// With `domains` (a slot that `lane_propagates`), they are set to the
+// model's bounds and, after the persona's steps, propagated
+// (`bound_propagation`), the start clamped into them, and the network and
+// affine steps run on them: cuOpt's `cpufj_solve` order, precedence start,
+// bound propagation, network start, affine start.  A seeded persona then
+// builds its start too.  Charged to `budget`; a deadline already passed
+// returns `start` as it came.  Reads the view only; safe on any thread.
 void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
                    const RowStructure& structure, uint32_t seed, std::vector<double>& start,
-                   StartBudget& budget);
+                   StartBudget& budget, LaneDomains* domains = nullptr);
 
 // The first start of lane-table slot `slot`, from `start`, the point its
 // slot resolved (empty: none).  `lane_ignores_point` decides: a slot that
 // keeps a point starts from it as it came, persona off; one that ignores it
 // drops it; with no point left, `persona` is applied to the bound start,
-// with the network start where `lane_runs_network` says.
+// with the network start where `lane_runs_network` says, and with
+// `domains` for a slot that `lane_propagates` (which ignores a point).
 // Rebuilds never call this (cuOpt's lanes never return to their start).
 void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
                       const RowStructure& structure, uint32_t seed, std::vector<double>& start,
-                      StartBudget& budget);
+                      StartBudget& budget, LaneDomains* domains = nullptr);
 
 // The steps, exposed for the tests.  Each returns whether it kept its
 // result, never one the deadline cut short.  `x` must be a full point.

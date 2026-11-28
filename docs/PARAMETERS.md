@@ -2548,7 +2548,7 @@ the reference local searches' restarts can be measured (#201).
 
 ---
 
-## FJ Personas (issues #206, #365, #369, #370)
+## FJ Personas (issues #206, #365, #369, #370, #371, #386)
 
 FJ's lane table, after cuOpt's CPU FJ portfolio
 (`feasibility_jump/cpu/portfolio.cpp`, `apply_lane_diversification`;
@@ -2628,7 +2628,29 @@ refuses a point no better than a start the lane already committed
 this one, so nothing here has to beat one, and a seeded lane's start is
 replaced or left as it came. It reads the model's integrality, where
 cuOpt's climber first promotes implied integers, which can fail a flow
-column's capacity row there.
+column's capacity row there. On a propagating lane it reads the
+propagated domains (#386).
+
+Bound propagation (#386; cuOpt's `apply_bound_propagation`,
+`bound_propagation`) runs on lanes 2, 4, 6, 8, 12 and 14
+(`lane_propagates`: cuOpt's even lanes, but lane 10, which cuOpt turns off
+for its LP start, and lane 0, vanilla FJ here), whatever the model and
+the persona, after the lane's construction and precedence starts and
+before its network and affine starts, cuOpt's `cpufj_solve` order. On a
+lane-local copy of the column bounds
+(`LaneDomains`), up to `kBoundPropRounds` passes over the rows while a
+pass changes a bound: each row with a finite side takes its minimum and
+maximum activity over the domains, each a compensated sum and only if
+every term is finite, and each of its columns the limit the rest of the
+row leaves it, rounded for an integer column, committed only if it moves
+the bound by more than `kBoundPropCommitScale` × `feastol` and does not
+cross the other bound. A row's activities are not refreshed as its own
+columns narrow, as in cuOpt's. The start is then clamped into the
+domains, and every worker of the slot, rebuilds included, searches them
+(`with_domains`); the shared view and HiGHS's state are never written.
+Charged one unit per entry read; a `[FjPersonas] slot= boundprop_passes=
+bounds_tightened=` verbose line gives each slot's result, and the chain's
+`[FjPersonas]` line its `slots_boundprop=`.
 
 The structural completion (#369; cuOpt's
 `apply_structural_completion_start`) is the lock-weighted start
@@ -2690,9 +2712,7 @@ start budget of its own (cuOpt: 0.4 s covering, 0.5 s exact-k, 0.1 s
 anchor repair), so the
 start is reproducible unless the solve's deadline ends it; stable sorts;
 `feastol` where cuOpt hard-codes `1e-6`; a plain rather than compensated
-row sum. The lock-weighted and ambiguous-lock starts read the model's
-bounds, not a lane's propagated ones (cuOpt's even lanes propagate first;
-#374); the ambiguous-lock coins are an `Rng` of the slot's seed and
+row sum. The ambiguous-lock coins are an `Rng` of the slot's seed and
 `kAmbiguousLockStream`, not cuOpt's PCG. The ordinal-midpoint groups are
 `detect_structure`'s exact-k rows, not cuOpt's cardinality index. A step
 the deadline cuts keeps its input, where cuOpt's clock cut of the anchor
@@ -2713,10 +2733,17 @@ start stops at its effort cap (`affine_effort_cap`), read between
 iterations, where cuOpt reads a clock; it reads `feastol` for its
 violated-row count and its bound and integrality check where cuOpt reads
 its row and variable tolerances; its exchange draws are an `Rng` of the
-slot's seed and `kAffineStream`, not cuOpt's PCG; and it follows no bound
-propagation (cuOpt's even lanes propagate first, #374) and no
+slot's seed and `kAffineStream`, not cuOpt's PCG; and it follows no
 unit-commitment or p-median start, which cuOpt's worker may run before it
-and which are not ported; it follows the network start (#383).
+and which are not ported; it follows the network start (#383). Bound
+propagation
+reads `feastol` where cuOpt reads its integrality tolerance, to round a
+limit, and its absolute tolerance, for the commit threshold, as
+`FjWorker` rounds an integer column's bounds with `feastol`; it takes a
+row's two activities in one read, the same sums; lane 0 does not run it;
+a deadline cut keeps the bounds it proved, each step being valid on its
+own; and no binary index is rebuilt after it, as cuOpt's is, since
+nothing after it reads `ProblemView::binary`.
 
 ### `mip_heuristic_fj_personas` — FJ's lane table
 
@@ -2966,6 +2993,23 @@ and which are not ported; it follows the network start (#383).
 - **Meaning**: the network start's jitter is an `Rng` of the slot's seed
   in this stream (`network_rng`), apart from the affine start's
   (`kAffineStream`) and the ambiguous-lock coins.
+
+### `kBoundPropRounds`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `10`
+- **Meaning**: cuOpt's `bound_prop_rounds` (#386): bound propagation makes
+  at most this many passes over the rows, fewer if a pass changes no
+  bound.
+
+### `kBoundPropCommitScale`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1e3`
+- **Meaning**: cuOpt's `bound_prop_commit_scale` (#386): a propagated
+  limit replaces a bound only if it moves it by more than this times
+  `feastol` (cuOpt: times its absolute tolerance), so a pass does not
+  creep a continuous bound by a rounding error.
 
 ### `kStartPollEffort`
 
