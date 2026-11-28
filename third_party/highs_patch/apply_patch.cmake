@@ -261,7 +261,12 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 #
 # Version 56 adds lane 8's precedence start to
 # `mip_heuristic_fj_personas` (#370).
-set(PATCH_VERSION "56")
+#
+# Version 57 adds cuOpt's infeasible kicks to the move policy (#380):
+# `MovePolicy::kickInterval` / `kickVars` / `directedKick`, tracked at each
+# local minimum by `trackInfeasibleProgress`; `clearTabu` becomes
+# `clearMoveState`.
+set(PATCH_VERSION "57")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -2085,8 +2090,9 @@ endif()
 # `find_mtm_move`).  `setMovePolicy` carries one lane's.  HiGHS's engine
 # samples good columns where cuOpt's samples rows, so the reading is: one
 # good column per sampled row, `nnz_samples` capping the local-minimum row
-# scan (cuOpt's `find_mtm_move_viol(1, localmin)`).  A default
-# `MovePolicy`, or none set, draws nothing and searches exactly as
+# scan (cuOpt's `find_mtm_move_viol(1, localmin)`).  The infeasible kicks
+# (#380; `search/escape.cpp` `infeasible_kick`) ride on the same policy.  A
+# default `MovePolicy`, or none set, draws nothing and searches exactly as
 # upstream.  Pinned by `tests/test_fj_move_policy.cpp`.
 file(READ "${MIP_DIR}/feasibilityjump.hh" FJ_MP)
 string(FIND "${FJ_MP}" "void setMovePolicy(" _fj_mp_found)
@@ -2121,6 +2127,17 @@ if(_fj_mp_found EQUAL -1)
     // sample and the row scan, with probability 1 - cap / its degree
     // (`degree_balance_mtm`).
     bool degreeBalance = false;
+    // Above 0, cuOpt's infeasible kick (#380; `infeasible_kick`): before
+    // this search's first feasible point, at a local minimum whose count
+    // since the total violation last improved is a positive multiple of
+    // `kickInterval`, a directed kick when `directedKick` (the column of a
+    // random violated row that best meets it), else or failing that
+    // max(1, `kickVars`) random columns of random violated rows set
+    // uniformly in their bounds (`infeasible_kick_interval`,
+    // `infeasible_kick_vars`, `use_directed_infeasible_kick`).
+    size_t kickInterval = 0;
+    size_t kickVars = 0;
+    bool directedKick = false;
   };
   // One column's tabu marks, in `moveClock` steps; `size_t(-1)` for a
   // direction it never moved in.
@@ -2147,6 +2164,16 @@ if(_fj_mp_found EQUAL -1)
   static constexpr double kDegreeCapPerMean = 32.0;
   // Whether this step's selection reached the local-minimum branch.
   bool stepAtLocalMinimum = false;
+  // cuOpt's `best_infeasible_severity` and `iters_since_infeasible_improve`
+  // (#380): the least total violation at a local minimum of this search's
+  // infeasible stretch, and the local minima since it last fell.
+  double bestInfeasibleSeverity = std::numeric_limits<double>::infinity();
+  size_t itersSinceInfeasibleImprove = 0;
+  size_t nKicks = 0;
+  // A random kick's picks, drawn before any is applied (#380).
+  std::vector<std::pair<uint32_t, double>> kickPicks;
+  // cuOpt's `randomize_variable` bound clamp.
+  static constexpr double kKickValueCap = 1e7;
 ]=])
     set(_fj_mp_api_old [=[
   double currentObjectiveWeight() const { return objectiveWeight; }
@@ -2179,12 +2206,15 @@ if(_fj_mp_found EQUAL -1)
       tabuNoIncreaseUntil.clear();
       tabuNoDecreaseUntil.clear();
     }
-    clearTabu();
+    kickPicks.clear();
+    kickPicks.reserve(std::max(size_t{1}, policy.kickVars));
+    clearMoveState();
   }
 
-  // Read by the tests (#367): the clock, a column's marks, and the
-  // good-column sample size the next step takes.
+  // Read by the tests (#367, #380): the clock, a column's marks, the
+  // good-column sample size the next step takes, and this search's kicks.
   size_t currentMoveClock() const { return moveClock; }
+  size_t numKicks() const { return nKicks; }
   TabuMarks tabuMarks(int idx) const {
     return TabuMarks{tabuLastIncrease[idx], tabuLastDecrease[idx],
                      tabuNoIncreaseUntil[idx], tabuNoDecreaseUntil[idx]};
@@ -2204,7 +2234,7 @@ if(_fj_mp_found EQUAL -1)
     set(_fj_mp_reset_new [=[
     exchangeStep = 0;
     nExchangeMoves = 0;
-    clearTabu();  // mip-heuristics (#367)
+    clearMoveState();  // mip-heuristics (#367, #380)
   }
 ]=])
     set(_fj_mp_clock_old [=[
@@ -2297,6 +2327,7 @@ if(_fj_mp_found EQUAL -1)
     // Local minimum, update weights.
     stepAtLocalMinimum = true;  // mip-heuristics (#367)
     updateWeights();
+    trackInfeasibleProgress();  // mip-heuristics (#380)
 ]=])
     set(_fj_mp_scan_old [=[
       double bestScore = -std::numeric_limits<double>::infinity();
@@ -2325,12 +2356,128 @@ if(_fj_mp_found EQUAL -1)
     return filtersMoves() || movePolicy.nnzSamples > 0;
   }
 
-  void clearTabu() {
+  // The clock, the tabu marks and the kicks' progress, as a fresh search's.
+  void clearMoveState() {
     moveClock = 0;
     std::fill(tabuLastIncrease.begin(), tabuLastIncrease.end(), SIZE_MAX);
     std::fill(tabuLastDecrease.begin(), tabuLastDecrease.end(), SIZE_MAX);
     std::fill(tabuNoIncreaseUntil.begin(), tabuNoIncreaseUntil.end(), 0);
     std::fill(tabuNoDecreaseUntil.begin(), tabuNoDecreaseUntil.end(), 0);
+    bestInfeasibleSeverity = std::numeric_limits<double>::infinity();
+    itersSinceInfeasibleImprove = 0;
+    nKicks = 0;
+  }
+
+  // cuOpt's `track_infeasible_checkpoint`, the part a kick needs (#380), at
+  // every local minimum after the weights move: with no row violated the
+  // progress resets; a total violation (cuOpt's severity: unweighted, over
+  // the violated rows) below the best so far restarts the count; else,
+  // before this search's first feasible point, the count's positive
+  // multiples of `kickInterval` kick, and the count goes on.
+  void trackInfeasibleProgress() {
+    if (movePolicy.kickInterval == 0) return;
+    const std::vector<uint32_t>& violated = problem.violatedConstraints;
+    if (violated.empty()) {
+      bestInfeasibleSeverity = std::numeric_limits<double>::infinity();
+      itersSinceInfeasibleImprove = 0;
+      return;
+    }
+    double severity = 0.0;
+    for (uint32_t cIdx : violated) {
+      Constraint& c = problem.constraints[cIdx];
+      severity -= c.score(c.incumbentLhs);
+    }
+    totalEffort += violated.size();
+    if (severity < bestInfeasibleSeverity) {
+      bestInfeasibleSeverity = severity;
+      itersSinceInfeasibleImprove = 0;
+      return;
+    }
+    if (bestObjective == std::numeric_limits<double>::infinity() &&
+        itersSinceInfeasibleImprove > 0 &&
+        itersSinceInfeasibleImprove % movePolicy.kickInterval == 0)
+      infeasibleKick();
+    itersSinceInfeasibleImprove += 1;
+  }
+
+  // cuOpt's `infeasible_kick`.  Directed: over a random violated row, each
+  // column's value that moves the row's LHS by what it lacks, an integer's
+  // rounded away from its value, clamped to its bounds; of those that move
+  // the LHS toward the RHS by more than the violation tolerance, the one
+  // that leaves the least gap.  Random, or a directed kick that found none:
+  // max(1, `kickVars`) draws of a random violated row, a random column of
+  // it and a value uniform in its bounds clamped to +-`kKickValueCap`
+  // (rounded for an integer), all drawn before any is applied, since cuOpt
+  // recomputes its violated set only after.  The columns move as a move
+  // does, without the tabu record, which cuOpt's kick skips.
+  void infeasibleKick() {
+    const std::vector<uint32_t>& violated = problem.violatedConstraints;
+    if (violated.empty()) return;
+    nKicks += 1;
+    if (movePolicy.directedKick) {
+      const Constraint& row =
+          problem.constraints[violated[rng() % violated.size()]];
+      const double lacks = row.rhs - row.incumbentLhs;
+      const double gap = std::fabs(lacks);
+      const double toward = lacks > 0.0 ? 1.0 : -1.0;
+      totalEffort += row.coeffs.size();
+      double bestError = std::numeric_limits<double>::infinity();
+      uint32_t bestVar = UINT_MAX;
+      double bestValue = 0.0;
+      for (const IdxCoeff& cell : row.coeffs) {
+        if (cell.coeff == 0.0) continue;
+        const Var& var = problem.vars[cell.idx];
+        const double old = problem.incumbentAssignment[cell.idx];
+        double value = old + lacks / cell.coeff;
+        if (var.vartype == VarType::Integer)
+          value = value > old ? std::ceil(value) : std::floor(value);
+        value = std::min(std::max(value, var.lb), var.ub);
+        const double progress = toward * cell.coeff * (value - old);
+        if (progress <= problem.rowTolerance()) continue;
+        const double error = std::fabs(progress - gap);
+        if (error < bestError) {
+          bestError = error;
+          bestVar = cell.idx;
+          bestValue = value;
+        }
+      }
+      if (bestVar != UINT_MAX) {
+        kickVariable(bestVar, bestValue);
+        return;
+      }
+    }
+    kickPicks.clear();
+    const size_t picks = std::max(size_t{1}, movePolicy.kickVars);
+    for (size_t k = 0; k < picks; ++k) {
+      const Constraint& row =
+          problem.constraints[violated[rng() % violated.size()]];
+      if (row.coeffs.empty()) continue;
+      const uint32_t idx = row.coeffs[rng() % row.coeffs.size()].idx;
+      kickPicks.emplace_back(idx, randomValue(idx));
+    }
+    for (const auto& pick : kickPicks) kickVariable(pick.first, pick.second);
+  }
+
+  // cuOpt's `randomize_variable`.  The draw is lo + u (hi - lo), as cuOpt's
+  // `uniform` is, which stays defined when a bound beyond the cap puts lo
+  // above hi; the clamp to the bounds then takes it back in.
+  double randomValue(uint32_t idx) {
+    const Var& var = problem.vars[idx];
+    const double lo = std::max(var.lb, -kKickValueCap);
+    const double hi = std::min(var.ub, kKickValueCap);
+    double value =
+        lo + std::uniform_real_distribution<double>(0., 1.)(rng) * (hi - lo);
+    if (var.vartype == VarType::Integer) value = std::round(value);
+    return std::min(std::max(value, var.lb), var.ub);
+  }
+
+  // `moveVariable` without the tabu record.
+  void kickVariable(uint32_t varIdx, double newValue) {
+    totalEffort += problem.setValue(varIdx, newValue, [&](LhsModification mod) {
+      forEachMove(mod.varIdx, [&](Move& m) { modifyMove(mod, problem, m); });
+      updateGoodMoves(mod.varIdx);
+    });
+    resetMoves(varIdx);
   }
 
   // cuOpt's `tabu_check` for moving `varIdx` to `value`, `localMinimum` its
@@ -2456,7 +2603,16 @@ if(_fj_mp_found EQUAL -1)
   // objective tie-breaks are absent and the first best score wins; a column
   // is moved only within its
 ]=])
-    foreach(_a member api reset clock periodic sample scan move exchange exdoc)
+    set(_fj_mp_tolerance_old [=[
+  Problem(double equalityTolerance, double violationTolerance)
+]=])
+    set(_fj_mp_tolerance_new [=[
+  // mip-heuristics (#380): the violation tolerance, read by the kicks.
+  double rowTolerance() const { return violationTolerance; }
+
+  Problem(double equalityTolerance, double violationTolerance)
+]=])
+    foreach(_a member api reset clock periodic sample scan move exchange exdoc tolerance)
         string(FIND "${FJ_MP}" "${_fj_mp_${_a}_old}" _fj_mp_${_a}_at)
         if(_fj_mp_${_a}_at EQUAL -1)
             message(FATAL_ERROR

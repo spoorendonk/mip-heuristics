@@ -2960,6 +2960,22 @@ policy draws nothing and searches exactly as upstream does. The parts:
   (`extreme_hub_model`) is one read of every nonzero, charged to the
   dispatch's total, and runs only when a slot is lane 9 (`lane_reads_hub`),
   skipped past the deadline.
+- **Infeasible kicks** (#380; cuOpt's `search/escape.cpp`
+  `infeasible_kick`, called from `track_infeasible_checkpoint`): at every
+  local minimum, after the weights move, the patched solver's
+  `trackInfeasibleProgress` sums the violated rows' unweighted violation;
+  a sum below the best so far restarts the count of local minima since the
+  last improvement, and a point with no row violated clears both. Before
+  the search's first feasible point, a count that is a positive multiple of
+  the lane's `kLaneKickInterval` kicks. A directed kick (lanes 2, 8, 11, 12,
+  and lane 9 of an extreme hub) moves the column of a random violated row
+  whose value, set to meet the row (rounded away from its value for an
+  integer, clamped to its bounds), moves the LHS toward the RHS by more
+  than the violation tolerance and leaves the least gap; a random kick, or
+  a directed one that finds no such column, sets `kKickVarsBase + lane % 3`
+  columns, each a random column of a random violated row, uniformly in its
+  bounds clamped to `kKickValueCap`, all drawn before any is applied. A
+  reset clears the count, the best and the kicks with the tabu marks.
 
 **Mapping notes**: cuOpt samples rows (`mtm_viol_samples` violated rows,
 `mtm_sat_samples` satisfied ones) and scores the columns in them; HiGHS's FJ
@@ -2980,7 +2996,10 @@ filters empty is a local minimum even at a feasible point, and with no row
 violated it takes upstream's random-column fallback, where cuOpt runs its
 satisfied-row sample under the relaxed tabu and applies nothing if that
 finds no move; upstream's random cell pick (`randomCellProbability`) skips
-the row scan's filters.
+the row scan's filters. A kicked column records no tabu mark, as cuOpt's
+kick records none; the kicks draw from upstream's FJ `rng` (`rng() %` for a
+row or a column, `uniform_real_distribution` for a value), not cuOpt's
+lane generator.
 
 ### `kLaneTabuMin`, `kLaneTabuMax`
 
@@ -3023,6 +3042,27 @@ the row scan's filters.
 - **Default**: `512`, `32`
 - **Meaning**: `degree_balance_mtm`'s cap, `max(512, ceil(32 x mean
   degree))`, members of the patched `FeasibilityJumpSolver`.
+
+### `kLaneKickInterval`, `kKickVarsBase`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `{15, 40, 35, 0, 0, 60, 0, 0, 25, 80, 150, 40, 20, 120, 200,
+  90}` by lane, `3`
+- **Meaning**: cuOpt's `infeasible_kick_interval` after its overrides
+  (lanes 0, 2, 8, 11 and 12 set theirs, 6 and 7 are forced to 0; the rest
+  take `{40, 80, 150, 25, 60, 120, 200, 90}` by `lane % 8` on lanes 8 and
+  up, halved on lanes 1 and 5, and 0 on the other lanes below 8), 0 for no
+  kick; and `infeasible_kick_vars`,
+  `3 + lane % 3`. Lane 0's entry is cuOpt's and unused: lane 0 is vanilla
+  FJ.
+
+### `kKickValueCap`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `1e7`
+- **Meaning**: cuOpt's `randomize_variable` clamp: a random kick draws a
+  value in `[max(lb, -1e7), min(ub, 1e7)]`, then clamps it to the bounds; a
+  member of the patched `FeasibilityJumpSolver`.
 
 ## FJ Exchange (issue #218)
 

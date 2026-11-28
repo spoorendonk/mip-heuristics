@@ -1,7 +1,7 @@
-// cuOpt's per-lane tabu and move sampling in HiGHS's vendored
-// FeasibilityJump (#367): `FeasibilityJumpSolver::setMovePolicy` as
-// `apply_patch.cmake` inserts it, and the lane table that sets it
-// (`lane_move_policy`).
+// cuOpt's per-lane tabu, move sampling and infeasible kicks in HiGHS's
+// vendored FeasibilityJump (#367, #380): `FeasibilityJumpSolver::
+// setMovePolicy` as `apply_patch.cmake` inserts it, and the lane table that
+// sets it (`lane_move_policy`).
 //
 // The tabu tests read the marks the solver records at each move, and the
 // filter test watches the search one step at a time: a callback at every
@@ -13,10 +13,13 @@
 #include "io/HighsIO.h"
 #include "mip/feasibilityjump.hh"
 
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -294,6 +297,26 @@ TEST_CASE("move policy: the lane table is cuOpt's", "[core][fj_move_policy]") {
         CHECK(p.tabu_min == kLaneTabuMin[lane % 8]);
         CHECK(p.tabu_max == kLaneTabuMax[lane % 8]);
         CHECK(p.degree_balance == (lane == 5));
+        // cuOpt's kick table, written as `apply_lane_diversification`
+        // computes it, overrides and lanes 6 and 7's reset included (#380).
+        constexpr std::array<size_t, 8> kBase = {40, 80, 150, 25, 60, 120, 200, 90};
+        const size_t policy = lane % 8;
+        size_t interval =
+            lane >= 8 ? kBase[policy] : (policy == 1 || policy == 5 ? kBase[policy] / 2 : 0);
+        bool directed = lane == 7;
+        for (const auto& [l, v] : {std::pair<size_t, size_t>{2, 35}, {8, 25}, {12, 20}, {11, 40}}) {
+            if (lane == l) {
+                directed = true;
+                interval = v;
+            }
+        }
+        if (lane == 6 || lane == 7) {
+            directed = false;
+            interval = 0;
+        }
+        CHECK(p.kick_interval == interval);
+        CHECK(p.kick_vars == 3 + lane % 3);
+        CHECK(p.directed_kick == directed);
         // The slot's lane is what counts, and the draw is the seed's.
         CHECK(lane_move_policy(lane + kLanePeriod, false, kSeed) == p);
         const auto in = [](size_t v, SampleRange r) { return v >= r.lo && v < r.hi; };
@@ -322,6 +345,7 @@ TEST_CASE("move policy: the lane table is cuOpt's", "[core][fj_move_policy]") {
     CHECK(hub.satisfied_samples == 3);
     CHECK(hub.nnz_samples == 2000);
     CHECK(hub.degree_balance);
+    CHECK(hub.directed_kick);
     CHECK(lane_move_policy(3, true, kSeed) == lane_move_policy(3, false, kSeed));
     // Lanes draw apart, and so do seeds.
     std::set<size_t> sizes;
@@ -368,4 +392,62 @@ TEST_CASE("move policy: an extreme hub is a column above 512 and 64 times the me
     const core_test::Setup no_hub(narrow, log.options);
     CHECK(extreme_hub_model(hub.problem));
     CHECK_FALSE(extreme_hub_model(no_hub.problem));
+}
+
+TEST_CASE("move policy: kicks fire on an infeasible search and change it",
+          "[core][fj_move_policy]") {
+    // `kRows` is never feasible, so every local minimum is in the infeasible
+    // stretch and the count reaches each multiple of the interval (#380).
+    Harness upstream(kCost, kRows);
+    Harness random(kCost, kRows);
+    Harness directed(kCost, kRows);
+    random.solver.setMovePolicy(Policy{.kickInterval = 1, .kickVars = 3});
+    directed.solver.setMovePolicy(Policy{.kickInterval = 1, .kickVars = 3, .directedKick = true});
+    upstream.run(kSteps);
+    random.run(kSteps);
+    directed.run(kSteps);
+    CHECK(upstream.solver.numKicks() == 0);
+    CHECK(random.solver.numKicks() > 0);
+    CHECK(directed.solver.numKicks() > 0);
+    CHECK(random.solver.effort() != upstream.solver.effort());
+    CHECK(directed.solver.effort() != random.solver.effort());
+}
+
+TEST_CASE("move policy: no kick after the search's first feasible point",
+          "[core][fj_move_policy]") {
+    // `kRows` without its impossible row: the zero start violates the two
+    // `>=` rows, and the model is feasible (columns 0, 3, 5 and 9 at 1).
+    const std::vector<Row> rows(kRows.begin(), kRows.end() - 1);
+    Harness h(kCost, rows);
+    h.solver.setMovePolicy(Policy{.kickInterval = 1, .kickVars = 3});
+    std::optional<size_t> at_feasible;
+    size_t calls = 0;
+    h.solver.solve(h.start.data(), [&](fj::FJStatus status) {
+        ++calls;
+        if (status.solution != nullptr && !at_feasible) {
+            at_feasible = h.solver.numKicks();
+        }
+        if (at_feasible) {
+            CHECK(h.solver.numKicks() == *at_feasible);
+        }
+        return calls >= kSteps ? fj::CallbackControlFlow::Terminate
+                               : fj::CallbackControlFlow::Continue;
+    });
+    REQUIRE(at_feasible);
+}
+
+TEST_CASE("move policy: a reset search kicks as a fresh one", "[core][fj_move_policy]") {
+    const Policy policy{.kickInterval = 2, .kickVars = 4, .directedKick = true};
+    Harness fresh(kCost, kRows);
+    Harness reused(kCost, kRows);
+    fresh.solver.setMovePolicy(policy);
+    reused.solver.setMovePolicy(policy);
+    reused.run(kSteps / 2);
+    reused.solver.resetWeights();
+    reused.solver.resetSearch(0);
+    CHECK(reused.solver.numKicks() == 0);
+    fresh.run(kSteps);
+    reused.run(kSteps);
+    CHECK(reused.solver.effort() == fresh.solver.effort());
+    CHECK(reused.solver.numKicks() == fresh.solver.numKicks());
 }

@@ -126,6 +126,14 @@ linked from each entry.
   capped by effort (`kPrecedenceEffortCap`), not cuOpt's 0.05 s clock.
   `[FjPersonas]` gains `slots_precedence=`. A default run is unchanged: the
   option stays off.
+- **FJ's lanes kick out of infeasible stalls** (#380, part of #368): with
+  `mip_heuristic_fj_personas` on, a worker on a lane with cuOpt's kick
+  interval (lanes 1, 2, 5, 8 to 15), before its search's first feasible
+  point, kicks at every interval-th local minimum since the total violation
+  last fell: on lanes 2, 8, 11, 12 (and 9 of an extreme hub) the column
+  of a random violated row that best meets it, elsewhere a few random
+  columns of violated rows set at random in their bounds. A default run is
+  unchanged: the option stays off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper

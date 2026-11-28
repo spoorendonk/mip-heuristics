@@ -45,6 +45,9 @@ FeasibilityJumpSolver::MovePolicy to_solver_policy(const FjMovePolicy& p) {
     out.satisfiedSamples = p.satisfied_samples;
     out.nnzSamples = p.nnz_samples;
     out.degreeBalance = p.degree_balance;
+    out.kickInterval = p.kick_interval;
+    out.kickVars = p.kick_vars;
+    out.directedKick = p.directed_kick;
     return out;
 }
 

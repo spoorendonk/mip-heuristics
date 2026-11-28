@@ -282,9 +282,23 @@ struct FjMovePolicy {
     size_t satisfied_samples = 0;
     size_t nnz_samples = 0;
     bool degree_balance = false;
+    // cuOpt's infeasible kicks (#380), `MovePolicy::kickInterval` and on.
+    size_t kick_interval = 0;
+    size_t kick_vars = 0;
+    bool directed_kick = false;
 
     bool operator==(const FjMovePolicy&) const = default;
 };
+
+// cuOpt's kick interval per lane after its overrides (lanes 0, 2, 8, 11
+// and 12 set theirs; 6 and 7 are forced to 0): from {40, 80, 150, 25, 60,
+// 120, 200, 90} by `lane % 8` on lanes 8 and up, halved on lanes 1 and 5,
+// 0 on the other lanes below 8.  Lane 0's 15 is cuOpt's; lane 0 stays
+// vanilla FJ here.
+inline constexpr std::array<size_t, kLanePeriod> kLaneKickInterval = {
+    15, 40, 35, 0, 0, 60, 0, 0, 25, 80, 150, 40, 20, 120, 200, 90};
+// cuOpt's random kick size, `3 + lane % 3` (lane 0's 5 unused here).
+inline constexpr size_t kKickVarsBase = 3;
 
 // cuOpt's tabu tenure range per lane, by `lane % 8`, drawn half-open.
 inline constexpr std::array<size_t, 8> kLaneTabuMin = {3, 1, 5, 3, 2, 6, 4, 3};
@@ -317,7 +331,9 @@ inline constexpr FjMovePolicy kHubSampling = {
 // sample sizes drawn from an `Rng` seeded by (`base_seed`, lane) in cuOpt's
 // order (`kLane*Samples`), fixed on lanes 7 and 8 (`kWideSampling`) and on
 // lane 9 of an extreme hub (`kHubSampling`); degree balance on lane 5 and on
-// lane 9 of an extreme hub.  Lane 0 is vanilla FJ, as in
+// lane 9 of an extreme hub; and cuOpt's infeasible kicks (#380:
+// `kLaneKickInterval`, `kKickVarsBase + lane % 3` columns, directed on lanes
+// 2, 8, 11, 12 and lane 9 of an extreme hub).  Lane 0 is vanilla FJ, as in
 // `lane_weight_policy`: the default.
 FjMovePolicy lane_move_policy(size_t slot, bool extreme_hub, uint64_t base_seed);
 

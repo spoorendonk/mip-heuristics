@@ -794,6 +794,11 @@ FjMovePolicy lane_move_policy(size_t slot, bool extreme_hub, uint64_t base_seed)
     // cuOpt's `lane == 5 || lane == 6 || (lane == 9 && extreme_hub)`, with
     // lane 6 forced off.
     p.degree_balance = lane == 5 || hub_lane;
+    // cuOpt's kicks: `kLaneKickInterval`, directed on lanes 2, 8, 11 and 12
+    // and lane 9 of an extreme hub (lane 7's is forced off).
+    p.kick_interval = kLaneKickInterval[lane];
+    p.kick_vars = kKickVarsBase + lane % 3;
+    p.directed_kick = lane == 2 || lane == 8 || lane == 11 || lane == 12 || hub_lane;
     return p;
 }
 
