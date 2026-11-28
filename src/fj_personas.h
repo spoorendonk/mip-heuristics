@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -29,9 +30,14 @@ inline constexpr size_t kStartPollEffort = 100'000;
 // last step's result that finished, or the one it was handed.  Every persona start
 // `fj::run` builds before a slot's first attempt takes one of these; a start
 // built elsewhere (`fpr_lp`'s LP-rounded one) is charged by its own caller.
+// `lane_effort` is the effort of the worker the start is for, which the
+// charge comes off (`fj::run`'s `per_worker`); only the affine start reads
+// it (`lane_left`), for its share of the lane.
 class StartBudget {
 public:
-    explicit StartBudget(const ExecutionContext& exec) : exec_(exec) {}
+    explicit StartBudget(const ExecutionContext& exec,
+                         size_t lane_effort = std::numeric_limits<size_t>::max())
+        : exec_(exec), lane_effort_(lane_effort) {}
 
     // Charge `effort`; true once the deadline has passed, and from then on.
     bool charge(size_t effort) {
@@ -43,11 +49,16 @@ public:
     }
     [[nodiscard]] bool expired() const { return expired_; }
     [[nodiscard]] size_t effort() const { return effort_; }
+    // What the worker's effort has left past this charge.
+    [[nodiscard]] size_t lane_left() const {
+        return lane_effort_ - std::min(lane_effort_, effort_);
+    }
 
 private:
     void poll();
 
     const ExecutionContext& exec_;
+    size_t lane_effort_;
     size_t effort_ = 0;
     size_t next_poll_ = 0;
     bool expired_ = false;
@@ -62,7 +73,9 @@ private:
 // pool as before.  Building a start is charged to FJ's effort and polls the
 // deadline, through a `StartBudget`; it is a few passes over the rows, on
 // a model of at most `kPersonaNnzLimit` nonzeros, but lane 8's precedence
-// start, up to `kPrecedencePasses` passes bounded by `kPrecedenceEffortCap`.
+// start, up to `kPrecedencePasses` passes bounded by `kPrecedenceEffortCap`,
+// and the affine start of lanes 2, 4 and 11, a descent that runs to its
+// cap (`affine_effort_cap`) unless it reaches a feasible point.
 enum class FjPersona : uint8_t {
     // The plain start: the resolved point, else each column's bound.
     kSeeded,
@@ -81,8 +94,12 @@ enum class FjPersona : uint8_t {
     // lock-weighted start, the exact-k start, the covering start, then
     // `anchor_repair`.
     kCompletion,
-    // Lane 11: the covering start, the completion, the covering start again.
+    // Lane 11: the covering start, the completion, the covering start again,
+    // then the affine start (#371), which cuOpt runs on the lane's own
+    // worker, after them.
     kCoveringCompletion,
+    // Lanes 2 and 4 (#371): cuOpt's `apply_affine_equality_start` alone.
+    kAffine,
     // Lane 12: cuOpt's `apply_ambiguous_lock_start`, the covering start, then
     // the completion.
     kAmbiguousLock,
@@ -123,6 +140,41 @@ inline constexpr int kPrecedencePasses = 24;
 // row-wise matrix at some 4e8 entries a second.  Reaching it ends the start
 // as cuOpt's clock does; the deadline still cuts it as any step's.
 inline constexpr size_t kPrecedenceEffortCap = 20'000'000;
+// The affine start (#371; cuOpt's literals in `apply_affine_equality_start`):
+// a block of at most `kAffineMaxRows` equality rows, and at most
+// `kAffineBlockEntries / ncol` so the block's columns stay that many
+// entries; a Gram-row cache of at most `kAffineCacheRows` rows and
+// `kAffineCacheEntries / ncol` (at least one); `kAffineRidge` added to the
+// Gram diagonal before its Cholesky factor; the residual refreshed from the
+// model every `kAffineRefreshPeriod` iterations; a move kept only if it
+// lowers the objective by more than `kAffineMinGain`; at most
+// `kAffineDonorDraws` donors tried per exchange; a stalled descent's
+// multipliers raised by `kAffineMultiplierStep` times the residual and
+// multiplied by `kAffineMultiplierDecay` every `kAffineDecayPeriod`
+// stalls; and a residual below `kAffineSolvedMetric` ends the descent.
+inline constexpr size_t kAffineMaxRows = 64;
+inline constexpr size_t kAffineBlockEntries = size_t{4} << 20;
+inline constexpr size_t kAffineCacheRows = 256;
+inline constexpr size_t kAffineCacheEntries = size_t{2} << 20;
+inline constexpr double kAffineRidge = 1e-9;
+inline constexpr int kAffineRefreshPeriod = 256;
+inline constexpr double kAffineMinGain = 1e-12;
+inline constexpr size_t kAffineDonorDraws = 12;
+inline constexpr double kAffineMultiplierStep = 0.1;
+inline constexpr double kAffineMultiplierDecay = 0.5;
+inline constexpr int kAffineDecayPeriod = 100;
+inline constexpr double kAffineSolvedMetric = 1e-26;
+// The affine start's cap, standing in for cuOpt's `min(3 s, 0.3 × the
+// lane's time left)`: `kAffineEffortCap` units, about 3 s at the
+// precedence start's 4e8 a second, or `kAffineLaneShareNum /
+// kAffineLaneShareDen` of what the worker's effort has left
+// (`StartBudget::lane_left`), whichever is less (`affine_effort_cap`).
+inline constexpr size_t kAffineEffortCap = 1'200'000'000;
+inline constexpr size_t kAffineLaneShareNum = 3;
+inline constexpr size_t kAffineLaneShareDen = 10;
+// The affine start's exchange draws are this stream of the slot's seed
+// (`affine_rng`), apart from the worker's own and the ambiguous-lock coins.
+inline constexpr uint64_t kAffineStream = 2;
 
 // cuOpt's lane count.  cuOpt runs at most 16 lanes and numbers no lane past
 // 15; FJ here may have more slots, and they wrap to lane `slot % 16`, so
@@ -138,18 +190,22 @@ constexpr size_t lane_of(size_t slot) {
 // it), in its order: the completion on lanes 1 and 9, covering on lanes 3
 // and 10, exact-k then covering then the precedence start on lane 8 (the
 // last on its worker, #370), covering then the completion then covering on
-// lane 11, ambiguous lock then covering then the completion on lane 12, the
-// completion then the ordinal midpoint on lane 15.  Lane 4's case runs
-// only without an LP start, and cuOpt's lane 4 always sets one (a no-op
-// there: its lanes carry no LP, #377), so it has none; lane 12 shares that
-// case and sets none.  The other lanes' starts are not ported yet (#312's
-// sub-issues) and stay seeded; lane 0 is vanilla FJ, though cuOpt's also
-// takes the precedence start.
+// lane 11, then the affine start (#371, on its worker), ambiguous lock then
+// covering then the completion on lane 12, the completion then the ordinal
+// midpoint on lane 15, and the affine start alone on lanes 2 and 4.  Lane
+// 4's construction case runs only without an LP start, and cuOpt's lane 4
+// always sets one (a no-op there: its lanes carry no LP, #377), so its only
+// start is the affine one; lane 12 shares that case and sets none.  Lane 10
+// turns the affine start off, which cuOpt never set on it.  The other
+// lanes' starts are not ported yet (#312's sub-issues) and stay seeded;
+// lane 0 is vanilla FJ, though cuOpt's also takes the precedence start.
 inline constexpr std::array<FjPersona, kLanePeriod> kLanePersonas = [] {
     std::array<FjPersona, kLanePeriod> lanes{};
     lanes.fill(FjPersona::kSeeded);
     lanes[1] = FjPersona::kCompletion;
+    lanes[2] = FjPersona::kAffine;
     lanes[3] = FjPersona::kCovering;
+    lanes[4] = FjPersona::kAffine;
     lanes[8] = FjPersona::kPrecedence;
     lanes[9] = FjPersona::kCompletion;
     lanes[10] = FjPersona::kCovering;
@@ -164,7 +220,8 @@ inline constexpr std::array<FjPersona, kLanePeriod> kLanePersonas = [] {
 // (`RowStructure::lower_bound_rows`); exact-k when an exact-k row with
 // `k >= 1` exists, else the covering start it is followed by, if that is
 // supported; the precedence persona when `precedence_start_applies`, else
-// the exact-k choice — and seeded otherwise.  The completion personas always apply:
+// the exact-k choice; the affine persona when `affine_start_applies` — and
+// seeded otherwise.  The completion personas always apply:
 // their lock-weighted (or ambiguous-lock) step overwrites the start
 // whatever the rows.  All seeded above `kPersonaNnzLimit`.
 FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot);
@@ -376,12 +433,12 @@ inline double fj_clamped_start(double lower, double upper, double value) {
 // Rewrite `start` (empty: the bound start) for `persona`, its steps in
 // cuOpt's order.  The covering, exact-k and anchor-repair steps keep their
 // result only if it leaves fewer violated rows than they found, as cuOpt's
-// do, and the precedence step only if it improves by its own test; the
-// lock-weighted, ambiguous-lock and ordinal-midpoint steps overwrite
-// the start unconditionally, as cuOpt's do.  `seed` is the slot's (its
-// first worker's), read by the ambiguous-lock step only.  Charged to
-// `budget`; a deadline already passed returns `start` as it came.  Reads the
-// view only; safe on any thread.
+// do, and the precedence and affine steps only if they improve by their own
+// tests; the lock-weighted, ambiguous-lock and ordinal-midpoint steps
+// overwrite the start unconditionally, as cuOpt's do.  `seed` is the slot's
+// (its first worker's), read by the ambiguous-lock and affine steps only.
+// Charged to `budget`; a deadline already passed returns `start` as it
+// came.  Reads the view only; safe on any thread.
 void apply_persona(FjPersona persona, const ProblemView& problem, const RowStructure& structure,
                    uint32_t seed, std::vector<double>& start, StartBudget& budget);
 
@@ -448,6 +505,31 @@ bool precedence_start_applies(const RowStructure& structure);
 // best as cuOpt's clock does.
 bool precedence_completion_start(const ProblemView& problem, const RowStructure& structure,
                                  std::vector<double>& x, StartBudget& budget);
+// Whether the affine start has a row to take on a model of `structure`
+// (`RowStructure::affine_rows`); cuOpt's start is a no-op without one.
+bool affine_start_applies(const RowStructure& structure);
+// The affine start's cap for `budget` (#371): `kAffineEffortCap`, or
+// `kAffineLaneShareNum / kAffineLaneShareDen` of `budget.lane_left()`,
+// whichever is less.
+size_t affine_effort_cap(const StartBudget& budget);
+// The affine start's exchange draws for the slot seeded `seed`.
+Rng affine_rng(uint32_t seed);
+// cuOpt's `apply_affine_equality_start` (#371): the first rows, up to the
+// block size (`kAffineMaxRows`, `kAffineBlockEntries`), with exactly equal
+// finite sides and an unfixed column, are whitened by the Cholesky factor
+// of their rows' Gram matrix (unfixed columns, each row scaled to unit
+// norm); every unfixed column with a nonzero whitened image is set to 0
+// clamped into its bounds; then an integer-rounded coordinate descent on the
+// whitened residual's squared norm, unit donor-to-receiver exchanges
+// between integer columns (`rng`) when no coordinate move gains, and an
+// augmented-Lagrangian multiplier step when neither does.  Each new lowest
+// residual is checked on the whole model; the best, by fewer violated rows
+// then less total violation, is kept only if it beats `x` by that test, and
+// a point with no violated row within its domains ends the descent and is
+// kept.  It ends there, at a residual below `kAffineSolvedMetric`, or at
+// `affine_effort_cap`, which keeps the best as cuOpt's clock does.
+bool affine_equality_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
+                           StartBudget& budget);
 
 // cuOpt's LP start (#217): `cpu/setup/lp.cpp` `apply_lp_rounded_start`,
 // whose pump (`cpu/search/fp.cpp` `run_cpu_feasibility_pump`) runs only

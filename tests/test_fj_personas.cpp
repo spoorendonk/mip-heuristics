@@ -87,7 +87,11 @@ HighsLp chain_cover() {
 constexpr std::array kStartPersonas = {FjPersona::kCovering,           FjPersona::kExactK,
                                        FjPersona::kPrecedence,         FjPersona::kCompletion,
                                        FjPersona::kCoveringCompletion, FjPersona::kAmbiguousLock,
-                                       FjPersona::kOrdinalMidpoint};
+                                       FjPersona::kOrdinalMidpoint,    FjPersona::kAffine};
+
+// A worker's effort for a start on a bundled MIP, so the affine start's
+// share of it (`affine_effort_cap`) stays far below `kAffineEffortCap`.
+constexpr size_t kBundledLaneEffort = 2'000'000;
 
 }  // namespace
 
@@ -215,9 +219,10 @@ TEST_CASE("personas: a start on a bundled MIP is charged its passes over the row
     const Setup s(lp, highs.getOptions().log_options);
     const RowStructure structure = detect_structure(s.problem);
     REQUIRE(structure.lower_bound_rows > 0);
+    REQUIRE(affine_start_applies(structure));
     for (const FjPersona persona : kStartPersonas) {
         std::vector<double> start;
-        StartBudget budget(s.exec);
+        StartBudget budget(s.exec, kBundledLaneEffort);
         apply_persona(persona, s.problem, structure, 0, start, budget);
         CHECK_FALSE(budget.expired());
         // At least the covering step's two counts of every row.
@@ -485,6 +490,20 @@ TEST_CASE("personas: each lane takes its persona as far as the structure support
     CHECK(lane_personas(precedence, 10) == on_lanes({}));
     precedence_cover.lower_only_rows = 8;
     CHECK(lane_personas(precedence_cover, 10) == covering);
+    // An equality row with an unfixed column: lanes 2 and 4 take the affine
+    // start (#371), whatever else the model has; lane 11 runs it last.
+    RowStructure affine;
+    affine.affine_rows = 1;
+    CHECK(lane_personas(affine, 10) == on_lanes({{2, P::kAffine}, {4, P::kAffine}}));
+    RowStructure affine_cover = cover;
+    affine_cover.affine_rows = 1;
+    CHECK(lane_personas(affine_cover, 10) == on_lanes({{2, P::kAffine},
+                                                       {3, P::kCovering},
+                                                       {4, P::kAffine},
+                                                       {8, P::kCovering},
+                                                       {10, P::kCovering}}));
+    CHECK(lane_personas(affine, kPersonaNnzLimit + 1) ==
+          std::vector<FjPersona>(2 * kLanePeriod, P::kSeeded));
     // Above the limit every lane is seeded, the completion lanes too.
     CHECK(lane_personas(both, kPersonaNnzLimit + 1) ==
           std::vector<FjPersona>(2 * kLanePeriod, P::kSeeded));
@@ -625,7 +644,10 @@ TEST_CASE("personas: a long-lived slot starts as its lane and keeps its exchange
             CHECK_FALSE(start.exchange);
         }
     }
-    CHECK(run_slot(2)->first(2).empty());
+    // Lane 2's affine start (#371) solves the two rows; lane 6, seeded and
+    // even, drops the point.
+    CHECK(is_feasible(lp, run_slot(2)->first(2)));
+    CHECK(run_slot(6)->first(6).empty());
 }
 
 // cuOpt's LP start (#217).  i0 integer in [0, 10], c1 continuous in
@@ -887,7 +909,7 @@ TEST_CASE("personas: each completion persona runs its steps in cuOpt's lane orde
     constexpr uint32_t kSeed = 5;
     const auto persona_start = [&](FjPersona persona) {
         std::vector<double> start;
-        StartBudget budget(s.exec);
+        StartBudget budget(s.exec, kBundledLaneEffort);
         apply_persona(persona, s.problem, structure, kSeed, start, budget);
         return start;
     };
@@ -909,8 +931,23 @@ TEST_CASE("personas: each completion persona runs its steps in cuOpt's lane orde
     CHECK(completion(bound_start) == x);
     CHECK(persona_start(FjPersona::kCompletion) == x);
 
-    CHECK(persona_start(FjPersona::kCoveringCompletion) ==
-          covering(completion(covering(bound_start))));
+    // Lane 11's affine step reads its share off what the lane has left, so
+    // the steps by hand run on a budget charged as `apply_persona`'s is:
+    // its pass over the columns, then each step.
+    {
+        StartBudget lane(s.exec, kBundledLaneEffort);
+        lane.charge(static_cast<size_t>(s.problem.ncol));
+        std::vector<double> y = bound_start;
+        greedy_covering_start(s.problem, y, lane);
+        structural_completion_start(s.problem, structure, y, lane);
+        greedy_covering_start(s.problem, y, lane);
+        const std::vector<double> before_affine = y;
+        Rng affine = affine_rng(kSeed);
+        affine_equality_start(s.problem, affine, y, lane);
+        CHECK(before_affine == covering(completion(covering(bound_start))));
+        CHECK(persona_start(FjPersona::kCoveringCompletion) == y);
+        CHECK_FALSE(lane.expired());
+    }
 
     std::vector<double> ambiguous = bound_start;
     Rng rng = ambiguous_lock_rng(kSeed);
@@ -1156,4 +1193,93 @@ TEST_CASE("personas: a precedence start past the deadline writes nothing", "[cor
     CHECK_FALSE(precedence_completion_start(s.problem, structure, x, budget));
     CHECK(budget.expired());
     CHECK(x == zeros);
+}
+
+// ── The affine equality start (#371) ──
+
+namespace {
+
+// x0 + x1 + x2 = 4 and x0 - x1 = 1 over integers in [0, 5], whose integer
+// points are (1, 0, 3) and (2, 1, 1); and x3 = 2 on a column fixed at 2,
+// which is no affine row.
+HighsLp affine_system() {
+    HighsLp lp =
+        model(std::vector<HighsVarType>(4, HighsVarType::kInteger), {5, 5, 5, 2},
+              {{4, 4, {{0, 1}, {1, 1}, {2, 1}}}, {1, 1, {{0, 1}, {1, -1}}}, {2, 2, {{3, 1}}}});
+    lp.col_lower_[3] = 2;
+    return lp;
+}
+
+// 2 x0 + 2 x1 = 3 over integers in [0, 5]: no integer point, so only the
+// cap ends the descent.
+HighsLp odd_sum() {
+    return model(std::vector<HighsVarType>(2, HighsVarType::kInteger), {5, 5},
+                 {{3, 3, {{0, 2}, {1, 2}}}});
+}
+
+}  // namespace
+
+TEST_CASE("personas: the affine start solves a small integer equality system",
+          "[core][fj_personas]") {
+    const HighsLp lp = affine_system();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    CHECK(structure.affine_rows == 2);
+    REQUIRE(affine_start_applies(structure));
+    constexpr size_t kLane = 1'000'000;
+    std::vector<double> x = {5, 5, 5, 2};
+    StartBudget budget(s.exec, kLane);
+    const size_t cap = affine_effort_cap(budget);
+    Rng rng = affine_rng(0);
+    REQUIRE(affine_equality_start(s.problem, rng, x, budget));
+    CHECK(is_feasible(lp, x));
+    // A feasible point ends the descent, well before its cap.
+    CHECK_FALSE(budget.expired());
+    CHECK(budget.effort() < cap);
+    // A model with no affine row: the start does not apply.
+    const HighsLp cover = chain_cover();
+    const Setup c(cover, highs.getOptions().log_options);
+    CHECK_FALSE(affine_start_applies(detect_structure(c.problem)));
+}
+
+TEST_CASE("personas: the affine start stops at its share of the lane and keeps the best",
+          "[core][fj_personas]") {
+    const HighsLp lp = odd_sum();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    constexpr size_t kLane = 100'000;
+    StartBudget budget(s.exec, kLane);
+    const size_t cap = affine_effort_cap(budget);
+    CHECK(cap == kLane / kAffineLaneShareDen * kAffineLaneShareNum);
+    // Violated by 17; the descent's best is off by 1, the least there is.
+    std::vector<double> x = {5, 5};
+    Rng rng = affine_rng(0);
+    REQUIRE(affine_equality_start(s.problem, rng, x, budget));
+    CHECK(std::abs((2 * x[0]) + (2 * x[1]) - 3) == 1);
+    CHECK_FALSE(budget.expired());
+    // The cap is read between iterations, so it overshoots by one at most.
+    CHECK(budget.effort() >= cap);
+    CHECK(budget.effort() < cap + 1'000);
+    // Nothing left of the lane: nothing to spend, nothing charged.
+    StartBudget spent(s.exec, 0);
+    std::vector<double> y = {5, 5};
+    CHECK_FALSE(affine_equality_start(s.problem, rng, y, spent));
+    CHECK(spent.effort() == 0);
+    CHECK(y == std::vector<double>{5, 5});
+}
+
+TEST_CASE("personas: an affine start past the deadline writes nothing", "[core][fj_personas]") {
+    const HighsLp lp = affine_system();
+    Highs highs;
+    Setup s(lp, highs.getOptions().log_options);
+    const std::atomic<bool> stopped{true};
+    s.exec.stop = &stopped;
+    const std::vector<double> before = {5, 5, 5, 2};
+    std::vector<double> x = before;
+    StartBudget budget(s.exec, 1'000'000);
+    Rng rng = affine_rng(0);
+    CHECK_FALSE(affine_equality_start(s.problem, rng, x, budget));
+    CHECK(budget.expired());
+    CHECK(x == before);
 }

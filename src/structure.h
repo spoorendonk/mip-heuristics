@@ -55,6 +55,10 @@ struct RowStructure {
     // Rows of any width with a finite lower side and no upper one, which
     // cuOpt's precedence start counts (`precedence_start_applies`).
     HighsInt lower_only_rows = 0;
+    // Rows of any width whose finite sides are equal and with an entry of
+    // nonzero coefficient on a column whose bounds differ: the rows cuOpt's
+    // affine equality start takes (`affine_start_applies`).
+    HighsInt affine_rows = 0;
     // In row order.
     std::vector<ExactKRow> exact_k;
 

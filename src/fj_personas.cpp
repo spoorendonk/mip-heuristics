@@ -52,6 +52,17 @@
 //   it off, has no counterpart here.  It reads `feastol` where cuOpt reads
 //   its `row_tolerance`, 0.9 of its absolute tolerance, both for a row's
 //   deficit and for counting violated rows.
+// - The affine start (`cpu/starts/affine.cpp`, #371) stops at
+//   `affine_effort_cap`, read between iterations, where cuOpt reads a
+//   `min(3 s, 0.3 x the lane's time left)` clock: cuOpt's lane time is the
+//   worker's effort here, its elapsed time the charge so far.  It reads
+//   `feastol` for its violated-row count and its bound and integrality
+//   check, where cuOpt reads its row and variable tolerances; its exchange
+//   draws are an `Rng` of the slot's seed and `kAffineStream`, not cuOpt's
+//   PCG.  It follows no bound propagation (#374) and none of cuOpt's
+//   unit-commitment, p-median or fixed-charge-network starts, which are not
+//   ported; like every lane, lanes 2 and 4 are seeded above
+//   `kPersonaNnzLimit`.
 // - No `cap_integer_domains` / `clamp_start_magnitude` (cuOpt's ±1e7 on
 //   integer domains and on every start), so a lock step can send a column
 //   to a far finite bound (#379).
@@ -714,6 +725,581 @@ bool precedence_completion_start(const ProblemView& problem, const RowStructure&
     return true;
 }
 
+// ── The affine equality start (#371; cuOpt's `cpu/starts/affine.cpp`) ──
+
+bool affine_start_applies(const RowStructure& structure) {
+    return structure.affine_rows > 0;
+}
+
+size_t affine_effort_cap(const StartBudget& budget) {
+    return std::min(kAffineEffortCap,
+                    (budget.lane_left() / kAffineLaneShareDen) * kAffineLaneShareNum);
+}
+
+Rng affine_rng(uint32_t seed) {
+    return Rng((kAffineStream << 32) | seed);
+}
+
+namespace {
+
+// cuOpt's `compensated_dot2`: Ogita, Rump and Oishi's Dot2, a running sum
+// and the rounding errors of each product (TwoProduct, by `fma`) and each
+// sum (TwoSum) beside it.
+struct Dot2 {
+    double sum = 0.0;
+    double err = 0.0;
+
+    void add(double u, double v) {
+        const double h = u * v;
+        const double t = sum + h;
+        const double z = t - sum;
+        err += ((sum - (t - z)) + (h - z)) + std::fma(u, v, -h);
+        sum = t;
+    }
+    [[nodiscard]] double value() const { return sum + err; }
+};
+
+double dot2(const double* u, const double* v, size_t n) {
+    Dot2 acc;
+    for (size_t k = 0; k < n; ++k) {
+        acc.add(u[k], v[k]);
+    }
+    return acc.value();
+}
+
+// The affine start's block: its rows, the columns' rounded domains, and
+// each column's image in the block's rows, scaled and whitened.
+struct AffineBlock {
+    std::vector<HighsInt> rows;
+    // cuOpt's `1 / sqrt` of each row's squared norm over the unfixed columns.
+    std::vector<double> scale;
+    // Lower triangle of the Gram matrix's Cholesky factor, row-major q x q.
+    std::vector<double> chol;
+    // Column `v`'s q entries at `v * q`, column-major.
+    std::vector<double> columns;
+    std::vector<double> norm;
+    std::vector<double> lower;
+    std::vector<double> upper;
+    std::vector<uint8_t> integer;
+    // The columns with a nonzero whitened image, in column order.
+    std::vector<HighsInt> active;
+
+    [[nodiscard]] size_t q() const { return rows.size(); }
+    [[nodiscard]] const double* column(HighsInt v) const {
+        return columns.data() + (static_cast<size_t>(v) * q());
+    }
+    // Forward substitution through the factor, in place.
+    void whiten(double* a) const {
+        const size_t n = q();
+        for (size_t r = 0; r < n; ++r) {
+            a[r] -= dot2(chol.data() + (r * n), a, r);
+            a[r] /= chol[(r * n) + r];
+        }
+    }
+};
+
+// The block's rows: cuOpt's first `block_size` affine rows in row order.
+std::vector<HighsInt> affine_rows(const ProblemView& problem, size_t block_size,
+                                  StartBudget& budget) {
+    std::vector<HighsInt> rows;
+    rows.reserve(block_size);
+    for (HighsInt row = 0; row < problem.nrow && rows.size() < block_size; ++row) {
+        budget.charge(1);
+        const double lower = (*problem.row_lower)[row];
+        if (!std::isfinite(lower) || lower != (*problem.row_upper)[row]) {
+            continue;
+        }
+        budget.charge(static_cast<size_t>(row_width(problem, row)));
+        for (HighsInt p = (*problem.ar_start)[row]; p < (*problem.ar_start)[row + 1]; ++p) {
+            const HighsInt col = (*problem.ar_index)[p];
+            if ((*problem.col_lower)[col] < (*problem.col_upper)[col] &&
+                (*problem.ar_value)[p] != 0.0) {
+                rows.push_back(row);
+                break;
+            }
+        }
+    }
+    return rows;
+}
+
+// The rounded domains, and the rows' coefficients on the columns whose
+// domain is not a point; false where cuOpt gives up (crossed bounds, a
+// value that is not finite).
+bool affine_columns(const ProblemView& problem, const std::vector<double>& x, AffineBlock& block,
+                    StartBudget& budget) {
+    const auto n = static_cast<size_t>(problem.ncol);
+    const size_t q = block.q();
+    block.lower.resize(n);
+    block.upper.resize(n);
+    block.integer.resize(n);
+    budget.charge(n);
+    for (HighsInt v = 0; v < problem.ncol; ++v) {
+        const bool integer = is_integer(*problem.integrality, v);
+        const double lower = (*problem.col_lower)[v];
+        const double upper = (*problem.col_upper)[v];
+        block.integer[v] = integer ? 1 : 0;
+        block.lower[v] = integer ? std::ceil(lower) : lower;
+        block.upper[v] = integer ? std::floor(upper) : upper;
+        if (block.lower[v] > block.upper[v] || !std::isfinite(x[v])) {
+            return false;
+        }
+    }
+    block.columns.assign(n * q, 0.0);
+    budget.charge(n * q);
+    for (size_t r = 0; r < q; ++r) {
+        const HighsInt row = block.rows[r];
+        budget.charge(static_cast<size_t>(row_width(problem, row)));
+        for (HighsInt p = (*problem.ar_start)[row]; p < (*problem.ar_start)[row + 1]; ++p) {
+            const HighsInt v = (*problem.ar_index)[p];
+            if (block.lower[v] < block.upper[v]) {
+                block.columns[(static_cast<size_t>(v) * q) + r] += (*problem.ar_value)[p];
+            }
+        }
+    }
+    return true;
+}
+
+// Scale each row to unit norm; false at a row of no norm, where cuOpt
+// gives up.
+bool scale_affine_rows(AffineBlock& block, size_t n, StartBudget& budget) {
+    const size_t q = block.q();
+    std::vector<Dot2> norms(q);
+    budget.charge(n * q);
+    for (size_t v = 0; v < n; ++v) {
+        const double* a = block.columns.data() + (v * q);
+        for (size_t r = 0; r < q; ++r) {
+            norms[r].add(a[r], a[r]);
+        }
+    }
+    block.scale.resize(q);
+    for (size_t r = 0; r < q; ++r) {
+        const double s = norms[r].value();
+        if (!(s > 0) || !std::isfinite(s)) {
+            return false;
+        }
+        block.scale[r] = 1 / std::sqrt(s);
+    }
+    budget.charge(n * q);
+    for (size_t v = 0; v < n; ++v) {
+        double* a = block.columns.data() + (v * q);
+        for (size_t r = 0; r < q; ++r) {
+            a[r] *= block.scale[r];
+        }
+    }
+    return true;
+}
+
+// The scaled rows' Gram matrix, its lower triangle with entry (r, s) at
+// `r * (r + 1) / 2 + s`.  cuOpt sums each entry over the columns in order
+// with Dot2; this sums all of them in one sweep of the columns, each entry
+// in the same order, so the same values.
+std::vector<Dot2> affine_gram(const AffineBlock& block, size_t n, StartBudget& budget) {
+    const size_t q = block.q();
+    std::vector<Dot2> gram(q * (q + 1) / 2);
+    budget.charge(n * gram.size());
+    for (size_t v = 0; v < n; ++v) {
+        const double* a = block.columns.data() + (v * q);
+        size_t k = 0;
+        for (size_t r = 0; r < q; ++r) {
+            for (size_t s = 0; s <= r; ++s) {
+                gram[k++].add(a[r], a[s]);
+            }
+        }
+    }
+    return gram;
+}
+
+// The Cholesky factor of `gram` plus `kAffineRidge` on its diagonal, into
+// `block.chol`; false at a factor that is not positive definite, where
+// cuOpt gives up.
+bool factor_gram(const std::vector<Dot2>& gram, AffineBlock& block, StartBudget& budget) {
+    const size_t q = block.q();
+    block.chol.assign(q * q, 0.0);
+    budget.charge((q * q * q / 6) + (q * q));
+    for (size_t r = 0; r < q; ++r) {
+        for (size_t s = 0; s <= r; ++s) {
+            block.chol[(r * q) + s] = gram[(r * (r + 1) / 2) + s].value();
+        }
+    }
+    for (size_t r = 0; r < q; ++r) {
+        block.chol[(r * q) + r] += kAffineRidge;
+        for (size_t s = 0; s <= r; ++s) {
+            const double a = block.chol[(r * q) + s] -
+                             dot2(block.chol.data() + (r * q), block.chol.data() + (s * q), s);
+            if (r == s) {
+                if (!(a > 0) || !std::isfinite(a)) {
+                    return false;
+                }
+                block.chol[(r * q) + s] = std::sqrt(a);
+            } else {
+                block.chol[(r * q) + s] = a / block.chol[(s * q) + s];
+            }
+        }
+    }
+    return true;
+}
+
+// Scale the rows, then factor their Gram matrix; false where cuOpt gives
+// up, or at `stop`.
+template <typename Stop>
+bool factor_affine_block(AffineBlock& block, size_t n, StartBudget& budget, Stop&& stop) {
+    if (!scale_affine_rows(block, n, budget) || stop()) {
+        return false;
+    }
+    const std::vector<Dot2> gram = affine_gram(block, n, budget);
+    return !stop() && factor_gram(gram, block, budget);
+}
+
+// The whole of cuOpt's setup: rows, columns, factor, then each column
+// whitened and, with a nonzero image, made active and set to 0 clamped
+// into its domain in `point`.  False, `point` partly set, where cuOpt's
+// setup returns.
+template <typename Stop>
+bool build_affine_block(const ProblemView& problem, std::vector<double>& point, AffineBlock& block,
+                        StartBudget& budget, Stop&& stop) {
+    const auto n = static_cast<size_t>(problem.ncol);
+    const size_t block_size = n == 0 ? 0 : std::min(kAffineMaxRows, kAffineBlockEntries / n);
+    if (block_size == 0) {
+        return false;
+    }
+    block.rows = affine_rows(problem, block_size, budget);
+    if (block.rows.empty() || stop() || !affine_columns(problem, point, block, budget) ||
+        !factor_affine_block(block, n, budget, stop)) {
+        return false;
+    }
+    const size_t q = block.q();
+    block.norm.assign(n, 0.0);
+    block.active.reserve(n);
+    budget.charge(n * (q * (q + 3) / 2));
+    for (HighsInt v = 0; v < problem.ncol; ++v) {
+        double* a = block.columns.data() + (static_cast<size_t>(v) * q);
+        block.whiten(a);
+        block.norm[v] = dot2(a, a, q);
+        if (!std::isfinite(block.norm[v])) {
+            return false;
+        }
+        if (block.norm[v] > 0) {
+            block.active.push_back(v);
+            point[v] = std::clamp(0.0, block.lower[v], block.upper[v]);
+        }
+    }
+    return !block.active.empty() && !stop();
+}
+
+// cuOpt's Gram-row cache: row `u` of the whitened columns' Gram matrix on
+// the active columns, least recently used out.  A full matrix would be
+// quadratic in the columns.
+class GramCache {
+public:
+    GramCache(const AffineBlock& block, size_t n)
+        : block_(block),
+          n_(n),
+          rows_(std::min(kAffineCacheRows, std::max<size_t>(1, kAffineCacheEntries / n)) * n),
+          owner_(rows_.size() / n, -1),
+          slot_of_(n, -1),
+          age_(owner_.size(), 0) {}
+
+    const double* row(HighsInt u, StartBudget& budget) {
+        HighsInt slot = slot_of_[u];
+        if (slot < 0) {
+            slot = static_cast<HighsInt>(std::ranges::min_element(age_) - age_.begin());
+            if (owner_[slot] >= 0) {
+                slot_of_[owner_[slot]] = -1;
+            }
+            owner_[slot] = u;
+            slot_of_[u] = slot;
+            double* out = rows_.data() + (static_cast<size_t>(slot) * n_);
+            std::fill_n(out, n_, 0.0);
+            const double* a = block_.column(u);
+            const size_t q = block_.q();
+            for (const HighsInt v : block_.active) {
+                out[v] = dot2(a, block_.column(v), q);
+            }
+            out[u] = block_.norm[u];
+            budget.charge(n_ + (block_.active.size() * q) + age_.size());
+        }
+        age_[slot] = ++clock_;
+        return rows_.data() + (static_cast<size_t>(slot) * n_);
+    }
+
+private:
+    const AffineBlock& block_;
+    size_t n_;
+    std::vector<double> rows_;
+    std::vector<HighsInt> owner_;
+    std::vector<HighsInt> slot_of_;
+    std::vector<uint64_t> age_;
+    uint64_t clock_ = 0;
+};
+
+// The descent's state: the point, the whitened residual and multiplier, and
+// each active column's gradients.
+class AffineDescent {
+public:
+    AffineDescent(const ProblemView& problem, const AffineBlock& block, std::vector<double> point)
+        : problem_(problem),
+          block_(block),
+          cache_(block, point.size()),
+          point_(std::move(point)),
+          error_(block.q(), 0.0),
+          multiplier_(block.q(), 0.0),
+          residual_gradient_(point_.size(), 0.0),
+          multiplier_gradient_(point_.size(), 0.0),
+          gradient_(point_.size(), 0.0) {
+        donors_.reserve(block.active.size());
+    }
+
+    [[nodiscard]] const std::vector<double>& point() const { return point_; }
+
+    // cuOpt's `refresh`: the residual from the model, whitened, and both
+    // gradients from it.
+    void refresh(StartBudget& budget) {
+        const size_t q = block_.q();
+        for (size_t r = 0; r < q; ++r) {
+            const HighsInt row = block_.rows[r];
+            Dot2 activity;
+            for (HighsInt p = (*problem_.ar_start)[row]; p < (*problem_.ar_start)[row + 1]; ++p) {
+                activity.add((*problem_.ar_value)[p], point_[(*problem_.ar_index)[p]]);
+            }
+            budget.charge(static_cast<size_t>(row_width(problem_, row)));
+            error_[r] = (activity.value() - (*problem_.row_lower)[row]) * block_.scale[r];
+        }
+        block_.whiten(error_.data());
+        for (const HighsInt v : block_.active) {
+            const double* a = block_.column(v);
+            residual_gradient_[v] = dot2(a, error_.data(), q);
+            multiplier_gradient_[v] = dot2(a, multiplier_.data(), q);
+        }
+        budget.charge((q * q) + (2 * block_.active.size() * q));
+    }
+
+    [[nodiscard]] double metric(StartBudget& budget) const {
+        budget.charge(error_.size());
+        return dot2(error_.data(), error_.data(), error_.size());
+    }
+
+    // The best integer-rounded coordinate step; whether one gained more than
+    // `improvement`, which it lowers to the gain.  Sets every active
+    // column's gradient, which the exchange reads.
+    bool coordinate_move(double& improvement, StartBudget& budget) {
+        HighsInt chosen = -1;
+        double chosen_delta = 0.0;
+        budget.charge(block_.active.size());
+        for (const HighsInt v : block_.active) {
+            const double g = residual_gradient_[v] + multiplier_gradient_[v];
+            gradient_[v] = g;
+            const double norm = block_.norm[v];
+            double delta = -g / norm;
+            if (block_.integer[v] != 0) {
+                delta = std::round(delta);
+            }
+            delta = std::clamp(delta, block_.lower[v] - point_[v], block_.upper[v] - point_[v]);
+            const double cost = delta * ((2 * g) + (norm * delta));
+            if (std::isfinite(delta) && cost < improvement) {
+                improvement = cost;
+                chosen = v;
+                chosen_delta = delta;
+            }
+        }
+        if (chosen < 0) {
+            return false;
+        }
+        move(chosen, chosen_delta, budget);
+        return true;
+    }
+
+    // A unit exchange from a donor integer column, one of up to
+    // `kAffineDonorDraws` drawn by `rng`, to the receiver that gains most
+    // over `improvement`; whether one did.
+    template <typename Stop>
+    bool exchange_move(double improvement, Rng& rng, StartBudget& budget, Stop&& stop) {
+        donors_.clear();
+        budget.charge(block_.active.size());
+        for (const HighsInt v : block_.active) {
+            if (block_.integer[v] != 0 && point_[v] - 1 >= block_.lower[v]) {
+                donors_.push_back(v);
+            }
+        }
+        HighsInt donor = -1;
+        HighsInt receiver = -1;
+        const size_t draws = std::min(kAffineDonorDraws, donors_.size());
+        for (size_t k = 0; k < draws && !stop(); ++k) {
+            const size_t j = k + static_cast<size_t>(rng() % (donors_.size() - k));
+            std::swap(donors_[k], donors_[j]);
+            const HighsInt u = donors_[k];
+            const double* gram = cache_.row(u, budget);
+            const double removal = block_.norm[u] - (2 * gradient_[u]);
+            budget.charge(block_.active.size());
+            for (const HighsInt v : block_.active) {
+                if (v == u || block_.integer[v] == 0 || point_[v] + 1 > block_.upper[v]) {
+                    continue;
+                }
+                const double cost = removal + block_.norm[v] + (2 * (gradient_[v] - gram[v]));
+                if (cost < improvement) {
+                    improvement = cost;
+                    donor = u;
+                    receiver = v;
+                }
+            }
+            if (donor >= 0) {
+                break;
+            }
+        }
+        if (donor < 0) {
+            return false;
+        }
+        move(donor, -1.0, budget);
+        move(receiver, 1.0, budget);
+        return true;
+    }
+
+    // cuOpt's augmented-Lagrangian step at a stall: the multiplier follows
+    // the residual, and decays every `kAffineDecayPeriod` stalls.
+    void stall(int stalls, StartBudget& budget) {
+        const bool decay = stalls % kAffineDecayPeriod == 0;
+        for (size_t r = 0; r < error_.size(); ++r) {
+            multiplier_[r] += kAffineMultiplierStep * error_[r];
+            if (decay) {
+                multiplier_[r] *= kAffineMultiplierDecay;
+            }
+        }
+        for (const HighsInt v : block_.active) {
+            multiplier_gradient_[v] += kAffineMultiplierStep * residual_gradient_[v];
+            if (decay) {
+                multiplier_gradient_[v] *= kAffineMultiplierDecay;
+            }
+        }
+        budget.charge(error_.size() + block_.active.size());
+    }
+
+private:
+    // Column `u` by `delta`: the residual through its image, the gradients
+    // through its Gram row.
+    void move(HighsInt u, double delta, StartBudget& budget) {
+        point_[u] += delta;
+        const double* a = block_.column(u);
+        for (size_t r = 0; r < error_.size(); ++r) {
+            error_[r] += delta * a[r];
+        }
+        const double* gram = cache_.row(u, budget);
+        for (const HighsInt v : block_.active) {
+            residual_gradient_[v] += delta * gram[v];
+        }
+        budget.charge(error_.size() + block_.active.size());
+    }
+
+    const ProblemView& problem_;
+    const AffineBlock& block_;
+    GramCache cache_;
+    std::vector<double> point_;
+    std::vector<double> error_;
+    std::vector<double> multiplier_;
+    std::vector<double> residual_gradient_;
+    std::vector<double> multiplier_gradient_;
+    std::vector<double> gradient_;
+    std::vector<HighsInt> donors_;
+};
+
+// cuOpt's `check_variable_feasibility`: every column within its bounds and
+// every integer column integral, to `feastol`.
+bool within_domains(const ProblemView& problem, const std::vector<double>& x, StartBudget& budget) {
+    budget.charge(static_cast<size_t>(problem.ncol));
+    for (HighsInt v = 0; v < problem.ncol; ++v) {
+        const double value = x[v];
+        if (value < (*problem.col_lower)[v] - problem.feastol ||
+            value > (*problem.col_upper)[v] + problem.feastol ||
+            (is_integer(*problem.integrality, v) &&
+             std::abs(value - std::round(value)) > problem.feastol)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The best point the descent has met, by fewer violated rows then less
+// total violation; empty until one beats the start the descent was given.
+struct AffineBest {
+    RowViolations violations;
+    std::vector<double> point;
+    double metric = std::numeric_limits<double>::infinity();
+
+    // Check `x`, a new lowest residual, on the whole model, and keep it if
+    // it beats the best or is feasible.  Whether the descent ends: at a
+    // feasible point, which is kept, or at the deadline, which keeps
+    // nothing.
+    bool offer(const ProblemView& problem, const std::vector<double>& x,
+               std::vector<double>& activity, StartBudget& budget) {
+        const RowViolations now = evaluate_rows(problem, x, activity, budget);
+        if (budget.expired()) {
+            return true;
+        }
+        const bool feasible = now.count == 0 && within_domains(problem, x, budget);
+        if (feasible || fewer_violations(now, violations)) {
+            violations = now;
+            point = x;
+            budget.charge(static_cast<size_t>(problem.ncol));
+        }
+        return feasible;
+    }
+};
+
+}  // namespace
+
+bool affine_equality_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
+                           StartBudget& budget) {
+    const size_t cap = affine_effort_cap(budget);
+    if (cap == 0) {
+        return false;
+    }
+    const size_t cap_at = budget.effort() + cap;
+    const auto stop = [&] { return budget.expired() || budget.effort() >= cap_at; };
+    AffineBlock block;
+    std::vector<double> point = x;
+    if (!build_affine_block(problem, point, block, budget, stop)) {
+        return false;
+    }
+    // cuOpt's `recompute_lhs` of the start it was given: what to beat.
+    std::vector<double> activity(static_cast<size_t>(problem.nrow));
+    AffineBest best{.violations = evaluate_rows(problem, x, activity, budget)};
+    if (budget.expired()) {
+        return false;
+    }
+    int stalls = 0;
+    AffineDescent descent(problem, block, std::move(point));
+    descent.refresh(budget);
+    for (int iteration = 0; !stop(); ++iteration) {
+        if (iteration != 0 && iteration % kAffineRefreshPeriod == 0) {
+            descent.refresh(budget);
+        }
+        const double metric = descent.metric(budget);
+        if (!std::isfinite(metric)) {
+            break;
+        }
+        if (metric < best.metric) {
+            best.metric = metric;
+            if (best.offer(problem, descent.point(), activity, budget)) {
+                break;
+            }
+        }
+        if (metric < kAffineSolvedMetric) {
+            break;
+        }
+        double improvement = -kAffineMinGain;
+        if (descent.coordinate_move(improvement, budget)) {
+            continue;
+        }
+        if (!descent.exchange_move(improvement, rng, budget, stop)) {
+            descent.stall(++stalls, budget);
+        }
+    }
+    // A deadline cut keeps the start as it came; the cap keeps the best.
+    if (budget.expired() || best.point.empty()) {
+        return false;
+    }
+    x = std::move(best.point);
+    return true;
+}
+
 FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot) {
     const FjPersona persona = kLanePersonas[lane_of(slot)];
     if (nnz > kPersonaNnzLimit) {
@@ -731,6 +1317,8 @@ FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot) {
         case FjPersona::kPrecedence:
             return precedence_start_applies(structure) ? FjPersona::kPrecedence
                                                        : exact_k_persona(structure);
+        case FjPersona::kAffine:
+            return affine_start_applies(structure) ? FjPersona::kAffine : FjPersona::kSeeded;
         case FjPersona::kCompletion:
         case FjPersona::kCoveringCompletion:
         case FjPersona::kAmbiguousLock:
@@ -902,11 +1490,21 @@ void apply_persona(FjPersona persona, const ProblemView& problem, const RowStruc
         case FjPersona::kCompletion:
             structural_completion_start(problem, structure, start, budget);
             break;
-        case FjPersona::kCoveringCompletion:
+        case FjPersona::kCoveringCompletion: {
             greedy_covering_start(problem, start, budget);
             structural_completion_start(problem, structure, start, budget);
             greedy_covering_start(problem, start, budget);
+            // cuOpt's lane 11 runs its affine start on the lane's own
+            // worker, after the portfolio's starts.
+            Rng rng = affine_rng(seed);
+            affine_equality_start(problem, rng, start, budget);
             break;
+        }
+        case FjPersona::kAffine: {
+            Rng rng = affine_rng(seed);
+            affine_equality_start(problem, rng, start, budget);
+            break;
+        }
         case FjPersona::kAmbiguousLock: {
             // As in cuOpt, the completion's lock-weighted step then resets
             // every column the coins set, from the same bounds; only what

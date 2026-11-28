@@ -2578,11 +2578,35 @@ that test. It stops at a pass that changes nothing, at a point with no
 violated row, or at `kPrecedenceEffortCap`. cuOpt's lane 0 also takes it;
 lane 0 is vanilla FJ here.
 
+The affine equality start (#371; cuOpt's `apply_affine_equality_start`,
+`affine_equality_start`) is lanes 2 and 4's persona (`kAffine`) when the
+model has a row with exactly equal finite sides and a nonzero coefficient
+on a column whose bounds differ (`RowStructure::affine_rows`,
+`affine_start_applies`), and the last step of lane 11; cuOpt runs it on the
+lane's own worker, after the portfolio's starts. Its block is the first
+such rows in row order, at most `kAffineMaxRows` and
+`kAffineBlockEntries / ncol`; each row is scaled to unit norm over the
+unfixed columns (integer bounds rounded inwards), the rows' Gram matrix
+plus `kAffineRidge` is factored by Cholesky, and every column's image is
+whitened by the factor. Every column with a nonzero whitened image is set
+to 0 clamped into its bounds; then each iteration takes the best
+integer-rounded coordinate move on the whitened residual's squared norm,
+else the best unit exchange from one of up to `kAffineDonorDraws` integer
+donors to an integer receiver, else an augmented-Lagrangian multiplier
+step (`kAffineMultiplierStep`, decayed by `kAffineMultiplierDecay` every
+`kAffineDecayPeriod` stalls). Each new lowest residual is checked on the
+whole model; the best, by fewer violated rows then less total violation,
+is kept only if it beats the start it was given by that test, and a point
+with no violated row within its domains is kept and ends the descent. It
+also ends at a residual below `kAffineSolvedMetric` or at its cap
+(`affine_effort_cap`), which keeps the best.
+
 The structural completion (#369; cuOpt's
 `apply_structural_completion_start`) is the lock-weighted start
 (`lock_weighted_start`), the exact-k start, the covering start, then the
 anchor repair (`anchor_repair`). Lanes 1 and 9 run it; lane 11 runs the
-covering start, the completion, then the covering start again; lane 12
+covering start, the completion, the covering start again, then the affine
+start (#371); lane 12
 runs the ambiguous-lock start (`ambiguous_lock_start`), the covering
 start, then the completion; lane 15 runs the completion, then the ordinal
 midpoint (`ordinal_midpoint_start`). These lanes take their persona
@@ -2592,8 +2616,11 @@ resets every column the ambiguous-lock coins set, from the same bounds;
 only what the covering step moved on a column with an infinite bound
 survives, so on a bounded model lane 12 starts as lane 1 does. cuOpt's
 code does the same, and it is kept.
-Lane 4's start runs in cuOpt only without an LP start, which its lane 4
-always sets, so it has none here (#377 owns the LP lanes). The other
+Lane 4's construction start runs in cuOpt only without an LP start, which
+its lane 4 always sets, so its only start here is the affine one (#377
+owns the LP lanes). cuOpt's lane 10 turns the affine start off, which it
+never set there; a lane that keeps a point runs no start, the affine one
+included, as in cuOpt. The other
 lanes' starts are #312's later sub-issues, and those lanes stay seeded;
 lane 0 is vanilla FJ.
 
@@ -2652,7 +2679,15 @@ clock every 512 rows; its gate reads `detect_structure`'s row count, and a
 model with no rows, which cuOpt's gate passes, stays seeded on lane 8.
 cuOpt's `low_latency` mode, which turns it off, has no counterpart here.
 It reads `feastol` where cuOpt reads `row_tolerance`, 0.9 of its absolute
-tolerance, for a row's deficit and for its violated-row count.
+tolerance, for a row's deficit and for its violated-row count. The affine
+start stops at its effort cap (`affine_effort_cap`), read between
+iterations, where cuOpt reads a clock; it reads `feastol` for its
+violated-row count and its bound and integrality check where cuOpt reads
+its row and variable tolerances; its exchange draws are an `Rng` of the
+slot's seed and `kAffineStream`, not cuOpt's PCG; and it follows no bound
+propagation (cuOpt's even lanes propagate first, #374) and no
+unit-commitment, p-median or fixed-charge-network start, which cuOpt's
+worker may run before it and which are not ported.
 
 ### `mip_heuristic_fj_personas` — FJ's lane table
 
@@ -2761,6 +2796,92 @@ tolerance, for a row's deficit and for its violated-row count.
   start reproducible. Reaching it ends the pass in progress and keeps the
   best pass, as cuOpt's clock does; the solve's deadline still cuts it as
   any step (#326), and then it keeps its input.
+
+### `kAffineMaxRows`, `kAffineBlockEntries`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `64`, `4 << 20`
+- **Meaning**: cuOpt's literals in `apply_affine_equality_start`: the
+  affine start's block takes at most `kAffineMaxRows` equality rows, and at
+  most `kAffineBlockEntries / ncol`, so the block's dense columns stay that
+  many entries.
+
+### `kAffineCacheRows`, `kAffineCacheEntries`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `256`, `2 << 20`
+- **Meaning**: cuOpt's Gram-row cache: at most `kAffineCacheRows` rows of
+  the whitened Gram matrix, and at most `kAffineCacheEntries / ncol` (at
+  least one), least recently used out.
+
+### `kAffineRidge`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1e-9`
+- **Meaning**: cuOpt's ridge, added to the Gram matrix's diagonal before
+  its Cholesky factor.
+
+### `kAffineRefreshPeriod`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `256`
+- **Meaning**: cuOpt's refresh period: every that many iterations the
+  descent recomputes its residual and gradients from the model, so the
+  incremental updates do not drift.
+
+### `kAffineMinGain`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1e-12`
+- **Meaning**: cuOpt's threshold: a coordinate or exchange move is taken
+  only if it lowers the residual's squared norm by more than this.
+
+### `kAffineDonorDraws`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `12`
+- **Meaning**: cuOpt's donor draws: at most that many donor columns are
+  tried per exchange, drawn without replacement.
+
+### `kAffineMultiplierStep`, `kAffineMultiplierDecay`, `kAffineDecayPeriod`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `0.1`, `0.5`, `100`
+- **Meaning**: cuOpt's augmented-Lagrangian step: at a stall the
+  multiplier moves by `kAffineMultiplierStep` times the whitened residual,
+  and every `kAffineDecayPeriod` stalls it is multiplied by
+  `kAffineMultiplierDecay`.
+
+### `kAffineSolvedMetric`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1e-26`
+- **Meaning**: cuOpt's stop: a whitened residual's squared norm below it
+  ends the descent.
+
+### `kAffineEffortCap`, `kAffineLaneShareNum`, `kAffineLaneShareDen`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1'200'000'000`, `3`, `10`
+- **Meaning**: the affine start's cap (`affine_effort_cap`), in effort
+  units of its own charge, in place of cuOpt's `min(3 s, 0.3 × (time_limit
+  − elapsed))`: `kAffineEffortCap`, or `kAffineLaneShareNum /
+  kAffineLaneShareDen` of what the worker's effort has left past the
+  starts before it (`StartBudget::lane_left`), whichever is less. **Reading
+  taken**: cuOpt's lane time is the worker's effort here (`fj::run`'s
+  `per_worker`) and its elapsed time the charge so far; 3 s is about
+  `kAffineEffortCap` at the precedence start's estimate of 4e8 units a
+  second, an estimate rather than a measurement. Reaching the cap keeps
+  the best point, as cuOpt's clock does; the solve's deadline still cuts it
+  as any step (#326), and then it keeps its input.
+
+### `kAffineStream`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `2`
+- **Meaning**: the affine start's exchange draws are an `Rng` of the slot's
+  seed in this stream (`affine_rng`), apart from the worker's own draws
+  and the ambiguous-lock coins (`kAmbiguousLockStream`).
 
 ### `kStartPollEffort`
 

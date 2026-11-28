@@ -133,7 +133,8 @@ void log_lanes(const Lanes& lanes, const ExecutionContext& exec) {
                 "[FjPersonas] partitioning=%d packing=%d covering=%d cardinality=%d "
                 "precedence=%d flow=%d exact_k=%d slots_covering=%d slots_exact_k=%d "
                 "slots_exchange=%d slots_completion=%d slots_covering_completion=%d "
-                "slots_ambiguous_lock=%d slots_ordinal_midpoint=%d slots_precedence=%d\n",
+                "slots_ambiguous_lock=%d slots_ordinal_midpoint=%d slots_precedence=%d "
+                "slots_affine=%d affine_rows=%d\n",
                 kind(RowKind::kPartitioning), kind(RowKind::kPacking), kind(RowKind::kCovering),
                 kind(RowKind::kCardinality), kind(RowKind::kPrecedence),
                 kind(RowKind::kFlowConservation), static_cast<int>(lanes.structure.exact_k.size()),
@@ -141,7 +142,8 @@ void log_lanes(const Lanes& lanes, const ExecutionContext& exec) {
                 static_cast<int>(std::ranges::count(lanes.exchange, uint8_t{1})),
                 slots_with(FjPersona::kCompletion), slots_with(FjPersona::kCoveringCompletion),
                 slots_with(FjPersona::kAmbiguousLock), slots_with(FjPersona::kOrdinalMidpoint),
-                slots_with(FjPersona::kPrecedence));
+                slots_with(FjPersona::kPrecedence), slots_with(FjPersona::kAffine),
+                static_cast<int>(lanes.structure.affine_rows));
 }
 
 // Slot `worker_idx`, with no worker built yet.  Its first worker is pinned
@@ -223,7 +225,9 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
     // The lane table sets the first worker's start only (#206, #365).
     StartCharge charge;
     if (!restart && budget.fj_personas) {
-        StartBudget start_budget(exec);
+        // The worker's effort, which the start's charge comes off, sets
+        // the affine start's share of it (#371).
+        StartBudget start_budget(exec, budget.per_worker);
         apply_lane_start(static_cast<size_t>(state.trace.worker), state.persona, problem,
                          lanes.structure, state.initial_seed, start, start_budget);
         charge = {.effort = start_budget.effort(), .cut = start_budget.expired()};

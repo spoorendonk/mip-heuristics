@@ -135,6 +135,16 @@ linked from each entry.
   of a random violated row that best meets it, elsewhere a few random
   columns of violated rows set at random in their bounds. A default run is
   unchanged: the option stays off.
+- **FJ's lanes 2, 4 and 11 gain cuOpt's affine equality start** (#371,
+  part of #312): with `mip_heuristic_fj_personas` on and an equality row on
+  an unfixed column, lanes 2 and 4 start from, and lane 11 ends its starts
+  with, an integer-rounded descent on a Cholesky-whitened block of up to 64
+  equality rows, with unit exchanges and a multiplier step at a stall, kept
+  only if fewer rows (then less violation) remain; capped by effort
+  (`kAffineEffortCap`, or 3/10 of what the worker's effort has left), not
+  cuOpt's `min(3 s, 0.3 × the time left)`. `[FjPersonas]` gains
+  `slots_affine=` and `affine_rows=`. A default run is unchanged: the option
+  stays off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper

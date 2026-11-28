@@ -79,6 +79,25 @@ RowEntries scan_row(const ProblemView& problem, HighsInt begin, HighsInt end) {
     return e;
 }
 
+// cuOpt's affine row test (`apply_affine_equality_start`): exactly equal
+// finite sides, and an entry of nonzero coefficient on a column whose
+// bounds differ.
+bool is_affine_row(const ProblemView& problem, HighsInt row) {
+    const double lower = (*problem.row_lower)[row];
+    if (!std::isfinite(lower) || lower != (*problem.row_upper)[row]) {
+        return false;
+    }
+    const auto& start = *problem.ar_start;
+    for (HighsInt p = start[row]; p < start[row + 1]; ++p) {
+        const HighsInt col = (*problem.ar_index)[p];
+        if ((*problem.col_lower)[col] < (*problem.col_upper)[col] &&
+            (*problem.ar_value)[p] != 0.0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 RowStructure detect_structure(const ProblemView& problem) {
@@ -92,6 +111,7 @@ RowStructure detect_structure(const ProblemView& problem) {
         const bool has_upper = std::isfinite(upper);
         const bool equality = has_lower && has_upper && std::abs(lower - upper) <= kExactKTol;
         out.lower_only_rows += static_cast<HighsInt>(has_lower && !has_upper);
+        out.affine_rows += static_cast<HighsInt>(is_affine_row(problem, row));
 
         // A singleton or empty row is a bound, not structure.
         if (width < 2) {
