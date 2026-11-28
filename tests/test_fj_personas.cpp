@@ -559,7 +559,8 @@ TEST_CASE("personas: fj::run seeds lanes from the pool's point by cuOpt's rule",
           "[core][fj_personas]") {
     // chain_cover, maximising the ones: all ones is its one optimum, so the
     // pool's best stays that point whatever the slots find.  Lane 1 keeps it
-    // as slot 0 does; lane 2 drops it and has no persona.  The run stops
+    // as slot 0 does; lane 2 drops it, and has no persona, since chain_cover
+    // has no equality row for its affine start (#371).  The run stops
     // once every slot has built its first worker, not on a total the first
     // slots could spend before a late one starts; the total is only a fuse.
     // A slot without a thread waits for a peer to end, which is that stop:
@@ -943,7 +944,9 @@ TEST_CASE("personas: each completion persona runs its steps in cuOpt's lane orde
         greedy_covering_start(s.problem, y, lane);
         const std::vector<double> before_affine = y;
         Rng affine = affine_rng(kSeed);
-        affine_equality_start(s.problem, affine, y, lane);
+        // The affine step runs and keeps a point, so the check below sees it.
+        CHECK(affine_equality_start(s.problem, affine, y, lane));
+        CHECK(y != before_affine);
         CHECK(before_affine == covering(completion(covering(bound_start))));
         CHECK(persona_start(FjPersona::kCoveringCompletion) == y);
         CHECK_FALSE(lane.expired());
@@ -1217,6 +1220,33 @@ HighsLp odd_sum() {
                  {{3, 3, {{0, 2}, {1, 2}}}});
 }
 
+// `kAffineMaxRows` dense `= 1` rows over `ncol` integers in [0, 5], built
+// column-wise: a block whose setup sweeps cost far more than a small cap.
+HighsLp dense_equalities(HighsInt ncol) {
+    const auto nrow = static_cast<HighsInt>(kAffineMaxRows);
+    HighsLp lp;
+    lp.num_col_ = ncol;
+    lp.num_row_ = nrow;
+    lp.col_cost_.assign(ncol, 0.0);
+    lp.col_lower_.assign(ncol, 0.0);
+    lp.col_upper_.assign(ncol, 5.0);
+    lp.integrality_.assign(ncol, HighsVarType::kInteger);
+    lp.row_lower_.assign(nrow, 1.0);
+    lp.row_upper_.assign(nrow, 1.0);
+    lp.a_matrix_.format_ = MatrixFormat::kColwise;
+    lp.a_matrix_.num_col_ = ncol;
+    lp.a_matrix_.num_row_ = nrow;
+    lp.a_matrix_.start_.assign(1, 0);
+    for (HighsInt col = 0; col < ncol; ++col) {
+        for (HighsInt row = 0; row < nrow; ++row) {
+            lp.a_matrix_.index_.push_back(row);
+            lp.a_matrix_.value_.push_back(1 + ((col * (row + 1)) % 7));
+        }
+        lp.a_matrix_.start_.push_back(static_cast<HighsInt>(lp.a_matrix_.index_.size()));
+    }
+    return lp;
+}
+
 }  // namespace
 
 TEST_CASE("personas: the affine start solves a small integer equality system",
@@ -1267,6 +1297,34 @@ TEST_CASE("personas: the affine start stops at its share of the lane and keeps t
     CHECK_FALSE(affine_equality_start(s.problem, rng, y, spent));
     CHECK(spent.effort() == 0);
     CHECK(y == std::vector<double>{5, 5});
+}
+
+TEST_CASE("personas: the affine start's cap stops its setup within a sweep",
+          "[core][fj_personas]") {
+    constexpr HighsInt kCols = 2000;
+    const HighsLp lp = dense_equalities(kCols);
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const size_t q = kAffineMaxRows;
+    // The row scan, the block's columns and the row norms come to some
+    // 5.1e5, the row scaling to 1.3e5 more, and the Gram sweep alone is
+    // `kCols * q (q + 1) / 2`, some 4e6.  A cap of 6e5 so lands in the
+    // scaling sweep, which stops a chunk of `q` per column past it.
+    constexpr size_t kLane = 2'000'000;
+    const size_t gram_chunk = kAffineCheckColumns * q * (q + 1) / 2;
+    StartBudget budget(s.exec, kLane);
+    const size_t cap = affine_effort_cap(budget);
+    REQUIRE(cap == 600'000);
+    const std::vector<double> before(kCols, 5.0);
+    std::vector<double> x = before;
+    Rng rng = affine_rng(0);
+    CHECK_FALSE(affine_equality_start(s.problem, rng, x, budget));
+    CHECK(x == before);
+    CHECK_FALSE(budget.expired());
+    // Charged ahead a chunk at a time: past the cap by one Gram chunk at
+    // most, not the whole sweep and the whitening after it.
+    CHECK(budget.effort() >= cap);
+    CHECK(budget.effort() <= cap + gram_chunk);
 }
 
 TEST_CASE("personas: an affine start past the deadline writes nothing", "[core][fj_personas]") {

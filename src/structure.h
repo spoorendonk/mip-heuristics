@@ -77,3 +77,9 @@ inline constexpr HighsInt kExactKMaxWidth = 20000;
 // Classify every row of `problem`.  Reads the view only; safe on any
 // thread, and run once on the dispatching thread by `fj::run`.
 RowStructure detect_structure(const ProblemView& problem);
+
+// cuOpt's affine row test (`apply_affine_equality_start`): exactly equal
+// finite sides, and an entry of nonzero coefficient on a column whose
+// bounds differ.  `RowStructure::affine_rows` counts these rows, and the
+// affine start's block takes them.
+bool is_affine_row(const ProblemView& problem, HighsInt row);

@@ -175,6 +175,9 @@ inline constexpr size_t kAffineLaneShareDen = 10;
 // The affine start's exchange draws are this stream of the slot's seed
 // (`affine_rng`), apart from the worker's own and the ambiguous-lock coins.
 inline constexpr uint64_t kAffineStream = 2;
+// The affine start's setup reads its cap and the deadline every this many
+// columns of each sweep, where cuOpt's reads its clock (`sweep_stop`).
+inline constexpr size_t kAffineCheckColumns = 256;
 
 // cuOpt's lane count.  cuOpt runs at most 16 lanes and numbers no lane past
 // 15; FJ here may have more slots, and they wrap to lane `slot % 16`, so

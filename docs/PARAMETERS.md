@@ -2883,6 +2883,15 @@ worker may run before it and which are not ported.
   seed in this stream (`affine_rng`), apart from the worker's own draws
   and the ambiguous-lock coins (`kAmbiguousLockStream`).
 
+### `kAffineCheckColumns`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `256`
+- **Meaning**: cuOpt's setup checks its clock every 256 columns; the
+  affine start's setup sweeps (row scaling, the Gram matrix, the
+  whitening) charge the next that many columns' work and read the cap and
+  the deadline there, so neither runs a whole sweep past them.
+
 ### `kStartPollEffort`
 
 - **File**: `src/fj_personas.h`

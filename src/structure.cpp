@@ -79,9 +79,8 @@ RowEntries scan_row(const ProblemView& problem, HighsInt begin, HighsInt end) {
     return e;
 }
 
-// cuOpt's affine row test (`apply_affine_equality_start`): exactly equal
-// finite sides, and an entry of nonzero coefficient on a column whose
-// bounds differ.
+}  // namespace
+
 bool is_affine_row(const ProblemView& problem, HighsInt row) {
     const double lower = (*problem.row_lower)[row];
     if (!std::isfinite(lower) || lower != (*problem.row_upper)[row]) {
@@ -97,8 +96,6 @@ bool is_affine_row(const ProblemView& problem, HighsInt row) {
     }
     return false;
 }
-
-}  // namespace
 
 RowStructure detect_structure(const ProblemView& problem) {
     RowStructure out;
