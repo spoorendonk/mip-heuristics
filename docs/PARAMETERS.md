@@ -3124,7 +3124,9 @@ heuristic selection is the zero-pattern of the effort options.
 their parent, run no presolve heuristic. The default keeps the chain running
 there, as before the option (#178, which measured the chain at 9–33% of
 sub-MIP solve time on four MIPLIB instances); whether to turn it on is an
-open benchmark question, not a measured default.
+open benchmark question, not a measured default. The skip is also implied
+while the solve runs long-lived slots (`mip_heuristic_long_lived_threads`,
+#337).
 
 - `mip_heuristic_fj_effort` (default `0.3317`),
   `mip_heuristic_fpr_effort` (`3.161`),

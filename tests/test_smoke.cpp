@@ -410,6 +410,41 @@ TEST_CASE("Options: skip_submip_chain skips the chain in a sub-MIP only", "[opti
     CHECK(effort_charged(/*submip=*/false, /*skip=*/true) > 0);
 }
 
+// #337: a sub-MIP runs no chain while its parent runs long-lived slots, and
+// only then: the mode on, a thread asked for, and a heuristic a slot can run.
+// FPR alone has no run-until-stopped entry point, so it starts no slot and
+// the sub-MIP's chain is all that runs it.
+TEST_CASE("Options: long-lived slots skip the chain in a sub-MIP only", "[options][submip]") {
+    highs::parallel::initialize_scheduler();
+    struct Case {
+        bool submip;
+        int threads;
+        bool fpr_only;
+        bool charged;
+    };
+    for (const Case c : {
+             Case{.submip = true, .threads = 1, .fpr_only = false, .charged = false},
+             Case{.submip = true, .threads = 0, .fpr_only = false, .charged = true},
+             Case{.submip = true, .threads = 1, .fpr_only = true, .charged = true},
+             Case{.submip = false, .threads = 1, .fpr_only = false, .charged = true},
+         }) {
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        require_option(highs, "mip_heuristic_long_lived", true);
+        require_option(highs, "mip_heuristic_long_lived_threads", c.threads);
+        if (c.fpr_only) {
+            select_heuristics(highs, "fpr");
+        }
+        HighsCallback cb(&highs);
+        auto mipsolver = build_bare_mipsolver(highs, cb);
+        mipsolver->submip = c.submip;
+        const size_t before = mipsolver->mipdata_->heuristic_effort_used;
+        REQUIRE_FALSE(heuristics::run_presolve(*mipsolver));
+        CAPTURE(c.submip, c.threads, c.fpr_only);
+        CHECK((mipsolver->mipdata_->heuristic_effort_used > before) == c.charged);
+    }
+}
+
 // One of the exact substrings `bench/run_benchmark.py` greps a solve's log
 // for, as `CONFIG_IGNORED_WARNINGS`; the fj_gpu case above pins the other,
 // and both carry `[bench-contract]`.  It marks a run that solved cleanly — exit 0,

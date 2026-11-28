@@ -385,6 +385,22 @@ bool run_sequential(HighsMipSolver& mipsolver) {
     return false;
 }
 
+// A chain entry a long-lived slot can run.
+bool slot_eligible(const HighsOptions& options, const HeuristicConfig& h) {
+    return h.until_stopped != nullptr && entry_enabled(options, h);
+}
+
+// Whether these options start long-lived slots: the mode on, a positive
+// thread count and a heuristic to deal them to.  The one test for both
+// `long_lived_slot_specs` and the sub-MIP skip in `run_presolve` (#337), so
+// a sub-MIP, which copies its parent's options, skips its chain exactly
+// when its parent runs slots.
+bool long_lived_slots_requested(const HighsOptions& options) {
+    return options.mip_heuristic_long_lived && options.mip_heuristic_long_lived_threads > 0 &&
+           std::ranges::any_of(kChain,
+                               [&](const HeuristicConfig& h) { return slot_eligible(options, h); });
+}
+
 }  // namespace
 
 bool any_enabled(const HighsOptions& options) {
@@ -403,15 +419,15 @@ bool any_enabled(const HighsOptions& options) {
 }
 
 std::vector<LongLivedSlotSpec> long_lived_slot_specs(const HighsOptions& options, size_t nnz) {
+    std::vector<LongLivedSlotSpec> specs;
+    if (!long_lived_slots_requested(options)) {
+        return specs;
+    }
     std::vector<const HeuristicConfig*> eligible;
     for (const HeuristicConfig& h : kChain) {
-        if (h.until_stopped != nullptr && entry_enabled(options, h)) {
+        if (slot_eligible(options, h)) {
             eligible.push_back(&h);
         }
-    }
-    std::vector<LongLivedSlotSpec> specs;
-    if (eligible.empty() || options.mip_heuristic_long_lived_threads <= 0) {
-        return specs;
     }
     const auto threads = static_cast<size_t>(options.mip_heuristic_long_lived_threads);
     specs.reserve(threads);
@@ -441,8 +457,12 @@ bool run_presolve(HighsMipSolver& mipsolver) {
     // A RINS/RENS sub-MIP copies its parent's options, so without this it
     // runs the whole chain again on the sub-problem, under the parent's
     // cutoff, where a first feasible solution is largely found already
-    // (#178).  Opt-in: the default runs it, as before the option.
-    if (mipsolver.submip && options.mip_heuristic_skip_submip_chain) {
+    // (#178).  Opt-in: the default runs it, as before the option.  Implied
+    // while the parent runs long-lived slots (#337): they already search the
+    // whole model, and the sub-MIP's chain would take scheduler workers from
+    // B&B beside them.
+    if (mipsolver.submip &&
+        (options.mip_heuristic_skip_submip_chain || long_lived_slots_requested(options))) {
         return false;
     }
 

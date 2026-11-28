@@ -4,6 +4,7 @@
 #include "lp_data/HighsCallback.h"
 #include "mip/HighsMipSolver.h"
 #include "mip/HighsMipSolverData.h"
+#include "parallel/HighsParallel.h"
 #include "test_common.h"
 
 #include <algorithm>
@@ -163,6 +164,42 @@ TEST_CASE("long-lived: an owner exists only with the option on, once per solve",
         REQUIRE(h.readModel(instances_dir() + "/flugpl.mps") == HighsStatus::kOk);
         REQUIRE(h.run() == HighsStatus::kOk);
         REQUIRE(owners == (on ? 1 : 0));
+    }
+}
+
+// #337: a RINS/RENS sub-MIP copies every option of its parent, so with slots
+// and the GPU race asked for it would start its own unless `submip` kept it
+// out.  It gets no owner, so every long-lived call there is a null test and
+// no slot starts; its chain is skipped too ("Options: long-lived slots skip
+// the chain in a sub-MIP only"), and with it the chain's GPU race.
+TEST_CASE("long-lived: a sub-MIP has no owner and starts no slot", "[long-lived][submip]") {
+    // `build_bare_mipsolver`'s precondition; a no-op once started.
+    highs::parallel::initialize_scheduler();
+    for (const bool submip : {false, true}) {
+        int owners = 0;
+        HookGuard guard(
+            [&](HighsMipSolver& /*mipsolver*/, LongLivedOwner& /*owner*/) { ++owners; });
+        Highs h;
+        h.setOptionValue("output_flag", false);
+        require_option(h, "mip_heuristic_long_lived", true);
+        require_option(h, "mip_heuristic_long_lived_threads", 2);
+        require_option(h, "mip_heuristic_fj_gpu", true);
+        HighsCallback cb(&h);
+        auto mipsolver = build_bare_mipsolver(h, cb);
+        mipsolver->submip = submip;
+        {
+            const heuristics::LongLived long_lived(*mipsolver);
+            CAPTURE(submip);
+            REQUIRE((mipsolver->long_lived_ != nullptr) == !submip);
+            if (submip) {
+                // Each a null test; a slot would need the owner.
+                heuristics::start_long_lived(*mipsolver);
+                heuristics::drain_long_lived(*mipsolver);
+                heuristics::stop_long_lived(*mipsolver);
+            }
+        }
+        REQUIRE(mipsolver->long_lived_ == nullptr);
+        REQUIRE(owners == (submip ? 0 : 1));
     }
 }
 

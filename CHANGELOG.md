@@ -32,7 +32,9 @@ linked from each entry.
   restart pauses them and they resume over the new presolved model once
   its setup has run (#361), each on a sink and pool of the new epoch. Each
   slot books one `[Heur] phase=longlived` line per pause and at the end,
-  with `stopped_by`, its `dispatch` and `join_ms`. A default run is
+  with `stopped_by`, its `dispatch` and `join_ms`. While slots run,
+  RINS/RENS sub-MIPs run no presolve chain, as
+  `mip_heuristic_skip_submip_chain` would make them (#337). A default run is
   unchanged: `0` starts none.
 - **`mip_heuristic_fj_gpu`** (bool, default `false`; #265, #282, #283): in a
   `MIP_HEURISTICS_CUDA` build, an option-on run races a batch of GPU
