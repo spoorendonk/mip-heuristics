@@ -188,6 +188,16 @@ linked from each entry.
   shared model and HiGHS's state are untouched. `[FjPersonas]` gains
   `slots_boundprop=`, and a per-slot line `boundprop_passes=` and
   `bounds_tightened=`. A default run is unchanged: the option stays off.
+- **FJ's lanes gain cuOpt's fundamental-cycle pivot** (#384, part of
+  #372): with `mip_heuristic_fj_personas` on, lanes 3, 5, 10 and 13 keep
+  the tree their network start kept, and once their first worker's search
+  has been feasible with no row violated, each FJ step first tries a
+  network-simplex pivot on it: the next closed arc enters, the flow goes
+  round its tree cycle, binaries open or close with their flows, and the
+  pivot replaces the step's move if it lowers the objective (or, on lanes 5
+  and 13, by annealing at temperatures 0.05 and 0.2) and keeps every
+  touched column and row feasible. A rebuilt worker has no tree. A default
+  run is unchanged: the option stays off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper

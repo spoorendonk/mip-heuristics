@@ -267,6 +267,57 @@ constexpr bool lane_runs_network(size_t slot) {
     return lane != 0 && lane != 8;
 }
 
+// cuOpt's fundamental-cycle pivot (#384; `use_fundamental_cycle_pivot`,
+// `network_temperature`): lanes 3, 5, 10 and 13 pivot on the tree their
+// network start kept, lane 5 annealing at `kPivotTemperatureLane5` and lane
+// 13 at `kPivotTemperatureLane13`, the others taking improving pivots only.
+// A lane that keeps its point runs no start, so has no tree to pivot on,
+// as cuOpt's `enable_starts = false` clears the pivot.
+inline constexpr double kPivotTemperatureLane5 = 0.05;
+inline constexpr double kPivotTemperatureLane13 = 0.2;
+
+constexpr bool lane_pivots(size_t slot) {
+    const size_t lane = lane_of(slot);
+    return lane == 3 || lane == 5 || lane == 10 || lane == 13;
+}
+
+constexpr double lane_pivot_temperature(size_t slot) {
+    switch (lane_of(slot)) {
+        case 5:
+            return kPivotTemperatureLane5;
+        case 13:
+            return kPivotTemperatureLane13;
+        default:
+            return 0.0;
+    }
+}
+
+// One arc of the network start (#383): the binary that opens it, the flow
+// column its capacity row ties to it, and its end nodes (the root for a
+// missing end; both -1 for an inert arc, which touches no node).
+struct FjNetworkArc {
+    HighsInt binary = -1;
+    HighsInt flow = -1;
+    HighsInt capacity_row = -1;
+    HighsInt source = -1;
+    HighsInt target = -1;
+    double capacity = 0.0;
+    double fix = 0.0;
+    double unit = 0.0;
+};
+
+// The tree a kept network start leaves (#384; cuOpt's
+// `fixed_charge_network`), for the patched
+// `FeasibilityJumpSolver::setNetworkBasis`, whose `NetworkBasis` documents
+// each field.  Its own type, as `FjWeightPolicy` is; `FjWorker` maps it.
+struct FjNetworkBasis {
+    std::vector<FjNetworkArc> arcs;
+    std::vector<uint8_t> in_tree;
+    std::vector<HighsInt> adjacency_start;
+    std::vector<HighsInt> adjacency;
+    std::vector<HighsInt> closed_arcs;
+};
+
 // cuOpt's seeding rule (#365; `early_cpufj.cu:start`,
 // `root_heuristics.hpp:start_persistent_lanes`): with an incumbent, odd
 // lanes start from it with their starts off, and even lanes start as with
@@ -553,21 +604,25 @@ void bound_propagation(const ProblemView& problem, LaneDomains& domains, StartBu
 // affine steps run on them: cuOpt's `cpufj_solve` order, precedence start,
 // bound propagation, network start, affine start.  A seeded persona then
 // builds its start too.  Charged to `budget`; a deadline already passed
-// returns `start` as it came.  Reads the view only; safe on any thread.
+// returns `start` as it came.  A kept tree fills `basis`, when given
+// (#384).  Reads the view only; safe on any thread.
 void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
                    const RowStructure& structure, uint32_t seed, std::vector<double>& start,
-                   StartBudget& budget, LaneDomains* domains = nullptr);
+                   StartBudget& budget, LaneDomains* domains = nullptr,
+                   FjNetworkBasis* basis = nullptr);
 
 // The first start of lane-table slot `slot`, from `start`, the point its
 // slot resolved (empty: none).  `lane_ignores_point` decides: a slot that
 // keeps a point starts from it as it came, persona off; one that ignores it
 // drops it; with no point left, `persona` is applied to the bound start,
-// with the network start where `lane_runs_network` says, and with
-// `domains` for a slot that `lane_propagates` (which ignores a point).
+// with the network start where `lane_runs_network` says, its kept tree into
+// `basis` when given, and with `domains` for a slot that `lane_propagates`
+// (which ignores a point).
 // Rebuilds never call this (cuOpt's lanes never return to their start).
 void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
                       const RowStructure& structure, uint32_t seed, std::vector<double>& start,
-                      StartBudget& budget, LaneDomains* domains = nullptr);
+                      StartBudget& budget, LaneDomains* domains = nullptr,
+                      FjNetworkBasis* basis = nullptr);
 
 // The steps, exposed for the tests.  Each returns whether it kept its
 // result, never one the deadline cut short.  `x` must be a full point.
@@ -670,9 +725,13 @@ Rng network_rng(uint32_t seed);
 // tree from the sources (else the root) to every node with positive demand
 // or a required parent; nodes are reparented to cut the tree's cost; and
 // the tree's flow, each tree arc open, is kept only within the domains with
-// no row violated.  It stops at `network_effort_cap` or the deadline.
+// no row violated.  It stops at `network_effort_cap` or the deadline.  A
+// kept tree fills `basis`, when given (#384): every arc; the parent arcs in
+// the tree; each node's arcs, inert and forbidden ones left out; and as
+// closed arcs, the non-tree ones of those with both ends in one tree
+// component, in arc order.
 bool fixed_charge_network_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
-                                StartBudget& budget);
+                                StartBudget& budget, FjNetworkBasis* basis = nullptr);
 // cuOpt's `check_variable_feasibility`: every column of `x` within its
 // bounds and every integer column integral, to `feastol`.
 bool within_domains(const ProblemView& problem, const std::vector<double>& x, StartBudget& budget);

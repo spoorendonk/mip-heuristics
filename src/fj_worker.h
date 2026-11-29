@@ -100,6 +100,13 @@ public:
     void set_weight_policy(const FjWeightPolicy& policy);
     // The move policy, likewise (#367; `lane_move_policy`).
     void set_move_policy(const FjMovePolicy& policy);
+    // cuOpt's fundamental-cycle pivot on `basis`, a kept network start's
+    // tree (#384; `lane_pivots`), annealing at `temperature` above 0: handed
+    // to FJ when its model is built, or at once if it is.  A `reset`, which
+    // is a new search, drops it, as cuOpt's new climber has none.
+    void set_network_basis(FjNetworkBasis basis, double temperature);
+    // Pivots the current search applied, for the tests.
+    [[nodiscard]] size_t network_pivots() const;
 
     // Test hook (#323): FJ models built in this process so far, so a test
     // can tell a reset worker from a rebuilt one.
@@ -147,6 +154,9 @@ private:
     const std::span<const ExactKRow> exchange_rows_;
     FjWeightPolicy weight_policy_;
     FjMovePolicy move_policy_;
+    // Held until FJ's model is built, then handed over and dropped.
+    FjNetworkBasis network_basis_;
+    double network_temperature_ = 0.0;
     std::vector<double> best_found_;
     double best_found_objective_ = std::numeric_limits<double>::infinity();
 

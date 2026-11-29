@@ -240,6 +240,9 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
     }
     // The lane table sets the first worker's start only (#206, #365).
     StartCharge charge;
+    const auto slot = static_cast<size_t>(state.trace.worker);
+    // A pivoting lane's kept network tree (#384), for its first worker.
+    FjNetworkBasis basis;
     if (!restart && budget.fj_personas) {
         const auto slot = static_cast<size_t>(state.trace.worker);
         // A propagating slot's domains are built with its first start and
@@ -251,7 +254,8 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
         // the affine start's share of it (#371).
         StartBudget start_budget(exec, budget.per_worker);
         apply_lane_start(slot, state.persona, problem, lanes.structure, state.initial_seed, start,
-                         start_budget, state.lane ? &state.lane->domains : nullptr);
+                         start_budget, state.lane ? &state.lane->domains : nullptr,
+                         lane_pivots(slot) ? &basis : nullptr);
         charge = {.effort = start_budget.effort(), .cut = start_budget.expired()};
         if (state.lane) {
             state.lane->view = with_domains(problem, state.lane->domains);
@@ -295,13 +299,16 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
     // a rebuild resets the worker it has (#323): as a fresh one would search.
     if (state.worker && !g_fresh_rebuilds) {
         state.worker->reset(start, seed, per_worker, budget.worker_stale, state.trace);
-        return charge;
+    } else {
+        state.worker = std::make_unique<FjWorker>(
+            searched, exec, sink, per_worker, budget.worker_stale, seed, std::move(start),
+            state.trace, std::numeric_limits<double>::infinity(), exchange_rows);
+        state.worker->set_weight_policy(state.weights);
+        state.worker->set_move_policy(state.moves);
     }
-    state.worker = std::make_unique<FjWorker>(
-        searched, exec, sink, per_worker, budget.worker_stale, seed, std::move(start), state.trace,
-        std::numeric_limits<double>::infinity(), exchange_rows);
-    state.worker->set_weight_policy(state.weights);
-    state.worker->set_move_policy(state.moves);
+    if (!basis.arcs.empty()) {
+        state.worker->set_network_basis(std::move(basis), lane_pivot_temperature(slot));
+    }
     return charge;
 }
 

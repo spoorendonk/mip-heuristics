@@ -2652,6 +2652,25 @@ Charged one unit per entry read; a `[FjPersonas] slot= boundprop_passes=
 bounds_tightened=` verbose line gives each slot's result, and the chain's
 `[FjPersonas]` line its `slots_boundprop=`.
 
+Lanes 3, 5, 10 and 13 (`lane_pivots`, cuOpt's
+`use_fundamental_cycle_pivot`) also keep that tree (#384): its arcs, the
+tree arcs, each node's arcs (inert and forbidden ones left out) and the
+closed arcs, the non-tree ones with both ends in one tree component. Once
+the first worker's search has been feasible and no row is violated, each
+FJ step first tries cuOpt's fundamental-cycle pivot
+(`FeasibilityJumpSolver::setNetworkBasis`): the next closed arc, round
+robin, enters at 0 or its capacity, the flow goes round its tree cycle as
+far as the tightest arc allows, binaries open or close with their flows,
+and the first path arc driven to a bound leaves. It is taken on a lower
+objective, or by annealing on lanes 5 and 13
+(`kPivotTemperatureLane5`, `kPivotTemperatureLane13`), and applied, as
+that step's move, only if every touched column stays in its domain and
+every touched row is satisfied. A rebuilt worker has no tree, as cuOpt's
+new climber has none. **Reading taken**: cuOpt's iteration count is FJ's
+steps before this one, its absolute tolerance FJ's `feastol`, and a row is
+satisfied as FJ counts it, its activity recomputed in long double as
+cuOpt's is.
+
 The structural completion (#369; cuOpt's
 `apply_structural_completion_start`) is the lock-weighted start
 (`lock_weighted_start`), the exact-k start, the covering start, then the
@@ -3013,6 +3032,28 @@ lets it propagate.
   limit replaces a bound only if it moves it by more than this times
   `feastol` (cuOpt: times its absolute tolerance), so a pass does not
   creep a continuous bound by a rounding error.
+
+### `kPivotTemperatureLane5`, `kPivotTemperatureLane13`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `0.05`, `0.2`
+- **Meaning**: cuOpt's `network_temperature` on the pivoting lanes 5 and
+  13 (`lane_pivot_temperature`); lanes 3 and 10 pivot at 0, improving
+  pivots only. A non-improving pivot of objective change `d` is taken when
+  a uniform draw is below `exp(-d / T)`, `T` this times `max(1, fix + unit
+  × augmentation)` of the entering arc times
+  `exp(-(sweep % kPivotSweepPeriod) / kPivotSweepDecay)`.
+
+### `kPivotToleranceFloor`, `kPivotSweepPeriod`, `kPivotSweepDecay`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `1e-9`, `16`, `4.0`
+- **Meaning**: cuOpt's pivot tolerance floor (an entering arc must sit at
+  0 or its capacity within `max(1e-9, feastol)`, and the augmentation
+  exceed it), and its annealing schedule: the sweep is the steps so far
+  over the closed arcs, and the temperature decays over 16 sweeps by
+  `exp(-sweep / 4)`, then starts again; members of the patched
+  `FeasibilityJumpSolver`.
 
 ### `kStartPollEffort`
 

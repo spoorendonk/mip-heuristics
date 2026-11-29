@@ -1610,7 +1610,7 @@ bool extreme_hub_model(const ProblemView& problem) {
 
 void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
                       const RowStructure& structure, uint32_t seed, std::vector<double>& start,
-                      StartBudget& budget, LaneDomains* domains) {
+                      StartBudget& budget, LaneDomains* domains, FjNetworkBasis* basis) {
     if (!start.empty()) {
         if (!lane_ignores_point(slot)) {
             return;
@@ -1619,7 +1619,7 @@ void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem
     }
     const bool network = lane_runs_network(slot) && problem.nnz <= kPersonaNnzLimit &&
                          network_start_applies(structure);
-    apply_persona(persona, network, problem, structure, seed, start, budget, domains);
+    apply_persona(persona, network, problem, structure, seed, start, budget, domains, basis);
 }
 
 bool lp_rounded_start(const ProblemView& problem, std::span<const double> lp_x, Rng& rng,
@@ -1727,7 +1727,7 @@ void apply_construction_steps(FjPersona persona, const ProblemView& problem,
 
 void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
                    const RowStructure& structure, uint32_t seed, std::vector<double>& start,
-                   StartBudget& budget, LaneDomains* domains) {
+                   StartBudget& budget, LaneDomains* domains, FjNetworkBasis* basis) {
     if (domains != nullptr) {
         *domains = LaneDomains{.lower = *problem.col_lower, .upper = *problem.col_upper};
     }
@@ -1759,7 +1759,7 @@ void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
     bool kept_tree = false;
     if (network) {
         Rng rng = network_rng(seed);
-        kept_tree = fixed_charge_network_start(searched, rng, start, budget);
+        kept_tree = fixed_charge_network_start(searched, rng, start, budget, basis);
     }
     // cuOpt's lanes 2, 4 and 11 run the affine start last; a kept tree sets
     // cuOpt's `feasible_found`, which the affine start returns on.

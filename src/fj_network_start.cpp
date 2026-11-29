@@ -39,18 +39,7 @@
 
 namespace {
 
-// One arc: the binary that opens it, the flow column its capacity row
-// ties to it, and its end nodes.
-struct NetworkArc {
-    HighsInt binary = -1;
-    HighsInt flow = -1;
-    HighsInt capacity_row = -1;
-    HighsInt source = -1;
-    HighsInt target = -1;
-    double capacity = 0.0;
-    double fix = 0.0;
-    double unit = 0.0;
-};
+using NetworkArc = FjNetworkArc;
 
 // Arcs grouped by one end node, compressed: node `v`'s are
 // `arc[start[v]..start[v + 1])`, in arc order.
@@ -123,6 +112,7 @@ public:
     bool build_tree(Rng& rng);
     bool reparent();
     bool commit(std::vector<double>& x);
+    void fill_basis(FjNetworkBasis& basis);
 
 private:
     [[nodiscard]] bool stopped() const { return budget_.expired() || budget_.effort() >= cap_at_; }
@@ -660,6 +650,86 @@ bool NetworkStart::commit(std::vector<double>& x) {
     return true;
 }
 
+// Each node's tree component of `basis` (its adjacency and tree arcs set),
+// named by its lowest node, by DFS over tree arcs.
+std::vector<HighsInt> tree_components(const FjNetworkBasis& basis) {
+    const auto nodes = static_cast<HighsInt>(basis.adjacency_start.size() - 1);
+    std::vector<HighsInt> component(static_cast<size_t>(nodes), -1);
+    std::vector<HighsInt> stack;
+    stack.reserve(static_cast<size_t>(nodes));
+    for (HighsInt seed = 0; seed < nodes; ++seed) {
+        if (component[static_cast<size_t>(seed)] >= 0) {
+            continue;
+        }
+        component[static_cast<size_t>(seed)] = seed;
+        stack.assign(1, seed);
+        while (!stack.empty()) {
+            const HighsInt v = stack.back();
+            stack.pop_back();
+            const auto first = static_cast<size_t>(basis.adjacency_start[static_cast<size_t>(v)]);
+            const auto last =
+                static_cast<size_t>(basis.adjacency_start[static_cast<size_t>(v) + 1]);
+            for (size_t q = first; q < last; ++q) {
+                const auto e = static_cast<size_t>(basis.adjacency[q]);
+                const FjNetworkArc& arc = basis.arcs[e];
+                const HighsInt w = arc.source == v ? arc.target : arc.source;
+                if (basis.in_tree[e] != 0 && component[static_cast<size_t>(w)] < 0) {
+                    component[static_cast<size_t>(w)] = seed;
+                    stack.push_back(w);
+                }
+            }
+        }
+    }
+    return component;
+}
+
+// cuOpt's preserved basis (`apply_fixed_charge_network_start`'s tail): a
+// pivot swaps arcs within a tree component, so an arc whose ends lie in two
+// is never a cycle's.  The adjacency's CSR lists each node's arcs in arc
+// order, as cuOpt's per-node `push_back` does.
+void NetworkStart::fill_basis(FjNetworkBasis& basis) {
+    const size_t nodes = demand_.size();
+    const size_t narcs = arcs_.size();
+    budget_.charge(3 * (nodes + narcs));
+    const auto live = [&](size_t e) { return inert_[e] == 0 && forbidden_[e] == 0; };
+    basis.arcs = arcs_;
+    basis.in_tree.assign(narcs, 0);
+    for (size_t v = 0; v < nodes; ++v) {
+        if (parent_[v] >= 0) {
+            basis.in_tree[static_cast<size_t>(parent_[v])] = 1;
+        }
+    }
+    basis.adjacency_start.assign(nodes + 1, 0);
+    for (size_t e = 0; e < narcs; ++e) {
+        if (live(e)) {
+            ++basis.adjacency_start[static_cast<size_t>(arcs_[e].source) + 1];
+            ++basis.adjacency_start[static_cast<size_t>(arcs_[e].target) + 1];
+        }
+    }
+    for (size_t v = 0; v < nodes; ++v) {
+        basis.adjacency_start[v + 1] += basis.adjacency_start[v];
+    }
+    basis.adjacency.resize(static_cast<size_t>(basis.adjacency_start[nodes]));
+    std::vector<HighsInt> next(basis.adjacency_start.begin(), basis.adjacency_start.end() - 1);
+    for (size_t e = 0; e < narcs; ++e) {
+        if (live(e)) {
+            for (const HighsInt end : {arcs_[e].source, arcs_[e].target}) {
+                basis.adjacency[static_cast<size_t>(next[static_cast<size_t>(end)]++)] =
+                    static_cast<HighsInt>(e);
+            }
+        }
+    }
+    const std::vector<HighsInt> component = tree_components(basis);
+    basis.closed_arcs.clear();
+    for (size_t e = 0; e < narcs; ++e) {
+        if (basis.in_tree[e] == 0 && live(e) &&
+            component[static_cast<size_t>(arcs_[e].source)] ==
+                component[static_cast<size_t>(arcs_[e].target)]) {
+            basis.closed_arcs.push_back(static_cast<HighsInt>(e));
+        }
+    }
+}
+
 }  // namespace
 
 bool network_start_applies(const RowStructure& structure) {
@@ -675,11 +745,17 @@ Rng network_rng(uint32_t seed) {
 }
 
 bool fixed_charge_network_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
-                                StartBudget& budget) {
+                                StartBudget& budget, FjNetworkBasis* basis) {
     const size_t cap = network_effort_cap(budget);
     if (cap == 0 || budget.charge(0)) {
         return false;
     }
     NetworkStart start(problem, budget, cap);
-    return start.certify() && start.build_tree(rng) && start.reparent() && start.commit(x);
+    if (!(start.certify() && start.build_tree(rng) && start.reparent() && start.commit(x))) {
+        return false;
+    }
+    if (basis != nullptr) {
+        start.fill_basis(*basis);
+    }
+    return true;
 }

@@ -283,7 +283,12 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 #
 # Version 62 adds `mip_heuristic_fj_gpu_grid` (#317): a bool record, default
 # false and read by nothing yet, reserved to select the grid climber (#315).
-set(PATCH_VERSION "62")
+#
+# Version 63 adds cuOpt's fundamental-cycle pivot on the network start's
+# tree to `feasibilityjump.hh` (#384): `FeasibilityJumpSolver::NetworkBasis`,
+# `setNetworkBasis` / `clearNetworkBasis`, and `numPivots`.  With no basis
+# set the solver is upstream's.
+set(PATCH_VERSION "63")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -2934,6 +2939,332 @@ if(_fj_mp_found EQUAL -1)
     message(STATUS "Applied move-policy patch to feasibilityjump.hh")
 else()
     message(STATUS "Move-policy patch already applied to feasibilityjump.hh, skipping")
+endif()
+
+# --- FeasibilityJump: cuOpt's fundamental-cycle pivot (#384) ---
+# cuOpt's network-simplex move on the tree its fixed-charge network start
+# kept (`cpu/starts/network.cpp` `try_fundamental_cycle_pivot`, called at
+# the top of each iteration in `cpu/loop.cpp`; lanes 3, 5, 10 and 13 in
+# `portfolio.cpp`).  `setNetworkBasis` hands the solver that tree; once the
+# search has been feasible and no row is violated, each step first tries a
+# pivot, which replaces the step's move when it is applied.  With no basis
+# set the solver is upstream's, draw for draw.  Pinned by
+# `tests/test_fj_network_pivot.cpp`.
+file(READ "${MIP_DIR}/feasibilityjump.hh" FJ_NP)
+string(FIND "${FJ_NP}" "void setNetworkBasis(" _fj_np_found)
+if(_fj_np_found EQUAL -1)
+    set(_fj_np_api_old [=[
+  size_t numPerturbs() const { return nPerturbs; }
+]=])
+    set(_fj_np_api_new [=[
+  size_t numPerturbs() const { return nPerturbs; }
+
+  // mip-heuristics (#384): the tree a fixed-charge network start kept, for
+  // cuOpt's fundamental-cycle pivot.  Arc `e` opens through column `binary`
+  // and carries column `flow` from node `source` to node `target`, at most
+  // `capacity`; `fix` and `unit` are its costs.  `inTree[e]` marks a tree
+  // arc.  Node `v`'s arcs, inert and forbidden ones left out, are
+  // `adjacency[adjacencyStart[v] .. adjacencyStart[v + 1])`.  `closedArcs`
+  // are the non-tree ones of those whose ends lie in one tree component,
+  // the pivot's entering candidates.
+  struct NetworkArc {
+    uint32_t binary;
+    uint32_t flow;
+    int source;
+    int target;
+    double capacity;
+    double fix;
+    double unit;
+  };
+  struct NetworkBasis {
+    std::vector<NetworkArc> arcs;
+    std::vector<uint8_t> inTree;
+    std::vector<int> adjacencyStart;
+    std::vector<int> adjacency;
+    std::vector<int> closedArcs;
+  };
+
+  // Arm the pivot on `basis`, over the model already added; `temperature`
+  // above 0 also takes a non-improving pivot by annealing (cuOpt's
+  // `network_temperature`).  The round-robin starts at the first closed arc.
+  void setNetworkBasis(const NetworkBasis& basis, double temperature) {
+    network = basis;
+    networkTemperature = temperature;
+    nextClosed = 0;
+    nPivots = 0;
+    const size_t nodes =
+        basis.adjacencyStart.empty() ? 0 : basis.adjacencyStart.size() - 1;
+    pathParent.assign(nodes, -1);
+    pathArc.assign(nodes, -1);
+    pathStack.clear();
+    pathStack.reserve(nodes);
+    cycleArcs.clear();
+    cycleArcs.reserve(nodes + 1);
+    cycleSigns.clear();
+    cycleSigns.reserve(nodes + 1);
+    variableDelta.assign(problem.vars.size(), 0.0);
+    touchedVars.clear();
+    rowTouched.assign(problem.constraints.size(), 0);
+    touchedRows.clear();
+  }
+  // Disarm it: a rebuilt search has no tree (cuOpt's new climber).
+  void clearNetworkBasis() {
+    network = NetworkBasis();
+    networkTemperature = 0.0;
+    nPivots = 0;
+  }
+  // Pivots applied since the basis was last set or cleared.
+  size_t numPivots() const { return nPivots; }
+  // Read by the tests: arc `e` is in the tree.
+  bool arcInTree(size_t e) const { return network.inTree[e] != 0; }
+]=])
+    set(_fj_np_step_old [=[
+      moveClock += 1;  // mip-heuristics (#367)
+      stepsSinceBest += 1;  // mip-heuristics (#382)
+      uint32_t var = selectVariable();
+]=])
+    set(_fj_np_step_new [=[
+      moveClock += 1;  // mip-heuristics (#367)
+      stepsSinceBest += 1;  // mip-heuristics (#382)
+      // mip-heuristics (#384): an applied pivot is this step's move.
+      if (networkPivotDue() && networkPivot()) {
+        startUnmoved = false;
+        continue;
+      }
+      uint32_t var = selectVariable();
+]=])
+    set(_fj_np_impl_old [=[
+  // Set `varIdx` to `newValue` and update every move it touches: upstream's
+  // `doVariableMove` tail, shared with the exchange (#218).
+]=])
+    set(_fj_np_impl_new [=[
+  // mip-heuristics (#384): the pivot's basis, its round-robin slot, and its
+  // scratch, sized once by `setNetworkBasis`.
+  NetworkBasis network;
+  double networkTemperature = 0.0;
+  size_t nextClosed = 0;
+  size_t nPivots = 0;
+  std::vector<int> pathParent;
+  std::vector<int> pathArc;
+  std::vector<int> pathStack;
+  std::vector<int> cycleArcs;
+  std::vector<int> cycleSigns;
+  std::vector<double> variableDelta;
+  std::vector<uint32_t> touchedVars;
+  std::vector<uint8_t> rowTouched;
+  std::vector<uint32_t> touchedRows;
+  // cuOpt's bound tolerance floor, its sweep period and the sweep's decay.
+  static constexpr double kPivotToleranceFloor = 1e-9;
+  static constexpr size_t kPivotSweepPeriod = 16;
+  static constexpr double kPivotSweepDecay = 4.0;
+
+  // cuOpt's gate: a basis with a closed arc, a search that has been
+  // feasible (`feasible_found`), and no row violated.
+  bool networkPivotDue() const {
+    return !network.closedArcs.empty() &&
+           bestObjective < std::numeric_limits<double>::infinity() &&
+           problem.violatedConstraints.empty();
+  }
+
+  void addPivotDelta(uint32_t varIdx, double delta) {
+    if (delta == 0.0) return;
+    if (variableDelta[varIdx] == 0.0) touchedVars.push_back(varIdx);
+    variableDelta[varIdx] += delta;
+  }
+  bool dropPivot() {
+    for (uint32_t v : touchedVars) variableDelta[v] = 0.0;
+    touchedVars.clear();
+    return false;
+  }
+
+  // cuOpt's `try_fundamental_cycle_pivot`: the next closed arc enters, the
+  // flow goes round its cycle in the tree as far as the tightest arc
+  // allows, binaries open or close with their flows, and the first path arc
+  // left at a bound leaves.  Taken on a lower objective, or by annealing
+  // above temperature 0; applied only if every touched column stays in its
+  // domain and every touched row satisfied.  Returns whether it was.
+  // Readings: cuOpt's iteration count is `moveClock - 1`, the steps before
+  // this one; its absolute tolerance is the solver's `feastol`, which also
+  // bounds the columns' domains and integrality; a row is satisfied as the
+  // solver counts it (its score within `violationTolerance`), recomputed
+  // over its coefficients in long double as cuOpt's is.
+  bool networkPivot() {
+    const size_t slot = nextClosed;
+    const int entering = network.closedArcs[slot];
+    nextClosed = (slot + 1) % network.closedArcs.size();
+    if (network.inTree[entering]) return false;
+    const NetworkArc& enter = network.arcs[entering];
+
+    // The tree path from the entering arc's target to its source.
+    std::fill(pathParent.begin(), pathParent.end(), -1);
+    std::fill(pathArc.begin(), pathArc.end(), -1);
+    totalEffort += pathParent.size();
+    pathStack.clear();
+    pathParent[enter.target] = enter.target;
+    pathStack.push_back(enter.target);
+    while (!pathStack.empty() && pathParent[enter.source] < 0) {
+      const int v = pathStack.back();
+      pathStack.pop_back();
+      for (int q = network.adjacencyStart[v]; q < network.adjacencyStart[v + 1];
+           ++q) {
+        totalEffort += 1;
+        const int e = network.adjacency[q];
+        if (!network.inTree[e]) continue;
+        const NetworkArc& arc = network.arcs[e];
+        const int w = arc.source == v ? arc.target : arc.source;
+        if (pathParent[w] >= 0) continue;
+        pathParent[w] = v;
+        pathArc[w] = e;
+        pathStack.push_back(w);
+      }
+    }
+    if (pathParent[enter.source] < 0) return false;
+
+    // A local copy: `std::max` binds by reference, which would odr-use the
+    // C++11 member that has no out-of-class definition.
+    const double toleranceFloor = kPivotToleranceFloor;
+    const double tol = std::max(toleranceFloor, problem.rowTolerance());
+    const std::vector<double>& value = problem.incumbentAssignment;
+    const double enteringFlow = value[enter.flow];
+    int enteringSign;
+    if (std::fabs(enteringFlow) <= tol)
+      enteringSign = 1;
+    else if (std::fabs(enteringFlow - enter.capacity) <= tol)
+      enteringSign = -1;
+    else
+      return false;
+    cycleArcs.clear();
+    cycleSigns.clear();
+    cycleArcs.push_back(entering);
+    cycleSigns.push_back(enteringSign);
+    for (int v = enter.source; v != enter.target; v = pathParent[v]) {
+      const int e = pathArc[v];
+      const int parent = pathParent[v];
+      if (e < 0) return false;
+      const NetworkArc& arc = network.arcs[e];
+      const int sign = arc.source == parent && arc.target == v ? 1 : -1;
+      cycleArcs.push_back(e);
+      cycleSigns.push_back(enteringSign * sign);
+    }
+    totalEffort += cycleArcs.size();
+
+    double augmentation = std::numeric_limits<double>::infinity();
+    for (size_t k = 0; k < cycleArcs.size(); ++k) {
+      const NetworkArc& arc = network.arcs[cycleArcs[k]];
+      const double flow = value[arc.flow];
+      const double room = cycleSigns[k] > 0 ? arc.capacity - flow : flow;
+      if (room < -tol) return false;
+      augmentation = std::min(augmentation, std::max(0.0, room));
+    }
+    if (!(augmentation > tol) || !std::isfinite(augmentation)) return false;
+
+    int leaving = -1;
+    touchedVars.clear();
+    for (size_t k = 0; k < cycleArcs.size(); ++k) {
+      const int cycleArc = cycleArcs[k];
+      const NetworkArc& arc = network.arcs[cycleArc];
+      const double oldFlow = value[arc.flow];
+      double newFlow = oldFlow + double(cycleSigns[k]) * augmentation;
+      if (std::fabs(newFlow) <= tol) newFlow = 0.0;
+      if (std::fabs(newFlow - arc.capacity) <= tol) newFlow = arc.capacity;
+      if (cycleArc != entering && leaving < 0 &&
+          (newFlow == 0.0 || newFlow == arc.capacity))
+        leaving = cycleArc;
+      addPivotDelta(arc.flow, newFlow - oldFlow);
+      const bool wasPositive = oldFlow > tol;
+      const bool nowPositive = newFlow > tol;
+      const double controller = value[arc.binary];
+      if (!wasPositive && nowPositive && controller < 0.5)
+        addPivotDelta(arc.binary, 1.0 - controller);
+      else if (wasPositive && !nowPositive && controller > 0.5)
+        addPivotDelta(arc.binary, -controller);
+    }
+    if (leaving < 0) return dropPivot();
+    double objectiveDelta = 0.0;
+    for (uint32_t v : touchedVars)
+      objectiveDelta += problem.vars[v].objectiveCoeff * variableDelta[v];
+
+    bool accept = objectiveDelta < 0.0;
+    if (!accept && networkTemperature > 0.0) {
+      const size_t sweep = (moveClock - 1) / network.closedArcs.size();
+      const double temperature =
+          networkTemperature *
+          std::max(1.0, enter.fix + enter.unit * augmentation) *
+          std::exp(-double(sweep % kPivotSweepPeriod) / kPivotSweepDecay);
+      accept = std::uniform_real_distribution<double>(0., 1.)(rng) <
+               std::exp(-objectiveDelta / temperature);
+    }
+    if (!accept) return dropPivot();
+
+    // Every touched column in its domain, every touched row satisfied,
+    // before the search state changes.
+    const double feastol = problem.rowTolerance();
+    bool valid = true;
+    touchedRows.clear();
+    for (uint32_t v : touchedVars) {
+      const Var& var = problem.vars[v];
+      const double candidate = value[v] + variableDelta[v];
+      if (!std::isfinite(candidate) || candidate < var.lb - feastol ||
+          candidate > var.ub + feastol ||
+          (var.vartype == VarType::Integer &&
+           std::fabs(candidate - std::round(candidate)) > feastol))
+        valid = false;
+      for (const IdxCoeff& cell : var.coeffs) {
+        if (rowTouched[cell.idx]) continue;
+        rowTouched[cell.idx] = 1;
+        touchedRows.push_back(cell.idx);
+      }
+    }
+    for (uint32_t row : touchedRows) {
+      Constraint& constraint = problem.constraints[row];
+      long double lhs = 0.0L;
+      for (const IdxCoeff& cell : constraint.coeffs)
+        lhs += (long double)cell.coeff *
+               (value[cell.idx] + variableDelta[cell.idx]);
+      totalEffort += constraint.coeffs.size();
+      if (!std::isfinite(double(lhs)) ||
+          constraint.score(double(lhs)) < -feastol)
+        valid = false;
+      rowTouched[row] = 0;
+    }
+    if (!valid) return dropPivot();
+
+    // One network move: binaries open before the flows change and close
+    // after.
+    for (uint32_t v : touchedVars)
+      if (problem.vars[v].vartype == VarType::Integer && variableDelta[v] > 0.0)
+        moveVariable(v, value[v] + variableDelta[v]);
+    for (uint32_t v : touchedVars)
+      if (problem.vars[v].vartype != VarType::Integer)
+        moveVariable(v, value[v] + variableDelta[v]);
+    for (uint32_t v : touchedVars)
+      if (problem.vars[v].vartype == VarType::Integer && variableDelta[v] < 0.0)
+        moveVariable(v, value[v] + variableDelta[v]);
+    dropPivot();
+    network.inTree[entering] = 1;
+    network.inTree[leaving] = 0;
+    network.closedArcs[slot] = leaving;
+    nPivots += 1;
+    return true;
+  }
+
+  // Set `varIdx` to `newValue` and update every move it touches: upstream's
+  // `doVariableMove` tail, shared with the exchange (#218).
+]=])
+    foreach(_a api step impl)
+        string(FIND "${FJ_NP}" "${_fj_np_${_a}_old}" _fj_np_${_a}_at)
+        if(_fj_np_${_a}_at EQUAL -1)
+            message(FATAL_ERROR
+                "feasibilityjump.hh patch failed: the #384 anchor '${_a}' no "
+                "longer matches (upstream reformat?). Re-anchor the block. "
+                "${CLEAN_REBUILD}")
+        endif()
+        string(REPLACE "${_fj_np_${_a}_old}" "${_fj_np_${_a}_new}" FJ_NP "${FJ_NP}")
+    endforeach()
+    file(WRITE "${MIP_DIR}/feasibilityjump.hh" "${FJ_NP}")
+    message(STATUS "Applied network-pivot patch to feasibilityjump.hh")
+else()
+    message(STATUS "Network-pivot patch already applied to feasibilityjump.hh, skipping")
 endif()
 
 # Note: upstream's standalone `feasibilityJump()` is *not* patched to charge

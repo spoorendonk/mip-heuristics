@@ -59,6 +59,25 @@ FeasibilityJumpSolver::MovePolicy to_solver_policy(const FjMovePolicy& p, uint32
     return out;
 }
 
+FeasibilityJumpSolver::NetworkBasis to_solver_basis(const FjNetworkBasis& b) {
+    FeasibilityJumpSolver::NetworkBasis out;
+    out.arcs.reserve(b.arcs.size());
+    for (const FjNetworkArc& a : b.arcs) {
+        out.arcs.push_back({.binary = static_cast<uint32_t>(a.binary),
+                            .flow = static_cast<uint32_t>(a.flow),
+                            .source = static_cast<int>(a.source),
+                            .target = static_cast<int>(a.target),
+                            .capacity = a.capacity,
+                            .fix = a.fix,
+                            .unit = a.unit});
+    }
+    out.inTree = b.in_tree;
+    out.adjacencyStart.assign(b.adjacency_start.begin(), b.adjacency_start.end());
+    out.adjacency.assign(b.adjacency.begin(), b.adjacency.end());
+    out.closedArcs.assign(b.closed_arcs.begin(), b.closed_arcs.end());
+    return out;
+}
+
 }  // namespace
 
 struct FjWorker::Impl {
@@ -110,9 +129,11 @@ void FjWorker::reset(std::span<const double> start, uint32_t seed, size_t total_
     // A model whose build was refused stays refused.
     base_.finished = problem_.degenerate() || (initialized_ && !impl_) || cutoff_kind_changed;
     first_solve_done_ = false;
+    network_basis_ = {};
     if (impl_) {
         impl_->solver.setWeightPolicy(to_solver_policy(weight_policy_));
         impl_->solver.setMovePolicy(to_solver_policy(move_policy_, seed_));
+        impl_->solver.clearNetworkBasis();
         impl_->solver.resetWeights();
         impl_->solver.resetSearch(static_cast<int>(seed_));
     }
@@ -156,6 +177,8 @@ void FjWorker::build_model() {
     add_exchange_groups();
     impl_->solver.setWeightPolicy(to_solver_policy(weight_policy_));
     impl_->solver.setMovePolicy(to_solver_policy(move_policy_, seed_));
+    // After the columns and rows: the pivot's scratch is sized from them.
+    set_network_basis(std::move(network_basis_), network_temperature_);
 }
 
 void FjWorker::set_weight_policy(const FjWeightPolicy& policy) {
@@ -164,6 +187,19 @@ void FjWorker::set_weight_policy(const FjWeightPolicy& policy) {
 
 void FjWorker::set_move_policy(const FjMovePolicy& policy) {
     move_policy_ = policy;
+}
+
+void FjWorker::set_network_basis(FjNetworkBasis basis, double temperature) {
+    network_basis_ = std::move(basis);
+    network_temperature_ = temperature;
+    if (impl_ && !network_basis_.arcs.empty()) {
+        impl_->solver.setNetworkBasis(to_solver_basis(network_basis_), network_temperature_);
+        network_basis_ = {};
+    }
+}
+
+size_t FjWorker::network_pivots() const {
+    return impl_ ? impl_->solver.numPivots() : 0;
 }
 
 bool FjWorker::add_columns() {

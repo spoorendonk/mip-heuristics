@@ -1414,6 +1414,99 @@ TEST_CASE("personas: the network start reparents a node onto a cheaper shared pa
     }
 }
 
+TEST_CASE("personas: a kept network tree leaves cuOpt's basis", "[core][fj_personas]") {
+    const HighsLp lp = fixed_charge_network();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    std::vector<double> x;
+    Rng rng = network_rng(0);
+    StartBudget budget(s.exec, 1'000'000);
+    FjNetworkBasis basis;
+    REQUIRE(fixed_charge_network_start(s.problem, rng, x, budget, &basis));
+    REQUIRE(x == kNetworkTree);
+    // Nodes n1, n2 and the root (2); arcs a0 root -> n1, a1 n1 -> n2 and
+    // a2 root -> n2, capacity 10 each.
+    REQUIRE(basis.arcs.size() == 3);
+    for (HighsInt e = 0; e < 3; ++e) {
+        const FjNetworkArc& arc = basis.arcs[static_cast<size_t>(e)];
+        CHECK(arc.binary == e);
+        CHECK(arc.flow == 3 + e);
+        CHECK(arc.capacity == 10.0);
+        CHECK(arc.fix == lp.col_cost_[static_cast<size_t>(e)]);
+        CHECK(arc.unit == 1.0);
+    }
+    CHECK(basis.arcs[0].source == 2);
+    CHECK(basis.arcs[0].target == 0);
+    CHECK(basis.arcs[1].source == 0);
+    CHECK(basis.arcs[1].target == 1);
+    CHECK(basis.arcs[2].source == 2);
+    CHECK(basis.arcs[2].target == 1);
+    CHECK(basis.in_tree == std::vector<uint8_t>{1, 1, 0});
+    CHECK(basis.adjacency_start == std::vector<HighsInt>{0, 2, 4, 6});
+    CHECK(basis.adjacency == std::vector<HighsInt>{0, 1, 1, 2, 0, 2});
+    CHECK(basis.closed_arcs == std::vector<HighsInt>{2});
+
+    // A start that keeps nothing leaves the basis alone.
+    FjNetworkBasis untouched;
+    const HighsLp free = fixed_charge_network(8);
+    const Setup c(free, highs.getOptions().log_options);
+    std::vector<double> y(7, 0.0);
+    StartBudget again(c.exec, 1'000'000);
+    Rng other = network_rng(0);
+    CHECK_FALSE(fixed_charge_network_start(c.problem, other, y, again, &untouched));
+    CHECK(untouched.arcs.empty());
+}
+
+TEST_CASE("personas: lanes 3, 5, 10 and 13 pivot, 5 and 13 annealing", "[core][fj_personas]") {
+    for (size_t slot = 0; slot < 2 * kLanePeriod; ++slot) {
+        const size_t lane = slot % kLanePeriod;
+        const bool pivots = lane == 3 || lane == 5 || lane == 10 || lane == 13;
+        CHECK(lane_pivots(slot) == pivots);
+        CHECK(lane_pivot_temperature(slot) == (lane == 5    ? kPivotTemperatureLane5
+                                               : lane == 13 ? kPivotTemperatureLane13
+                                                            : 0.0));
+        // A pivoting lane runs the network start, the only source of a tree.
+        CHECK((!pivots || lane_runs_network(slot)));
+    }
+}
+
+TEST_CASE("personas: a worker handed a kept tree pivots onto a cheaper cycle",
+          "[core][fj_personas]") {
+    // The basis from the model's tree a0, a1, on the model with a2's fixed
+    // cost cut to 0: routing n2's 3 units by a2 instead of a1 drops a1's
+    // fixed cost 2 and moves 3 units off a0 for a net -5.
+    const HighsLp lp = fixed_charge_network();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    std::vector<double> x;
+    Rng rng = network_rng(0);
+    StartBudget budget(s.exec, 1'000'000);
+    FjNetworkBasis basis;
+    REQUIRE(fixed_charge_network_start(s.problem, rng, x, budget, &basis));
+    HighsLp cheap = lp;
+    cheap.col_cost_[2] = 0.0;
+    basis.arcs[2].fix = 0.0;
+    const Setup c(cheap, highs.getOptions().log_options);
+    constexpr size_t kLarge = 1'000'000;
+    SolutionSink sink(*c.problem.integrality, 0);
+    for (const bool pivot : {false, true}) {
+        FjWorker worker(c.problem, c.exec, sink, kLarge, kLarge, 0, x, WorkerTrace{0, 0});
+        if (pivot) {
+            worker.set_network_basis(basis, 0.0);
+        }
+        (void)worker.run_attempt(kLarge);
+        CHECK((worker.network_pivots() > 0) == pivot);
+        if (pivot) {
+            // The tree's 15 less the pivot's 5.
+            CHECK(worker.best_found_objective() <= 10.0 + kFeasTol);
+        }
+        // A reset is a new search, with no tree.
+        worker.reset(x, 1, kLarge, kLarge, WorkerTrace{0, 0});
+        (void)worker.run_attempt(kLarge);
+        CHECK(worker.network_pivots() == 0);
+    }
+}
+
 TEST_CASE("personas: the network start leaves a model it cannot certify alone",
           "[core][fj_personas]") {
     Highs highs;
