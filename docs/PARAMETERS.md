@@ -3970,7 +3970,9 @@ must move with them on a HiGHS bump.
   `fj::race` for the main MIP's first FJ dispatch only (not a sub-MIP, not
   after a restart): a batch of climbers on the GPU beside FJ's CPU workers,
   offering through the same sink. The CUDA context is created on a thread
-  of its own from before presolve (#289). Any other build warns once per
+  of its own from before presolve (#289). In long-lived mode the chain's FJ
+  stays on the CPU and the option runs one grid climber for the whole solve
+  instead (#340). Any other build warns once per
   solve and runs FJ on the CPU only. `docs/ARCHITECTURE.md`, fj, has the
   race and its threading; `docs/RUNTIME.md`, the warnings and `gpu_steps`.
 
@@ -4064,8 +4066,8 @@ must move with them on a HiGHS bump.
   (`GridClimber::device_bytes`) plus this margin exceed `cudaMemGetInfo`'s
   free memory: the design note's fit order (#315, section 3), room for the
   CUDA runtime, `cudaMalloc`'s rounding and whatever else shares the
-  device. What is left past it bounds the related table. Read by nothing
-  outside tests yet.
+  device. What is left past it bounds the related table. Read by the
+  long-lived race (#340), which builds its model through `build`.
 
 ### `kStepBlocks` — blocks per climber in a grid step's grid-wide kernels
 
@@ -4137,6 +4139,30 @@ must move with them on a HiGHS bump.
   CUB's sort storage) and how often the build looks at its stop predicate:
   once before every slice of both passes, each slice waited for before the
   next look. It moves no result: the table is the same for any slice size.
+
+### `kGridPollInterval` — the long-lived race's sleep between two polls
+
+- **File**: `src/fj_long_lived_gpu.cpp`
+- **Default**: `1 ms`
+- **Meaning**: long-lived mode's GPU race (#340) sleeps this long between
+  two `GridClimber::poll`s of a launch, and between two looks at a CUDA
+  context still being created. A stop or the deadline reaches the device
+  (`request_stop`) at the next poll, so it adds to what a join waits on,
+  beside `kReplaysInFlight`'s replays. Shorter polls wake the host thread
+  more often for nothing, since `launch` keeps a replay queued. It moves no
+  search.
+
+### `kGridLaunchReplays` — replays one long-lived launch asks for
+
+- **File**: `src/fj_long_lived_gpu.cpp`
+- **Default**: `4`
+- **Meaning**: each `GridClimber::launch` of the long-lived race (#340)
+  takes at most this many `steps_per_replay` replays, after which the host
+  reads each climber's stats, offers its improvement, seeds a finished one
+  again and re-aims the climbers below the pool's best. So it sets how often
+  the race looks at its finds and the pool, and how stale a climber's target
+  can be: a few, as `grid_climber.h` asks. A stop does not wait for it,
+  since `request_stop` halts the launch. A starting point, untuned.
 
 ---
 

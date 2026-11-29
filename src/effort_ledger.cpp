@@ -28,9 +28,10 @@ void EffortLedger::charge_early(const char* name, size_t effort, bool found, siz
 
 void EffortLedger::charge_long_lived(const char* name, size_t effort, bool found, double t0_s,
                                      double t1_s, const char* stopped_by, uint64_t dispatch,
-                                     double join_ms) {
+                                     double join_ms, std::optional<LongLivedGpu> gpu) {
     book(name, "longlived", effort, found, presolved_nnz(), t0_s, t1_s, false, stopped_by,
-         std::nullopt, dispatch, join_ms);
+         gpu.has_value() ? std::optional<size_t>(gpu->steps) : std::nullopt, dispatch, join_ms,
+         gpu.has_value() && gpu->context_pending);
 }
 
 // The model's constraint-matrix nonzero count, taken from the same buffer
@@ -72,7 +73,7 @@ void EffortLedger::charge_dive(const char* name, const DispatchOutcome& outcome,
 void EffortLedger::book(const char* name, const char* phase, size_t effort, bool found, size_t nnz,
                         double t0_s, double t1_s, bool abandoned_setup, const char* stopped_by,
                         std::optional<size_t> gpu_steps, std::optional<uint64_t> dispatch,
-                        std::optional<double> join_ms) {
+                        std::optional<double> join_ms, bool gpu_context_pending) {
     mipsolver_.mipdata_->heuristic_effort_used += effort;
 
     // Two lines per observation, deliberately:
@@ -146,7 +147,11 @@ void EffortLedger::book(const char* name, const char* phase, size_t effort, bool
     // offers to the rerun chain's line.  `join_ms` (#356), on a slot's line
     // only and after it, is how long the slot ran past the stop or the time
     // limit, the bound a stop's latency is documented against
-    // (docs/RUNTIME.md).
+    // (docs/RUNTIME.md).  `gpu_context=pending`, last, on the long-lived GPU
+    // race's line only (#340), is a race that ended while the CUDA context
+    // was still being created: `gpu_steps=0` alone cannot tell it from a
+    // race whose climbers never stepped for another reason, and it warns
+    // about neither.
     const std::string gpu_field =
         gpu_steps.has_value() ? " gpu_steps=" + std::to_string(*gpu_steps) : "";
     const std::string dispatch_field =
@@ -157,9 +162,9 @@ void EffortLedger::book(const char* name, const char* phase, size_t effort, bool
     }
     highsLogDev(log_options, HighsLogType::kVerbose,
                 "[Heur] name=%s phase=%s start_s=%.3f end_s=%.3f effort=%zu wall_ms=%.1f "
-                "effort_per_ms=%.3f found=%d nnz=%zu abandoned_setup=%d%s%s%s%s%s\n",
+                "effort_per_ms=%.3f found=%d nnz=%zu abandoned_setup=%d%s%s%s%s%s%s\n",
                 name, phase, t0_s, t1_s, effort, wall_ms, effort_per_ms, found ? 1 : 0, nnz,
                 abandoned_setup ? 1 : 0, stopped_by != nullptr ? " stopped_by=" : "",
                 stopped_by != nullptr ? stopped_by : "", gpu_field.c_str(), dispatch_field.c_str(),
-                join_field.data());
+                join_field.data(), gpu_context_pending ? " gpu_context=pending" : "");
 }

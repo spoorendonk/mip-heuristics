@@ -7,6 +7,12 @@
 class HighsMipSolver;
 struct DispatchOutcome;
 
+// What the long-lived GPU race's `[Heur]` line adds (`charge_long_lived`).
+struct LongLivedGpu {
+    size_t steps = 0;
+    bool context_pending = false;
+};
+
 // The one place heuristic effort is booked and reported (issue #94).
 //
 // There used to be two accounting paths, and the split was deliberate but
@@ -114,9 +120,12 @@ public:
     // one heuristic run at once, so the parser binds a slot's offers by it
     // rather than by name — and `join_ms`, how long it took to return after
     // it was told to stop, appended last.  It sets up on its own thread, so
-    // it never abandons a setup.
+    // it never abandons a setup.  The GPU race's slot (#340) passes `gpu`:
+    // its `gpu_steps` go where a chain race's do, and `gpu_context=pending`
+    // after `join_ms` when it ended before the CUDA context existed.
     void charge_long_lived(const char* name, size_t effort, bool found, double t0_s, double t1_s,
-                           const char* stopped_by, uint64_t dispatch, double join_ms);
+                           const char* stopped_by, uint64_t dispatch, double join_ms,
+                           std::optional<LongLivedGpu> gpu = std::nullopt);
 
 private:
     // Deliberately not `const`: it holds `HighsMipSolver&`, so it leaves
@@ -126,12 +135,13 @@ private:
     // (`charge_early`), which then omits the field; `gpu_steps` is empty,
     // and omitted the same way, unless FJ's GPU race ran; `dispatch` is
     // empty, and omitted, except on a chain entry's and a long-lived slot's
-    // line, and `join_ms` except on a slot's.
+    // line, and `join_ms` except on a slot's; `gpu_context_pending` is the
+    // long-lived GPU race's alone.
     void book(const char* name, const char* phase, size_t effort, bool found, size_t nnz,
               double t0_s, double t1_s, bool abandoned_setup, const char* stopped_by,
               std::optional<size_t> gpu_steps = std::nullopt,
               std::optional<uint64_t> dispatch = std::nullopt,
-              std::optional<double> join_ms = std::nullopt);
+              std::optional<double> join_ms = std::nullopt, bool gpu_context_pending = false);
 
     // The post-presolve MIP matrix's nonzero count; see `book`.
     [[nodiscard]] size_t presolved_nnz() const;

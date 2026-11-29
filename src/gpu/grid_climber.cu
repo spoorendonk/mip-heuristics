@@ -1430,8 +1430,8 @@ public:
     PinnedBuffer& operator=(const PinnedBuffer&) = delete;
 
     bool allocate(std::size_t count, unsigned flags, const char* what, std::string& error) {
-        return ok(cudaHostAlloc(reinterpret_cast<void**>(&ptr_), count * sizeof(T), flags), what,
-                  error);
+        return counted(cudaHostAlloc(reinterpret_cast<void**>(&ptr_), count * sizeof(T), flags),
+                       what, error);
     }
 
     [[nodiscard]] T* get() const { return ptr_; }

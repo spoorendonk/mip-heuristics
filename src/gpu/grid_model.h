@@ -33,6 +33,12 @@ inline constexpr std::uint64_t kGridMemoryMargin = std::uint64_t{256} << 20U;
 // and how often it looks at its stop predicate.
 inline constexpr std::int64_t kGridRelatedSliceCells = std::int64_t{1} << 22U;
 
+// For tests of the race's per-epoch side (#317's ruling 7): the device and
+// pinned host allocations every GPU FJ buffer has made in this process so
+// far, and the grid models built (uploaded).  Relaxed counts; any thread.
+[[nodiscard]] std::uint64_t device_allocations();
+[[nodiscard]] std::uint64_t grid_model_builds();
+
 class GridModel {
 public:
     // Copies `host` to the device for `options.climbers` climbers, or

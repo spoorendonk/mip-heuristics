@@ -77,6 +77,14 @@ struct LongLivedSlotSpec {
     return slots != 0 && hardware != 0 && static_cast<size_t>(threads) + slots > hardware;
 }
 
+// Whether a solve with an owner runs the whole-solve GPU race (#340):
+// `mip_heuristic_fj_gpu` on and FJ's chain entry enabled (its effort above
+// zero and `mip_heuristic_run_feasibility_jump`), whatever
+// `mip_heuristic_long_lived_threads` says.  Always false in a tree without
+// `MIP_HEURISTICS_HAS_GPU_FJ`.  Defined beside the chain table
+// (mode_dispatch.cpp).
+[[nodiscard]] bool long_lived_gpu_requested(const HighsOptions& options);
+
 // Why the slots were stopped, for their `[Heur] stopped_by`.
 enum class SlotStop : uint8_t { kRestart, kEnd };
 
@@ -181,7 +189,8 @@ public:
 
     // Start one thread per spec (#356), each running its heuristic's
     // `run_until_stopped` over one view of the presolved model, built here
-    // and shared by every slot, with a `LongLivedSink` and a restart source
+    // unless the GPU race built it, and shared by every slot (the GPU race's
+    // too), with a `LongLivedSink` and a restart source
     // of its own.  Each slot's `exec` carries the owner's stop flag (on its
     // deadline too, for recombine's bound-prop arm and its FPR DFS), the
     // solve's deadline, no terminator and one worker.  Each sink and source
@@ -191,11 +200,24 @@ public:
     // has returned or after a restart's `resume`.  Whether it started them.
     [[nodiscard]] bool start_slots(std::span<const LongLivedSlotSpec> specs);
 
+    // Start the whole-solve GPU race (#340) on a thread of its own when
+    // `long_lived_gpu_requested`: `fj::race_long_lived` over the slots'
+    // view (built here if no slot has built it yet), offering through a
+    // `LongLivedSink` tagged FJ as slot `mip_heuristic_long_lived_threads`,
+    // past every CPU slot's, restarting by `kMixed`.  Its `exec` is a
+    // slot's.  Does nothing when the race already runs, the owner is
+    // stopped (until `resume`) or the deadline has passed.  Solving thread,
+    // right after setup (`LongLived`) or after a restart's `resume`.
+    void start_gpu();
+
     // Book every slot's effort, one `[Heur] phase=longlived` line each, and
     // drop the slots.  `stopped_by` is `deadline` when the time limit came
     // before the stop, else `why` (`restart` or `end`), or `done` when the
     // slot returned before either; `join_ms` is how long after the first of
-    // the two it returned, 0 for `done`.  Solving thread, after `stop`.
+    // the two it returned, 0 for `done`.  The GPU race's line, last, is
+    // `name=fj_gpu` with its `gpu_steps`, and `gpu_context=pending` when it
+    // ended before the CUDA context existed; its warning, if it failed,
+    // goes out here (`fj::warn_gpu_failure`).  Solving thread, after `stop`.
     void charge_slots(SlotStop why);
 
     // Rethrow the first exception a producer ended with, if any.  After
@@ -275,6 +297,11 @@ private:
     // Set the stop flag and join every owner thread.  `stop` without the
     // clock read, for the destructor, which must not throw.
     void join_threads();
+    // The slots' view, built over the current model if it is not yet.
+    const ProblemView& view();
+    // A slot's `exec` and the deadline it carries: the owner's stop flag on
+    // both.
+    [[nodiscard]] Deadline slot_deadline() const;
     void publish();
     // Replace the pool if HiGHS has restarted since it was built.
     void sync_epoch();
@@ -298,13 +325,16 @@ private:
     std::atomic<bool> stop_{false};
     // The solver's clock at the first `stop` since the last `resume`.
     double stop_s_ = 0.0;
-    // The slots' view and the transpose it reads, built by `start_slots`
-    // and valid until a restart overwrites `model_`, which stops the slots
-    // first and drops both (`charge_slots`).  The destructor joins every
-    // thread before a member goes.
+    // The slots' view and the transpose it reads, built by the first of
+    // `start_gpu` and `start_slots` and valid until a restart overwrites
+    // `model_`, which stops the slots first and drops both
+    // (`charge_slots`).  The destructor joins every thread before a member
+    // goes.
     CscMatrix csc_;
     std::optional<ProblemView> view_;
     std::vector<std::unique_ptr<Slot>> slots_;
+    // The GPU race's slot, null while it does not run.
+    std::unique_ptr<Slot> gpu_slot_;
     std::vector<std::thread> threads_;
     std::mutex error_mtx_;
     std::exception_ptr error_;

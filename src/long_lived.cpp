@@ -1,6 +1,7 @@
 #include "long_lived.h"
 
 #include "effort_ledger.h"
+#include "fj_race.h"
 #include "heuristic_common.h"
 #include "highs_context.h"
 #include "io/HighsIO.h"
@@ -15,6 +16,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
@@ -141,6 +143,8 @@ struct LongLivedOwner::Slot {
     double start_s = 0.0;
     size_t effort = 0;
     double end_s = 0.0;
+    // The GPU race's report, on its slot alone (`start_gpu`).
+    std::optional<fj::GpuRaceReport> gpu;
 };
 
 LongLivedOwner::LongLivedOwner(HighsMipSolver& mipsolver)
@@ -185,15 +189,55 @@ void LongLivedOwner::start(std::function<void(LongLivedOwner&)> body) {
     });
 }
 
-bool LongLivedOwner::start_slots(std::span<const LongLivedSlotSpec> specs) {
-    if (specs.empty() || stop_requested() || deadline_.expired() || view_.has_value()) {
-        return false;
+const ProblemView& LongLivedOwner::view() {
+    if (!view_.has_value()) {
+        view_.emplace(make_problem(mipsolver_, csc_));
     }
-    const ProblemView& view = view_.emplace(make_problem(mipsolver_, csc_));
+    return *view_;
+}
+
+Deadline LongLivedOwner::slot_deadline() const {
     // The stop flag on the deadline too, for the sub-algorithms that poll a
     // `Deadline` and not `exec` (recombine's bound-prop arm, FPR's DFS).
     Deadline deadline = deadline_;
     deadline.stop = &stop_;
+    return deadline;
+}
+
+void LongLivedOwner::start_gpu() {
+    const HighsOptions& options = *mipsolver_.options_mip_;
+    if (gpu_slot_ || !long_lived_gpu_requested(options) || stop_requested() ||
+        deadline_.expired()) {
+        return;
+    }
+#ifdef MIP_HEURISTICS_HAS_GPU_FJ
+    const ProblemView& problem = view();
+    const LongLivedSlotSpec spec{
+        .name = "fj_gpu",
+        .source = kSolutionSourceFJ,
+        .policy = SolutionPool::RestartPolicy::kMixed,
+        .worker = static_cast<int>(options.mip_heuristic_long_lived_threads)};
+    gpu_slot_ = std::make_unique<Slot>(mipsolver_, *this, spec, slot_deadline());
+    Slot* slot = gpu_slot_.get();
+    slot->gpu.emplace();
+    const HighsTimer* timer = &mipsolver_.timer_;
+    slot->start_s = timer->read();
+    // `race_long_lived` throws nothing, so `end_s` is always written.
+    start([slot, timer, &problem](LongLivedOwner& /*owner*/) {
+        fj::race_long_lived(problem, slot->exec, slot->spec.worker, slot->source, slot->sink,
+                            *slot->gpu);
+        slot->effort = slot->gpu->effort;
+        slot->end_s = timer->read();
+    });
+#endif
+}
+
+bool LongLivedOwner::start_slots(std::span<const LongLivedSlotSpec> specs) {
+    if (specs.empty() || stop_requested() || deadline_.expired() || !slots_.empty()) {
+        return false;
+    }
+    const ProblemView& view = this->view();
+    const Deadline deadline = slot_deadline();
     const HighsTimer* timer = &mipsolver_.timer_;
     slots_.reserve(specs.size());
     for (const LongLivedSlotSpec& spec : specs) {
@@ -215,7 +259,7 @@ bool LongLivedOwner::start_slots(std::span<const LongLivedSlotSpec> specs) {
 }
 
 void LongLivedOwner::charge_slots(SlotStop why) {
-    if (slots_.empty()) {
+    if (slots_.empty() && !gpu_slot_) {
         return;
     }
     const double limit = deadline_.timer != nullptr ? deadline_.limit : kHighsInf;
@@ -229,14 +273,33 @@ void LongLivedOwner::charge_slots(SlotStop why) {
         reason = "restart";
     }
     EffortLedger ledger(mipsolver_);
+    auto book = [&](const Slot& slot) {
+        const bool stopped = slot.end_s >= trigger;
+        const double join_ms = stopped ? (slot.end_s - trigger) * 1000.0 : 0.0;
+        std::optional<LongLivedGpu> gpu;
+        if (slot.gpu.has_value()) {
+            gpu = LongLivedGpu{.steps = slot.gpu->steps,
+                               .context_pending = slot.gpu->context_pending};
+        }
+        ledger.charge_long_lived(slot.spec.name, slot.effort, slot.sink.accepted() > 0,
+                                 slot.start_s, slot.end_s, stopped ? reason : "done",
+                                 slot.sink.dispatch_id(), join_ms, gpu);
+    };
     for (const std::unique_ptr<Slot>& slot : slots_) {
-        const bool stopped = slot->end_s >= trigger;
-        const double join_ms = stopped ? (slot->end_s - trigger) * 1000.0 : 0.0;
-        ledger.charge_long_lived(slot->spec.name, slot->effort, slot->sink.accepted() > 0,
-                                 slot->start_s, slot->end_s, stopped ? reason : "done",
-                                 slot->sink.dispatch_id(), join_ms);
+        book(*slot);
+    }
+    if (gpu_slot_) {
+        book(*gpu_slot_);
+#ifdef MIP_HEURISTICS_HAS_GPU_FJ
+        const std::optional<fj::GpuRaceReport>& report = gpu_slot_->gpu;
+        if (report.has_value() && !report->error.empty()) {
+            fj::warn_gpu_failure(mipsolver_.options_mip_->log_options, report->raced,
+                                 report->error);
+        }
+#endif
     }
     slots_.clear();
+    gpu_slot_.reset();
     view_.reset();
     csc_ = CscMatrix{};
 }
@@ -249,7 +312,7 @@ void LongLivedOwner::stop() {
 }
 
 void LongLivedOwner::resume() {
-    assert(threads_.empty() && slots_.empty());
+    assert(threads_.empty() && slots_.empty() && !gpu_slot_);
     stop_.store(false, std::memory_order_release);
     // The new epoch's pool, fed the new space's incumbent, before a sink is
     // built over it; and the queue filtering against this epoch's bound.
@@ -411,6 +474,9 @@ LongLived::LongLived(HighsMipSolver& mipsolver) : mipsolver_(mipsolver) {
     }
     owner_ = std::make_unique<LongLivedOwner>(mipsolver);
     mipsolver.long_lived_ = owner_.get();
+    // Right after `runSetup`: the GPU race needs no presolve chain, and
+    // spans it.
+    owner_->start_gpu();
 }
 
 LongLived::~LongLived() {
@@ -467,6 +533,7 @@ void resume_long_lived(HighsMipSolver& mipsolver) {
         return;
     }
     owner->resume();
+    owner->start_gpu();
     start_long_lived(mipsolver);
 }
 

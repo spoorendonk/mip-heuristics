@@ -961,3 +961,113 @@ TEST_CASE("long-lived slots: a restart pauses every slot and they resume in the 
         SKIP("the only restart's presolve finished the solve: no resume to observe");
     }
 }
+
+#ifdef MIP_HEURISTICS_HAS_GPU_FJ
+
+namespace {
+
+// Long-lived mode with the GPU race (#340) and `threads` CPU slots beside it.
+void gpu_on(Highs& h, int threads) {
+    slots_on(h, threads);
+    require_option(h, "mip_heuristic_fj_gpu", true);
+}
+
+std::vector<std::string> gpu_lines(const std::vector<std::string>& lines) {
+    std::vector<std::string> out;
+    for (const std::string& line : slot_lines(lines)) {
+        if (field(line, "name") == "fj_gpu") {
+            out.push_back(line);
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+// The race starts right after setup, before the presolve chain, and runs
+// to the time limit, which stops it and joins it within a few replays
+// (`kGridPollInterval`, `GridClimber::request_stop`).  The chain's FJ runs
+// on the CPU meanwhile: one GPU owner.  The span is the mechanism here, not
+// a `gpu_steps` differential across two time limits (CLAUDE.md, Testing).
+TEST_CASE("long-lived gpu: the race spans the solve and the time limit stops it",
+          "[gpu][long-lived]") {
+    const OwnerSolve solve = solve_with_owner("issue-3166.mps", [](Highs& h) {
+        gpu_on(h, 0);
+        require_option(h, "mip_heuristic_fpr_effort", 0.0);
+        require_option(h, "mip_heuristic_local_mip_effort", 0.0);
+        require_option(h, "time_limit", 3.0);
+    });
+    REQUIRE(solve.run_status == HighsStatus::kWarning);
+    REQUIRE(solve.status == HighsModelStatus::kTimeLimit);
+    REQUIRE_FALSE(log_contains(solve.lines, "FeasibilityJump runs on the CPU only"));
+    REQUIRE_FALSE(log_contains(solve.lines, "stopped mid-race"));
+
+    // No CPU slot: every long-lived line is the race's.
+    const auto lines = gpu_lines(solve.lines);
+    REQUIRE(lines.size() == slot_lines(solve.lines).size());
+    REQUIRE_FALSE(lines.empty());
+    const std::string& last = lines.back();
+    REQUIRE(field(last, "stopped_by") == "deadline");
+    REQUIRE(field(last, "gpu_context").empty());
+    REQUIRE(std::stoull(field(last, "gpu_steps")) > 0);
+    // Two replays of 50 steps on a model this size, polled every
+    // millisecond: one-sided, with room for a loaded machine.
+    REQUIRE(std::stod(field(last, "join_ms")) < 1000.0);
+
+    const auto chain = std::ranges::find_if(solve.lines, [](const std::string& l) {
+        return l.contains("[Heur] name=fj phase=presolve ");
+    });
+    REQUIRE(chain != solve.lines.end());
+    REQUIRE(field(*chain, "gpu_steps").empty());
+    REQUIRE(std::stod(field(lines.front(), "start_s")) <= std::stod(field(*chain, "start_s")));
+    // One-sided: whether the climbers beat the chain's finds in the time
+    // left is not the mechanism; that an accepted find is submitted is.
+    if (field(last, "found") == "1") {
+        REQUIRE(solve.submitted > 0);
+    }
+}
+
+// Each restart pauses the race (one line) and, when the solve goes on,
+// starts it again over the new model, beside the CPU slots.
+TEST_CASE("long-lived gpu: a restart pauses the race and it resumes in the new space",
+          "[gpu][long-lived]") {
+    const OwnerSolve solve = solve_with_owner("lseu.mps", [](Highs& h) { gpu_on(h, 1); });
+    REQUIRE(solve.run_status == HighsStatus::kOk);
+    REQUIRE(solve.status == HighsModelStatus::kOptimal);
+    REQUIRE(solve.objective == Catch::Approx(1120.0));
+    REQUIRE_FALSE(log_contains(solve.lines, "FeasibilityJump runs on the CPU only"));
+
+    const auto restarts =
+        static_cast<size_t>(std::ranges::count_if(solve.lines, [](const std::string& l) {
+            return l.contains(" inactive integer columns, restarting") ||
+                   l.contains("Restarting search from the root node");
+        }));
+    REQUIRE(restarts >= 1);
+    const auto setups = static_cast<size_t>(std::ranges::count_if(
+        solve.lines, [](const std::string& l) { return l.contains("Model after restart has "); }));
+    REQUIRE((setups == restarts || setups + 1 == restarts));
+    // A slot's line and the race's, last, per phase.
+    const auto slots = slot_lines(solve.lines);
+    REQUIRE(slots.size() == 2 * (setups + 1));
+    for (size_t i = 0; i < slots.size(); i += 2) {
+        REQUIRE(field(slots[i], "name") == "fj");
+        const std::string& gpu = slots[i + 1];
+        REQUIRE(field(gpu, "name") == "fj_gpu");
+        // A phase too short for the context says so, and took no step.
+        REQUIRE_FALSE(field(gpu, "gpu_steps").empty());
+        if (field(gpu, "gpu_context") == "pending") {
+            REQUIRE(field(gpu, "gpu_steps") == "0");
+        }
+        const std::string why = field(gpu, "stopped_by");
+        if (i < 2 * restarts) {
+            REQUIRE((why == "restart" || why == "done"));
+        } else {
+            REQUIRE(why != "restart");
+        }
+    }
+    if (setups == 0) {
+        SKIP("the only restart's presolve finished the solve: no resume to observe");
+    }
+}
+
+#endif  // MIP_HEURISTICS_HAS_GPU_FJ

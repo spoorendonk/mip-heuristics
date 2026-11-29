@@ -1,9 +1,29 @@
 #pragma once
 #include "heuristic_context.h"
 
+#include <cstddef>
+#include <string>
+
 class SolutionSink;
 
 namespace fj {
+
+// What the long-lived GPU race (`race_long_lived`) reports once its thread
+// is joined, for its `[Heur] name=fj_gpu` line and its warning, which both
+// go out on the solving thread (#340).
+struct GpuRaceReport {
+    // Upstream FJ's effort (`GridClimber::Stats::effort`) and steps, each
+    // summed over every seed of every climber.  Kept up to date as the race
+    // goes, so a throw loses neither.
+    size_t effort = 0;
+    size_t steps = 0;
+    // Empty unless the GPU side failed.
+    std::string error;
+    // Every climber got its seed: the GPU raced, whatever stopped it.
+    bool raced = false;
+    // The race ended while the CUDA context was still being created.
+    bool context_pending = false;
+};
 
 // FJ's chain entry in a `MIP_HEURISTICS_CUDA` build (#283, design on #210):
 // with `budget.fj_gpu` set, a batch of GPU climbers (`gpu/climber.h`) runs
@@ -40,5 +60,30 @@ void warm_gpu();
 // is the only one: it costs a solve shorter than the creation the rest of
 // it, never a dispatch.
 void wait_gpu_warmup();
+
+// Where the creation `warm_gpu` started stands; `error` is set to why it
+// failed on `kFailed` and left alone otherwise.  Any thread.
+enum class GpuContext : unsigned char { kPending, kReady, kFailed };
+GpuContext gpu_context(std::string& error);
+
+// The GPU side's failure, `error` non-empty.  Before every climber started
+// (`raced` false), FJ ran on the CPU alone, so the warning is the
+// bench-contract string a CPU build emits (`CONFIG_IGNORED_WARNINGS`), which
+// drops the run's row; after, the GPU raced and may have offered finds, so
+// the row stands and the warning says only that the climbers stopped early.
+// On the solving thread.
+void warn_gpu_failure(const HighsLogOptions& log_options, bool raced, const std::string& error);
+
+// Long-lived mode's GPU race (#340, fj_long_lived_gpu.cpp): one
+// `gpu_fj::GridClimber`, in feasibility mode, over `problem` until
+// `exec.past_deadline()`, on the calling thread, which owns every device
+// object it builds and destroys them before it returns.  It waits for the
+// CUDA context (`warm_gpu`), seeds each climber from `source` (FJ's own
+// start where that has no point), aims it below `sink`'s best, offers what
+// it finds through `sink` as slot `worker + c`, and seeds a finished climber
+// again with its weights kept.  Everything it has to say goes in `report`.
+// Nothing it throws leaves it: a throw is a failure, in `report.error`.
+void race_long_lived(const ProblemView& problem, const ExecutionContext& exec, int worker,
+                     const RestartSource& source, SolutionSink& sink, GpuRaceReport& report);
 
 }  // namespace fj

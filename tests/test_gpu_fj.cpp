@@ -22,6 +22,7 @@
 #include "parallel/HighsParallel.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstdio>
@@ -31,6 +32,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <thread>
 #endif
 
 #include <array>
@@ -1067,6 +1069,51 @@ TEST_CASE("fj_race: a race no climber stepped in reports zero GPU steps", "[gpu]
     fj::wait_gpu_warmup();
     // An absent count reads as 1, so only a reported zero passes.
     REQUIRE(outcome.gpu_steps.value_or(1) == 0);
+}
+
+// Long-lived mode's race (#340) on a thread of its own, as the owner runs
+// it: it seeds from FJ's own start when the source has no point, offers a
+// feasible find through its sink with its climber's slot, and returns once
+// its stop is set.  No clock: the stop comes when the sink has a point.
+TEST_CASE("fj_race: the long-lived race offers a feasible find and ends on its stop",
+          "[gpu][fj_gpu]") {
+    for (const char* instance : {"egout.mps", "bell5.mps"}) {
+        INFO(instance);
+        Highs highs;
+        read(highs, instance);
+        Setup s(highs.getLp(), highs.getOptions().log_options);
+        std::atomic<bool> stop{false};
+        s.exec.stop = &stop;
+        BestSink sink(*s.problem.integrality, 0);
+        const RestartSource none = [](Rng& /*rng*/, std::vector<double>& /*out*/) { return false; };
+        fj::GpuRaceReport report;
+        std::atomic<bool> returned{false};
+        std::thread race([&] {
+            fj::race_long_lived(s.problem, s.exec, 3, none, sink, report);
+            returned.store(true, std::memory_order_release);
+        });
+        // Until a find, or a race that ended on its own (a failure, which
+        // the checks below then name).
+        while (!returned.load(std::memory_order_acquire)) {
+            {
+                std::scoped_lock lock(sink.mtx);
+                if (sink.found) {
+                    break;
+                }
+            }
+            std::this_thread::yield();
+        }
+        stop.store(true, std::memory_order_relaxed);
+        race.join();
+        INFO(report.error);
+        REQUIRE(report.error.empty());
+        REQUIRE(sink.found);
+        REQUIRE(report.raced);
+        REQUIRE_FALSE(report.context_pending);
+        REQUIRE(report.steps > 0);
+        REQUIRE(report.effort > 0);
+        REQUIRE(is_feasible(highs.getLp(), sink.solution));
+    }
 }
 
 TEST_CASE("gpu_fj: the related-variable table takes the touched-cell scan's steps", "[gpu]") {

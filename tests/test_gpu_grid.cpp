@@ -1343,4 +1343,48 @@ TEST_CASE("gpu_fj: a grid climber's weights persist, export and import", "[gpu]"
     require_state(seen, a, d, st, w.left, w.right, true);
 }
 
+// The long-lived race's epoch (#317's ruling 7, #340): one model upload and
+// one climber, then as many seeds, launches and reads as the solve takes,
+// with no device or pinned allocation after the first round.  The first
+// round is outside the count, so a buffer a call sizes lazily is allowed
+// once, as the race's first launch would take it.
+TEST_CASE("gpu_fj: a grid climber's reseeds, launches and reads allocate nothing", "[gpu]") {
+    Highs highs;
+    gpu_test::read(highs, "gesa2.mps");
+    const Setup s(highs.getLp(), highs.getOptions().log_options);
+    const gpu_fj::GridHostModel host(s.problem);
+    const gpu_fj::GridModelData d = host.data();
+    const GridClimber::Options options = feasibility(2);
+    const std::uint64_t builds = gpu_fj::grid_model_builds();
+    const auto model = build_model(d, options);
+    REQUIRE(gpu_fj::grid_model_builds() == builds + 1);
+    std::string error;
+    auto climber = GridClimber::create(*model, options, error);
+    INFO(error);
+    REQUIRE(climber != nullptr);
+
+    const std::vector<double> start = gpu_test::interior_start(d);
+    std::vector<double> best;
+    GridClimber::Stats stats;
+    std::uint64_t seed = 1;
+    std::uint64_t allocations = 0;
+    for (int round = 0; round < 50; ++round) {
+        for (std::int32_t k = 0; k < options.climbers; ++k) {
+            REQUIRE(climber->seed(k, start, seed++, round > 0, error));
+        }
+        climber->set_target_objective(std::numeric_limits<double>::infinity());
+        REQUIRE(climber->launch(4 * static_cast<std::uint64_t>(options.steps_per_replay), error));
+        REQUIRE(finish(*climber, error) == GridClimber::Poll::kDone);
+        for (std::int32_t k = 0; k < options.climbers; ++k) {
+            REQUIRE(climber->stats(k, stats, error));
+            REQUIRE(climber->read_best(k, best, error));
+        }
+        if (round == 0) {
+            allocations = gpu_fj::device_allocations();
+        }
+    }
+    REQUIRE(gpu_fj::device_allocations() == allocations);
+    REQUIRE(gpu_fj::grid_model_builds() == builds + 1);
+}
+
 #endif  // MIP_HEURISTICS_HAS_GPU_FJ

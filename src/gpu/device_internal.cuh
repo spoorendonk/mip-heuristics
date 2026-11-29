@@ -7,6 +7,7 @@
 #include "device_model.h"
 #include "gpu_fj_model.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cuda_runtime.h>
@@ -49,6 +50,22 @@ inline bool fits(std::size_t fixed, std::size_t each, std::size_t count, const c
     return false;
 }
 
+// The device and pinned host allocations this process's GPU FJ buffers have
+// made, for `device_allocations` (grid_model.h).
+inline std::atomic<std::uint64_t>& allocation_counter() {
+    static std::atomic<std::uint64_t> count{0};
+    return count;
+}
+
+// `status` of one allocation, counted when it succeeded.
+inline bool counted(cudaError_t status, const char* what, std::string& error) {
+    if (!ok(status, what, error)) {
+        return false;
+    }
+    allocation_counter().fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
 // One device allocation, freed with its owner.
 template <typename T>
 class DeviceBuffer {
@@ -69,7 +86,7 @@ public:
         if (count == 0) {
             return true;
         }
-        return ok(cudaMalloc(reinterpret_cast<void**>(&ptr_), count * sizeof(T)), what, error);
+        return counted(cudaMalloc(reinterpret_cast<void**>(&ptr_), count * sizeof(T)), what, error);
     }
 
     [[nodiscard]] T* get() const { return ptr_; }

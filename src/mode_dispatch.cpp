@@ -369,8 +369,11 @@ bool run_sequential(HighsMipSolver& mipsolver) {
         apply_slot_options(options, h, slice);
         if (h.gpu != nullptr) {
             // A sub-MIP or a root restart would redo the device setup, and
-            // re-warn on a device that already failed (#283's review).
-            slice.fj_gpu = options.*h.gpu && first_main_dispatch(mipsolver);
+            // re-warn on a device that already failed (#283's review).  In
+            // long-lived mode the owner's GPU thread has the device for
+            // the whole solve (#340), so the chain's FJ runs on the CPU.
+            slice.fj_gpu = options.*h.gpu && first_main_dispatch(mipsolver) &&
+                           mipsolver.long_lived_ == nullptr;
         }
         sink.set_source(h.source_tag);
         run_and_charge(h.name, [&]() -> DispatchOutcome {
@@ -416,6 +419,16 @@ bool any_enabled(const HighsOptions& options) {
         }
     }
     return options.mip_heuristic_fpr_lp_effort > 0.0;
+}
+
+bool long_lived_gpu_requested(const HighsOptions& options) {
+#ifdef MIP_HEURISTICS_HAS_GPU_FJ
+    static_assert(std::string_view(kChain[0].name) == "fj");
+    return options.mip_heuristic_fj_gpu && entry_enabled(options, kChain[0]);
+#else
+    static_cast<void>(options);
+    return false;
+#endif
 }
 
 std::vector<LongLivedSlotSpec> long_lived_slot_specs(const HighsOptions& options, size_t nnz) {

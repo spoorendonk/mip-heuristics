@@ -15,6 +15,17 @@ linked from each entry.
   build ignores it. A default run is unchanged, apart from a `pdlps=1`
   field on the `log_dev_level=3` `[ScyllaOverlap]` line.
 
+- **Long-lived mode races the GPU for the whole solve** (#407, part of
+  #340): in a `MIP_HEURISTICS_CUDA` build with `mip_heuristic_long_lived`
+  and `mip_heuristic_fj_gpu` on, one grid climber (`gpu_fj::GridClimber`,
+  feasibility mode) runs on an owner thread from right after setup to the
+  end. It pauses at each restart and starts again on the new model. Its
+  finds reach HiGHS through the long-lived queue. It books a
+  `[Heur] name=fj_gpu phase=longlived` line with its `gpu_steps` (real
+  steps), and `gpu_context=pending` when the CUDA context never came. The
+  chain's FJ then runs on the CPU only. A default run is unchanged: both
+  options are off.
+
 - **FJ's lane 5 tries cuOpt's p-median start** (#396, part of #373): with
   `mip_heuristic_fj_personas` on, lane 5's first worker recognises a
   p-median or p-center model (epigraph or chain form) and runs a

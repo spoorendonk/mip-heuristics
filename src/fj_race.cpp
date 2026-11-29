@@ -52,7 +52,7 @@ constexpr std::chrono::milliseconds kContextPoll{1};
 // in flight.
 class ContextWarmup {
 public:
-    enum class State : std::uint8_t { kPending, kReady, kFailed };
+    using State = GpuContext;
 
     static ContextWarmup& instance() {
         static ContextWarmup warmup;
@@ -301,24 +301,6 @@ private:
     std::vector<double> best_;
 };
 
-// The GPU side's failure.  Before every climber started, FJ ran on the CPU
-// alone, so the warning is the bench-contract string a CPU build emits
-// (`CONFIG_IGNORED_WARNINGS`), which drops the run's row; after, the GPU
-// raced and may have offered finds, so the row stands and the warning
-// says only that the climbers stopped early.
-void warn_gpu_failure(const ExecutionContext& exec, const Climb& climb) {
-    if (climb.raced) {
-        highsLogUser(exec.log_options, HighsLogType::kWarning,
-                     "mip_heuristic_fj_gpu=true but the GPU FJ climbers stopped mid-race (%s).\n",
-                     climb.error.c_str());
-        return;
-    }
-    highsLogUser(exec.log_options, HighsLogType::kWarning,
-                 "mip_heuristic_fj_gpu=true but the GPU FJ stopped (%s); "
-                 "FeasibilityJump runs on the CPU only.\n",
-                 climb.error.c_str());
-}
-
 // The GPU thread's body: the device setup too runs here, so it never
 // delays the CPU workers.  A model whose bounds FJ refuses gets no climber
 // and no warning: `FjWorker` refuses the same bounds, so FJ runs nowhere
@@ -377,6 +359,28 @@ void wait_gpu_warmup() {
     ContextWarmup::instance().wait();
 }
 
+GpuContext gpu_context(std::string& error) {
+    const ContextWarmup& context = ContextWarmup::instance();
+    const GpuContext state = context.state();
+    if (state == GpuContext::kFailed) {
+        error = context.error();
+    }
+    return state;
+}
+
+void warn_gpu_failure(const HighsLogOptions& log_options, bool raced, const std::string& error) {
+    if (raced) {
+        highsLogUser(log_options, HighsLogType::kWarning,
+                     "mip_heuristic_fj_gpu=true but the GPU FJ climbers stopped mid-race (%s).\n",
+                     error.c_str());
+        return;
+    }
+    highsLogUser(log_options, HighsLogType::kWarning,
+                 "mip_heuristic_fj_gpu=true but the GPU FJ stopped (%s); "
+                 "FeasibilityJump runs on the CPU only.\n",
+                 error.c_str());
+}
+
 DispatchOutcome race(const ProblemView& problem, const HeuristicBudget& budget,
                      ExecutionContext& exec, SolutionSink& sink) {
     if (!budget.fj_gpu || problem.degenerate() || budget.disabled()) {
@@ -415,7 +419,7 @@ DispatchOutcome race(const ProblemView& problem, const HeuristicBudget& budget,
     stop.store(true, std::memory_order_relaxed);
     thread.join();
     if (!climb.error.empty()) {
-        warn_gpu_failure(exec, climb);
+        warn_gpu_failure(exec.log_options, climb.raced, climb.error);
     }
     // Charged by the dispatcher, on this thread, with the CPU workers'.
     outcome.effort += climb.effort;

@@ -2,6 +2,7 @@
 #include "grid_model.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +32,23 @@
 // it.  No time limit, so the table is the same on every run.
 
 namespace gpu_fj {
+
+namespace {
+
+std::atomic<std::uint64_t>& model_builds() {
+    static std::atomic<std::uint64_t> count{0};
+    return count;
+}
+
+}  // namespace
+
+std::uint64_t device_allocations() {
+    return allocation_counter().load(std::memory_order_relaxed);
+}
+
+std::uint64_t grid_model_builds() {
+    return model_builds().load(std::memory_order_relaxed);
+}
 
 namespace {
 
@@ -509,6 +527,7 @@ std::unique_ptr<GridModel> GridModel::build(const GridModelData& host,
     if (!uploaded) {
         return nullptr;
     }
+    model_builds().fetch_add(1, std::memory_order_relaxed);
     GridModelView& view = impl->view;
     view = GridModelView{
         .equality_tol = host.equality_tol,
