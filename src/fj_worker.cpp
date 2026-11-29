@@ -57,6 +57,7 @@ FeasibilityJumpSolver::MovePolicy to_solver_policy(const FjMovePolicy& p, uint32
     out.restoreDegrade = p.restore_degrade;
     out.softRestart = seed % 2 == 0;
     out.perturbInterval = p.perturb_interval;
+    out.pairLift = p.pair_lift;
     return out;
 }
 

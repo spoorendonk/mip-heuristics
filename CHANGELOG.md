@@ -185,6 +185,12 @@ linked from each entry.
   2000 steps) after its best goes back to that best and redraws a few
   random columns with a cost, more on each perturbation since the best, up
   to 24. A default run is unchanged: the option stays off.
+- **FJ's lanes try cuOpt's pair lift at a feasible point** (#398, part of
+  #375): with `mip_heuristic_fj_personas` on, a worker on any lane but 0,
+  at a feasible point whose next single move would break a row or that has
+  none, flips two binary columns of one row together when that lowers the
+  objective and keeps every row feasible. A default run is unchanged: the
+  option stays off.
 - **FJ's lanes gain cuOpt's fixed-charge network start** (#383, part of
   #372): with `mip_heuristic_fj_personas` on, every lane but 0 and 8 whose
   first worker starts without a kept point, on a model that certifies as a

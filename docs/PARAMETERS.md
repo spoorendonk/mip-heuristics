@@ -3545,6 +3545,18 @@ policy draws nothing and searches exactly as upstream does. The parts:
   perturbations since the best. cuOpt counts steps, not local minima. The
   best point is copied at each new best only when a perturbation interval
   is set.
+- **Pair lift** (#398; cuOpt's `search/moves.hpp` `find_lift_2opt_move`,
+  every lane but 0): at a step with no row violated whose scalar pick
+  breaks a row, or that has no pick (before the local minimum, and not on a
+  perturbation step), `min(objective columns, kPairLiftCandidates)` columns
+  with a cost are drawn with repeats. A draw is kept if it is binary, not
+  tabu, its flip lowers the objective and breaks exactly one row; its
+  partner is a binary of that row, not tabu, whose flip with it lowers the
+  objective and leaves no row of either column violated. The largest gain
+  wins, the first found on a tie, and the pair is the step's move. HiGHS's
+  FJ has no single lift, so a pick that breaks no row is taken as it is
+  (cuOpt tries its single lift first). Charged to FJ's effort per row entry
+  read.
 
 **Mapping notes**: cuOpt samples rows (`mtm_viol_samples` violated rows,
 `mtm_sat_samples` satisfied ones) and scores the columns in them; HiGHS's FJ
@@ -3692,6 +3704,14 @@ objective over certified big-M geometry.
   cost, the streak counting perturbations since the search's best; members
   of the patched `FeasibilityJumpSolver`. The interval is the lane's
   `kLanePerturbInterval` draw.
+
+### `kPairLiftCandidates`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `32`
+- **Meaning**: cuOpt's `two_opt_candidates` (#398): the most columns with a
+  cost one pair-lift search draws; a member of the patched
+  `FeasibilityJumpSolver`.
 
 ## FJ Exchange (issue #218)
 

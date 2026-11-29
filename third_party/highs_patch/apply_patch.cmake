@@ -295,7 +295,10 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 #
 # Version 64 adds `FeasibilityJumpSolver::movePolicyInUse` (#385), the move
 # policy a caller set, read by the tests of FJ's seed-to-restart mapping.
-set(PATCH_VERSION "64")
+#
+# Version 65 adds cuOpt's pair lift (#398): `MovePolicy::pairLift`,
+# `tryPairLift` and `numPairLifts`.  Unset, the solver is upstream's.
+set(PATCH_VERSION "65")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -3284,6 +3287,266 @@ if(_fj_np_found EQUAL -1)
     message(STATUS "Applied network-pivot patch to feasibilityjump.hh")
 else()
     message(STATUS "Network-pivot patch already applied to feasibilityjump.hh, skipping")
+endif()
+
+# --- FeasibilityJump: cuOpt's pair lift (#398) ---
+# cuOpt's `find_lift_2opt_move` (`cpu/search/moves.hpp`), which
+# `cpu/loop.cpp` tries while no row is violated, once its single lift finds
+# nothing, and ahead of its regular move, on every lane.  HiGHS's FJ has no
+# single lift: a flip that improves the objective and breaks no row is a
+# good column.  So with `MovePolicy::pairLift` set, a step with no row
+# violated tries the pair lift when its scalar pick breaks a row, or when it
+# has no pick, before the local-minimum branch.  An applied pair is the
+# step's move.  Unset, the solver is upstream's, draw for draw.  Pinned by
+# `tests/test_fj_move_policy.cpp`.
+file(READ "${MIP_DIR}/feasibilityjump.hh" FJ_PL)
+string(FIND "${FJ_PL}" "bool tryPairLift(" _fj_pl_found)
+if(_fj_pl_found EQUAL -1)
+    set(_fj_pl_field_old [=[
+    size_t perturbInterval = 0;
+  };
+]=])
+    set(_fj_pl_field_new [=[
+    size_t perturbInterval = 0;
+    // mip-heuristics (#398): cuOpt's pair lift (`find_lift_2opt_move`).  At
+    // a step with no row violated whose scalar pick breaks a row, or that
+    // has no pick, it takes the pair of binary flips with the largest
+    // objective gain that keeps every row feasible.  The first column is
+    // one of `kPairLiftCandidates` objective columns drawn whose flip
+    // breaks exactly one row; the second is a column of that row.
+    bool pairLift = false;
+  };
+]=])
+    set(_fj_pl_reserve_old [=[
+    if (policy.perturbInterval > 0) {
+      bestAssignment.reserve(nVars);
+      objectiveVars.reserve(nVars);
+    }
+]=])
+    set(_fj_pl_reserve_new [=[
+    if (policy.perturbInterval > 0) {
+      bestAssignment.reserve(nVars);
+      objectiveVars.reserve(nVars);
+    }
+    // mip-heuristics (#398): the pair lift's row scratch, all zero between
+    // calls.
+    if (policy.pairLift) {
+      objectiveVars.reserve(nVars);
+      pairLhsDelta.assign(problem.constraints.size(), 0.0);
+      pairRowMark.assign(problem.constraints.size(), 0);
+      pairTouched.reserve(problem.constraints.size());
+    }
+]=])
+    set(_fj_pl_clear_old [=[
+    nPerturbs = 0;
+    objectiveVars.clear();
+    if (movePolicy.perturbInterval > 0) {
+]=])
+    set(_fj_pl_clear_new [=[
+    nPerturbs = 0;
+    nPairLifts = 0;  // mip-heuristics (#398)
+    objectiveVars.clear();
+    if (movePolicy.perturbInterval > 0 || movePolicy.pairLift) {
+]=])
+    set(_fj_pl_api_old [=[
+  size_t numPerturbs() const { return nPerturbs; }
+]=])
+    set(_fj_pl_api_new [=[
+  size_t numPerturbs() const { return nPerturbs; }
+  // The pair lifts this search applied (#398).
+  size_t numPairLifts() const { return nPairLifts; }
+]=])
+    set(_fj_pl_periodic_old [=[
+    if (periodic && !stepAtLocalMinimum && var != UINT_MAX &&
+]=])
+    set(_fj_pl_periodic_new [=[
+    if (periodic && !stepAtLocalMinimum && var != UINT_MAX &&
+        var != kExchangeMoved &&  // mip-heuristics (#398): a pair lift
+]=])
+    set(_fj_pl_walk_old [=[
+        if (!tabuOn() || !tabuForbids(pick, bestMove(pick).value, false))
+          return pick;
+]=])
+    set(_fj_pl_walk_new [=[
+        if (!tabuOn() || !tabuForbids(pick, bestMove(pick).value, false))
+          return pairLiftOr(pick);  // mip-heuristics (#398)
+]=])
+    set(_fj_pl_sample_old [=[
+      if (bestVar != UINT_MAX || !filtersMoves()) return bestVar;
+    }
+
+    // Local minimum, update weights.
+    stepAtLocalMinimum = true;  // mip-heuristics (#367)
+]=])
+    set(_fj_pl_sample_new [=[
+      // mip-heuristics (#398): a pick that breaks a row may give way to a
+      // pair lift.
+      if (bestVar != UINT_MAX) return pairLiftOr(bestVar);
+      if (!filtersMoves()) return bestVar;
+    }
+
+    // mip-heuristics (#398): with no pick, the pair lift comes before the
+    // local minimum, as cuOpt tries it before its regular move.  None on a
+    // perturbation step, which is a local minimum.
+    if (!perturbing && pairLiftDue() && tryPairLift()) return kExchangeMoved;
+
+    // Local minimum, update weights.
+    stepAtLocalMinimum = true;  // mip-heuristics (#367)
+]=])
+    set(_fj_pl_impl_old [=[
+  // Set `varIdx` to `newValue` and update every move it touches: upstream's
+  // `doVariableMove` tail, shared with the exchange (#218).
+]=])
+    set(_fj_pl_impl_new [=[
+  // mip-heuristics (#398): cuOpt's `two_opt_candidates`; the pair lift's
+  // scratch, sized once by `setMovePolicy`; and its count.
+  static constexpr size_t kPairLiftCandidates = 32;
+  std::vector<double> pairLhsDelta;
+  std::vector<uint8_t> pairRowMark;
+  std::vector<uint32_t> pairTouched;
+  size_t nPairLifts = 0;
+
+  bool pairLiftDue() const {
+    return movePolicy.pairLift && problem.violatedConstraints.empty();
+  }
+
+  // cuOpt's `h_is_binary_variable`.
+  bool isBinaryVar(uint32_t varIdx) const {
+    const Var& v = problem.vars[varIdx];
+    return v.vartype == VarType::Integer && v.lb == 0.0 && v.ub == 1.0;
+  }
+
+  // The scalar pick, unless the pair lift is due, the pick breaks a row (so
+  // it is no single lift, which cuOpt would have taken first) and a pair
+  // lift applies.
+  uint32_t pairLiftOr(uint32_t pick) {
+    if (!pairLiftDue()) return pick;
+    const double delta =
+        bestMove(pick).value - problem.incumbentAssignment[pick];
+    if (rowsBroken(pick, delta, nullptr) == 0) return pick;
+    return tryPairLift() ? kExchangeMoved : pick;
+  }
+
+  // The rows moving `varIdx` by `delta` would leave violated, counted up to
+  // two; `row`, when given, gets the first.
+  size_t rowsBroken(uint32_t varIdx, double delta, uint32_t* row) {
+    const std::vector<IdxCoeff>& coeffs = problem.vars[varIdx].coeffs;
+    totalEffort += coeffs.size();
+    size_t broken = 0;
+    for (const IdxCoeff& cell : coeffs) {
+      Constraint& c = problem.constraints[cell.idx];
+      if (c.score(c.incumbentLhs + cell.coeff * delta) <
+          -problem.rowTolerance()) {
+        if (broken == 0 && row != nullptr) *row = cell.idx;
+        if (++broken == 2) break;
+      }
+    }
+    return broken;
+  }
+
+  // cuOpt's `paired_flip_keeps_feasible`: no row of either column is
+  // violated after both move.  A shared row's two deltas are summed first,
+  // in a dense per-row scratch with a touched list.
+  bool pairKeepsFeasible(uint32_t first, double firstDelta, uint32_t second,
+                         double secondDelta) {
+    const std::pair<uint32_t, double> sides[2] = {{first, firstDelta},
+                                                  {second, secondDelta}};
+    for (const std::pair<uint32_t, double>& side : sides) {
+      const std::vector<IdxCoeff>& coeffs = problem.vars[side.first].coeffs;
+      totalEffort += coeffs.size();
+      for (const IdxCoeff& cell : coeffs) {
+        if (!pairRowMark[cell.idx]) {
+          pairRowMark[cell.idx] = 1;
+          pairTouched.push_back(cell.idx);
+        }
+        pairLhsDelta[cell.idx] += cell.coeff * side.second;
+      }
+    }
+    bool feasible = true;
+    for (const uint32_t cIdx : pairTouched) {
+      Constraint& c = problem.constraints[cIdx];
+      if (c.score(c.incumbentLhs + pairLhsDelta[cIdx]) <
+          -problem.rowTolerance())
+        feasible = false;
+      pairLhsDelta[cIdx] = 0.0;
+      pairRowMark[cIdx] = 0;
+    }
+    pairTouched.clear();
+    return feasible;
+  }
+
+  // cuOpt's `find_lift_2opt_move`, the pair then applied as two moves.
+  // min(objective columns, `kPairLiftCandidates`) draws, with repeats, as
+  // cuOpt's.  A draw is kept if it is binary, its flip improves the
+  // objective, it is not tabu, and its flip breaks exactly one row.  Its
+  // partner is a binary of that row, not tabu, whose flip with it improves
+  // the objective and keeps every row feasible.  The largest objective gain
+  // wins, the first found on a tie; the score is the gain alone, as
+  // cuOpt's.
+  bool tryPairLift() {
+    const size_t nObj = objectiveVars.size();
+    if (nObj == 0) return false;
+    const size_t maxDraws = kPairLiftCandidates;
+    const size_t draws = std::min(nObj, maxDraws);
+    uint32_t first = UINT_MAX;
+    uint32_t second = UINT_MAX;
+    double firstValue = 0.0;
+    double secondValue = 0.0;
+    double bestGain = 0.0;
+    for (size_t t = 0; t < draws; ++t) {
+      const uint32_t v1 = objectiveVars[rng() % nObj];
+      if (!isBinaryVar(v1)) continue;
+      const double x1 = problem.incumbentAssignment[v1];
+      const double c1 = problem.vars[v1].objectiveCoeff;
+      const double d1 = std::round(1.0 - 2.0 * x1);
+      if (d1 * c1 >= 0.0) continue;
+      if (tabuForbids(v1, x1 + d1, false)) continue;
+      uint32_t broken = UINT_MAX;
+      if (rowsBroken(v1, d1, &broken) != 1) continue;
+      const std::vector<IdxCoeff>& row = problem.constraints[broken].coeffs;
+      totalEffort += row.size();
+      for (const IdxCoeff& cell : row) {
+        const uint32_t v2 = cell.idx;
+        if (v2 == v1 || !isBinaryVar(v2)) continue;
+        const double x2 = problem.incumbentAssignment[v2];
+        const double d2 = std::round(1.0 - 2.0 * x2);
+        const double combined = d1 * c1 + d2 * problem.vars[v2].objectiveCoeff;
+        if (combined >= 0.0) continue;
+        if (tabuForbids(v2, x2 + d2, false)) continue;
+        if (!pairKeepsFeasible(v1, d1, v2, d2)) continue;
+        if (-combined > bestGain) {
+          bestGain = -combined;
+          first = v1;
+          second = v2;
+          firstValue = x1 + d1;
+          secondValue = x2 + d2;
+        }
+      }
+    }
+    if (first == UINT_MAX) return false;
+    moveVariable(first, firstValue);
+    moveVariable(second, secondValue);
+    nPairLifts += 1;
+    return true;
+  }
+
+  // Set `varIdx` to `newValue` and update every move it touches: upstream's
+  // `doVariableMove` tail, shared with the exchange (#218).
+]=])
+    foreach(_a field reserve clear api periodic walk sample impl)
+        string(FIND "${FJ_PL}" "${_fj_pl_${_a}_old}" _fj_pl_${_a}_at)
+        if(_fj_pl_${_a}_at EQUAL -1)
+            message(FATAL_ERROR
+                "feasibilityjump.hh patch failed: the #398 anchor '${_a}' no "
+                "longer matches (upstream reformat?). Re-anchor the block. "
+                "${CLEAN_REBUILD}")
+        endif()
+        string(REPLACE "${_fj_pl_${_a}_old}" "${_fj_pl_${_a}_new}" FJ_PL "${FJ_PL}")
+    endforeach()
+    file(WRITE "${MIP_DIR}/feasibilityjump.hh" "${FJ_PL}")
+    message(STATUS "Applied pair-lift patch to feasibilityjump.hh")
+else()
+    message(STATUS "Pair-lift patch already applied to feasibilityjump.hh, skipping")
 endif()
 
 # Note: upstream's standalone `feasibilityJump()` is *not* patched to charge

@@ -380,6 +380,8 @@ TEST_CASE("move policy: the lane table is cuOpt's", "[core][fj_move_policy]") {
         // cuOpt's `perturb_interval` draw (#382).
         CHECK(p.perturb_interval >= 10);
         CHECK(p.perturb_interval < 2001);
+        // cuOpt's pair lift, on every lane (#398).
+        CHECK(p.pair_lift);
         // The slot's lane is what counts, and the draw is the seed's.
         CHECK(lane_move_policy(lane + kLanePeriod, false, kSeed) == p);
         const auto in = [](size_t v, SampleRange r) { return v >= r.lo && v < r.hi; };
@@ -1035,4 +1037,116 @@ TEST_CASE("move policy: a reset search perturbs as a fresh one", "[core][fj_move
     reused.run(kSteps);
     CHECK(reused.solver.effort() == fresh.solver.effort());
     CHECK(reused.solver.numPerturbs() == fresh.solver.numPerturbs());
+}
+
+namespace {
+
+// Eight binaries in four pairs, `x[2k] <= x[2k + 1]`, under a cap of two
+// pairs: an even column pays to come on, its odd partner costs to.  Feasible
+// at 0, and no single flip from a feasible point improves the objective and
+// keeps every row: an even column alone breaks its pair row, an odd one
+// alone only costs.  The pair (2k, 2k + 1) does both (#398).
+const std::vector<double> kPairCost = {-3.0, 1.0, -4.0, 1.0, -2.0, 1.0, -5.0, 1.0};
+const std::vector<Row> kPairRows = {{fj::RowType::Lte, 0.0, {0, 1}, {1.0, -1.0}},
+                                    {fj::RowType::Lte, 0.0, {2, 3}, {1.0, -1.0}},
+                                    {fj::RowType::Lte, 0.0, {4, 5}, {1.0, -1.0}},
+                                    {fj::RowType::Lte, 0.0, {6, 7}, {1.0, -1.0}},
+                                    {fj::RowType::Lte, 4.0, {0, 1, 2, 3, 4, 5, 6, 7}}};
+
+double objective_of(const std::vector<double>& cost, const std::vector<double>& x) {
+    double z = 0.0;
+    for (size_t col = 0; col < x.size(); ++col) {
+        z += cost[col] * x[col];
+    }
+    return z;
+}
+
+}  // namespace
+
+TEST_CASE("move policy: a pair lift flips two columns of a row, feasible to feasible",
+          "[core][fj_move_policy]") {
+    // An independent reading of `find_lift_2opt_move`: a step that applied a
+    // pair lift selected at a point with no row violated and left a point
+    // with none, two binary columns flipped, sharing a row, and the
+    // objective strictly lower.
+    Harness h(kPairCost, kPairRows);
+    h.solver.setMovePolicy(Policy{.pairLift = true});
+    std::vector<double> before;
+    std::optional<size_t> last_clock;
+    size_t lifts = 0;
+    size_t calls = 0;
+    h.solver.solve(h.start.data(), [&](fj::FJStatus) {
+        ++calls;
+        const size_t clock = h.solver.currentMoveClock();
+        const std::vector<double> now = values_of(h);
+        if (last_clock && clock != *last_clock) {
+            REQUIRE(clock == *last_clock + 1);
+            const size_t n = h.solver.numPairLifts();
+            CHECK(n <= lifts + 1);
+            if (n > lifts) {
+                CHECK(satisfies(kPairRows, before));
+                CHECK(satisfies(kPairRows, now));
+                std::vector<int> flipped;
+                for (size_t col = 0; col < now.size(); ++col) {
+                    if (now[col] != before[col]) {
+                        CHECK(std::fabs(now[col] - before[col]) == 1.0);
+                        flipped.push_back(static_cast<int>(col));
+                    }
+                }
+                REQUIRE(flipped.size() == 2);
+                CHECK(std::ranges::any_of(kPairRows, [&](const Row& r) {
+                    return std::ranges::count(r.index, flipped[0]) == 1 &&
+                           std::ranges::count(r.index, flipped[1]) == 1;
+                }));
+                CHECK(objective_of(kPairCost, now) < objective_of(kPairCost, before));
+            }
+            lifts = n;
+        }
+        last_clock = clock;
+        before = now;
+        return calls >= kSteps ? fj::CallbackControlFlow::Terminate
+                               : fj::CallbackControlFlow::Continue;
+    });
+    CHECK(lifts > 0);
+}
+
+TEST_CASE("move policy: no pair lift while a row is violated", "[core][fj_move_policy]") {
+    // `kRows` is never feasible: the pair lift leaves the search upstream's,
+    // draw for draw.
+    Harness upstream(kCost, kRows);
+    Harness lifting(kCost, kRows);
+    lifting.solver.setMovePolicy(Policy{.pairLift = true});
+    check_same_search(upstream, lifting);
+    CHECK(lifting.solver.numPairLifts() == 0);
+}
+
+TEST_CASE("move policy: a pair lift changes the search on a feasible model",
+          "[core][fj_move_policy]") {
+    Harness upstream(kPairCost, kPairRows);
+    Harness defaulted(kPairCost, kPairRows);
+    Harness lifting(kPairCost, kPairRows);
+    defaulted.solver.setMovePolicy(Policy{});
+    lifting.solver.setMovePolicy(Policy{.pairLift = true});
+    check_same_search(upstream, defaulted, kPairRows.size());
+    CHECK(defaulted.solver.numPairLifts() == 0);
+    lifting.run(kSteps);
+    CHECK(lifting.solver.numPairLifts() > 0);
+    CHECK(lifting.solver.effort() != upstream.solver.effort());
+}
+
+TEST_CASE("move policy: a reset search pair-lifts as a fresh one", "[core][fj_move_policy]") {
+    const Policy policy{.pairLift = true};
+    Harness fresh(kPairCost, kPairRows);
+    Harness reused(kPairCost, kPairRows);
+    fresh.solver.setMovePolicy(policy);
+    reused.solver.setMovePolicy(policy);
+    reused.run(kSteps);
+    REQUIRE(reused.solver.numPairLifts() > 0);
+    reused.solver.resetWeights();
+    reused.solver.resetSearch(0);
+    CHECK(reused.solver.numPairLifts() == 0);
+    fresh.run(kSteps);
+    reused.run(kSteps);
+    CHECK(reused.solver.effort() == fresh.solver.effort());
+    CHECK(reused.solver.numPairLifts() == fresh.solver.numPairLifts());
 }

@@ -533,6 +533,8 @@ struct FjMovePolicy {
     // cuOpt's feasible-stall perturbation (#382),
     // `MovePolicy::perturbInterval`.
     size_t perturb_interval = 0;
+    // cuOpt's pair lift (#398), `MovePolicy::pairLift`.
+    bool pair_lift = false;
 
     bool operator==(const FjMovePolicy&) const = default;
 };
