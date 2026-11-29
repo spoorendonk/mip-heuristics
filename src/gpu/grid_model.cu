@@ -98,8 +98,9 @@ __global__ void gather(GridModelView m, std::int32_t first, const std::int32_t* 
     const int warp = static_cast<int>(threadIdx.x) / kWarp;
     const int lane = static_cast<int>(threadIdx.x) % kWarp;
     std::int32_t* out = keys + offsets[blockIdx.x];
-    for (std::int32_t chunk = m.col_start[v]; chunk < end; chunk += kThreads) {
-        const std::int32_t p = chunk + static_cast<std::int32_t>(threadIdx.x);
+    // 64-bit cursors: a chunk's step past the last cell must not wrap.
+    for (std::int64_t chunk = m.col_start[v]; chunk < end; chunk += kThreads) {
+        const std::int64_t p = chunk + threadIdx.x;
         std::int32_t row = 0;
         std::int32_t len = 0;
         if (p < end) {
@@ -112,12 +113,13 @@ __global__ void gather(GridModelView m, std::int32_t first, const std::int32_t* 
         place[threadIdx.x] = at;
         row_of[threadIdx.x] = row;
         __syncthreads();
-        const std::int32_t cells = min(kThreads, end - chunk);
+        const auto cells =
+            static_cast<std::int32_t>(min(static_cast<std::int64_t>(kThreads), end - chunk));
         for (std::int32_t c = warp; c < cells; c += kWarps) {
-            const std::int32_t begin = m.row_start[row_of[c]];
-            const std::int32_t stop = m.row_start[row_of[c] + 1];
+            const std::int64_t begin = m.row_start[row_of[c]];
+            const std::int64_t stop = m.row_start[row_of[c] + 1];
             std::int32_t* to = out + place[c];
-            for (std::int32_t q = begin + lane; q < stop; q += kWarp) {
+            for (std::int64_t q = begin + lane; q < stop; q += kWarp) {
                 to[q - begin] = m.row_index[q];
             }
         }
@@ -127,7 +129,7 @@ __global__ void gather(GridModelView m, std::int32_t first, const std::int32_t* 
 }
 
 // Whether sorted segment cell `k` starts a run, so it is a distinct column.
-__device__ bool starts_run(const std::int32_t* keys, std::int32_t begin, std::int32_t k) {
+__device__ bool starts_run(const std::int32_t* keys, std::int64_t begin, std::int64_t k) {
     return k == begin || keys[k] != keys[k - 1];
 }
 
@@ -139,7 +141,7 @@ __global__ void count_distinct(const std::int32_t* keys, const std::int32_t* off
     const std::int32_t begin = offsets[blockIdx.x];
     const std::int32_t end = offsets[blockIdx.x + 1];
     std::int32_t distinct = 0;
-    for (std::int32_t k = begin + static_cast<std::int32_t>(threadIdx.x); k < end; k += kThreads) {
+    for (std::int64_t k = begin + static_cast<std::int64_t>(threadIdx.x); k < end; k += kThreads) {
         distinct += starts_run(keys, begin, k) ? 1 : 0;
     }
     const std::int32_t sum = BlockReduce(reduce).Sum(distinct);
@@ -158,8 +160,8 @@ __global__ void write_distinct(const std::int32_t* keys, const std::int32_t* off
     const std::int32_t begin = offsets[blockIdx.x];
     const std::int32_t end = offsets[blockIdx.x + 1];
     std::int32_t* out = rel_col + rel_start[first + static_cast<std::int32_t>(blockIdx.x)];
-    for (std::int32_t chunk = begin; chunk < end; chunk += kThreads) {
-        const std::int32_t k = chunk + static_cast<std::int32_t>(threadIdx.x);
+    for (std::int64_t chunk = begin; chunk < end; chunk += kThreads) {
+        const std::int64_t k = chunk + threadIdx.x;
         const std::int32_t flag = k < end && starts_run(keys, begin, k) ? 1 : 0;
         std::int32_t at = 0;
         std::int32_t total = 0;
@@ -287,7 +289,6 @@ private:
             result = Result::kNone;
             return false;
         }
-        widest_ = widest;
         std::int64_t most_segments = 0;
         for (const Slice& slice : slices_) {
             most_segments = std::max<std::int64_t>(most_segments, slice.count);
@@ -442,7 +443,6 @@ private:
     const std::function<bool()>& stopped_;
     GridModel::Impl& out_;
     std::vector<Slice> slices_;
-    std::int64_t widest_ = 0;
     std::uint64_t max_cells_ = 0;
     std::size_t temp_bytes_ = 0;
     DeviceBuffer<std::int64_t> work_start_;
