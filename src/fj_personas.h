@@ -31,8 +31,8 @@ inline constexpr size_t kStartPollEffort = 100'000;
 // `fj::run` builds before a slot's first attempt takes one of these; a start
 // built elsewhere (`fpr_lp`'s LP-rounded one) is charged by its own caller.
 // `lane_effort` is the effort of the worker the start is for, which the
-// charge comes off (`fj::run`'s `per_worker`); only the affine and network
-// starts read it (`lane_left`), for their share of the lane.
+// charge comes off (`fj::run`'s `per_worker`); only the affine, network
+// and p-median starts read it (`lane_left`), for their share of the lane.
 class StartBudget {
 public:
     explicit StartBudget(const ExecutionContext& exec,
@@ -282,7 +282,9 @@ inline constexpr std::array<FjPersona, kLanePeriod> kLanePersonas = [] {
 // the exact-k choice; the affine persona when `affine_start_applies` — and
 // seeded otherwise.  The completion personas always apply:
 // their lock-weighted (or ambiguous-lock) step overwrites the start
-// whatever the rows.  All seeded above `kPersonaNnzLimit`.
+// whatever the rows; so does the p-median persona, whose own recognisers
+// make it a no-op on a model of another class.  All seeded above
+// `kPersonaNnzLimit`.
 FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot);
 
 // Whether slot `slot`'s first start ends with the fixed-charge network

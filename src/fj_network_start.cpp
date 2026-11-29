@@ -644,7 +644,7 @@ bool NetworkStart::commit(std::vector<double>& x, double beat) {
         }
     }
     if (!within_domains(p_, x_, budget_) || count_violated_rows(p_, x_, budget_) != 0 ||
-        budget_.expired() || !beats(p_, x_, beat, budget_)) {
+        !beats(p_, x_, beat, budget_) || budget_.expired()) {
         return false;
     }
     x = std::move(x_);

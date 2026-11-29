@@ -83,7 +83,7 @@ HighsInt count_binaries(const ProblemView& p, StartBudget& budget) {
     return count;
 }
 
-bool lower_only_zero(const ProblemView& p, HighsInt row) {
+bool upper_zero_row(const ProblemView& p, HighsInt row) {
     return (*p.row_lower)[row] == -kHighsInf && (*p.row_upper)[row] == 0.0;
 }
 
@@ -168,7 +168,7 @@ bool read_epigraph_rows(const ProblemView& p, HighsInt hub, EpigraphRows& r, Sta
             }
             continue;
         }
-        if (!lower_only_zero(p, row)) {
+        if (!upper_zero_row(p, row)) {
             return false;
         }
         if (end - begin == 1 && index[begin] == hub && value[begin] < 0) {
@@ -719,8 +719,8 @@ bool pmedian_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
     }
     std::vector<double> candidate = build_point(problem, m, best_set, budget);
     if (!within_domains(problem, candidate, budget) ||
-        count_violated_rows(problem, candidate, budget) != 0 || budget.expired() ||
-        !beats(problem, candidate, beat, budget)) {
+        count_violated_rows(problem, candidate, budget) != 0 ||
+        !beats(problem, candidate, beat, budget) || budget.expired()) {
         return false;
     }
     x = std::move(candidate);
