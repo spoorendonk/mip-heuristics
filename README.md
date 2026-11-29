@@ -26,7 +26,7 @@ The contribution is the open implementations and the comparable measurements, no
 
 ## Quick Start
 
-**Prerequisites**: CMake 3.25+, GCC 13+ or Clang 17+.
+**Prerequisites**: CMake 3.25+, GCC 13+ or Clang 17+. On macOS (Apple clang): `brew install cmake coreutils`, since macOS ships no `nproc` and coreutils installs it unprefixed; for the full test gate also `brew install doxygen` and [uv](https://docs.astral.sh/uv/) (`uv sync`, below).
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
