@@ -15,10 +15,12 @@
 // **Partly built (#318's parts, #393-#395).**  Feasibility mode only:
 // `create` refuses `objective = true` with `kGridNoObjective`.  `seed`
 // builds a climber's state (LHS, violated set, every candidate), `run`
-// takes blocking steps (select, apply, the related refresh; no tabu, no
-// local minimum handling yet) and `read_state` copies the state back for
-// tests; `launch`, `read_best`, `stats` and the weights' export and import
-// fail with `kGridNotYet`.  No run reaches it yet:
+// takes blocking steps (select, apply, the related refresh, local minima
+// with their weight bumps, smoothing and escape move; no tabu yet), and a
+// climber finishes at its first feasible point or past `minima_for_exit`
+// minima; `read_best` and `stats` read the result and `read_state` the
+// state, for tests.  `launch` and the weights' export and import fail with
+// `kGridNotYet`.  No run reaches it yet:
 // `mip_heuristic_fj_gpu_grid` is registered but read by nothing.
 //
 // What the race provides (#311, #340):
@@ -82,6 +84,8 @@ enum class GridDraw : std::uint64_t {
     kNoMove,       // a small admissible set's chance of no move
     kRandomPick,   // the chance of a random admissible candidate
     kRandomIndex,  // which one
+    kSmooth,       // whether a local minimum smooths the weights or bumps them
+    kEscapeRow,    // which violated row, in row order, a local minimum escapes by
 };
 
 [[nodiscard]] constexpr std::uint64_t grid_mix(std::uint64_t z) {
@@ -231,10 +235,12 @@ public:
     [[nodiscard]] bool launch(std::uint64_t max_steps, std::string& error);
 
     // For tests: every climber takes `steps` steps, and the call returns
-    // once they are done.  Each `lhs_refresh_period`-th step of a climber
-    // since its `seed` is followed by its full LHS recompute.  False, with
-    // `error` set, when a climber has had no `seed`, or on a CUDA failure,
-    // which leaves every climber needing a new `seed`.
+    // once they are done; a finished climber takes none.  Each
+    // `lhs_refresh_period`-th step of a climber since its `seed` is followed
+    // by its full LHS recompute.  It takes `set_target_objective`'s value as
+    // `launch` would.  False, with `error` set, when a climber has had no
+    // `seed`, or on a CUDA failure, which leaves every climber needing a new
+    // `seed`.
     [[nodiscard]] bool run(std::uint64_t steps, std::string& error);
 
     enum class Poll : std::uint8_t {
@@ -314,7 +320,8 @@ public:
     // a refresh; per row the LHS (`lhs - lhs_comp` is the compensated sum),
     // the weights, and the violated set as its list, each row's position
     // in it (-1 when satisfied) and its bit; the last step's moved column
-    // (-1 for no move, and after a `seed`).  Not while a launch runs.
+    // (a local minimum's escape move's; -1 for no move, for a finished
+    // climber's step, and after a `seed`).  Not while a launch runs.
     struct State {
         static constexpr std::int64_t kNoMove = std::numeric_limits<std::int64_t>::min();
         std::int32_t last_move = -1;

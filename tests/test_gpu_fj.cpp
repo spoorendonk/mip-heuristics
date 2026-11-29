@@ -1492,4 +1492,58 @@ TEST_CASE("gpu_fj: the grid model's build time and bytes", "[.grid_model_bench]"
         std::fflush(stdout);
     }
 }
+
+// #395: one grid climber, feasibility mode, on each listed model presolved
+// as FJ's dispatch sees it, from FJ's own start, in blocking chunks until it
+// finishes or `seconds=` (a cap) passes: its steps, effort, minima and end
+// state, and steps/s.  Hidden: run it by hand from a directory holding
+// `grid_climber_bench.txt` (`read_bench_input`'s format).  One CSV line
+// per model.
+TEST_CASE("gpu_fj: a grid climber's steps per second", "[.grid_climber_bench]") {
+    constexpr std::uint64_t kChunk = 1000;
+    const BenchInput input = read_bench_input("grid_climber_bench.txt");
+    std::string error;
+    REQUIRE(gpu_fj::init_context_seconds(error) >= 0.0);
+    std::printf(
+        "instance,ncol,nrow,nnz,table,steps,effort,minima,improvements,violated,min_violated,"
+        "finished,steps_per_s\n");
+    for (const std::string& path : input.paths) {
+        INFO(path);
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        REQUIRE(highs.readModel(path) == HighsStatus::kOk);
+        REQUIRE(highs.presolve() == HighsStatus::kOk);
+        const HighsLp lp = highs.getPresolvedLp();
+        const Setup s(lp, highs.getOptions().log_options);
+        const gpu_fj::GridHostModel host(s.problem);
+        REQUIRE(host.legal_bounds());
+        const gpu_fj::GridModelData d = host.data();
+        gpu_fj::GridClimber::Options options;
+        options.objective = false;
+        const auto model = gpu_fj::GridModel::build(d, options, error);
+        INFO(error);
+        REQUIRE(model != nullptr);
+        auto climber = gpu_fj::GridClimber::create(*model, options, error);
+        REQUIRE(climber != nullptr);
+        REQUIRE(climber->seed(0, bound_start(d), 0, false, error));
+        gpu_fj::GridClimber::Stats st;
+        const Clock::time_point t0 = Clock::now();
+        double elapsed = 0.0;
+        do {
+            REQUIRE(climber->run(kChunk, error));
+            REQUIRE(climber->stats(0, st, error));
+            elapsed = seconds_since(t0);
+        } while (!st.finished && elapsed < input.seconds);
+        const std::string name = path.substr(path.find_last_of('/') + 1);
+        std::printf(
+            "%s,%d,%d,%lld,%d,%llu,%llu,%llu,%llu,%lld,%lld,%d,%.6g\n", name.c_str(), d.ncol,
+            d.nrow, static_cast<long long>(d.nnz), model->has_related_table() ? 1 : 0,
+            static_cast<unsigned long long>(st.steps), static_cast<unsigned long long>(st.effort),
+            static_cast<unsigned long long>(st.minima),
+            static_cast<unsigned long long>(st.improvements),
+            static_cast<long long>(st.violated_rows), static_cast<long long>(st.min_violated_rows),
+            st.finished ? 1 : 0, static_cast<double>(st.steps) / elapsed);
+        std::fflush(stdout);
+    }
+}
 #endif

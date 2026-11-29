@@ -1,7 +1,8 @@
-// The grid climber's state (#393, #394): after a `seed` and after each
+// The grid climber's state (#393-#395): after a `seed` and after each
 // step, each climber's LHS, violated set and every candidate must match a
-// recomputation on the host, and each step's move a host replay of its
-// selection.
+// recomputation on the host, and each step's move, weights and counters a
+// host replay of its selection and local minimum; a seed reproduces, the
+// LHS does not drift, and the climber finds feasible points.
 // Compiled only in a `MIP_HEURISTICS_CUDA` tree; the cases fail, never
 // skip, on a machine with no usable device.
 
@@ -15,11 +16,13 @@
 #include "Highs.h"
 
 #include <algorithm>
+#include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -58,32 +61,51 @@ struct Candidate {
     Score score{kNoMove, kNoMove};
 };
 
+// Column `j`'s move by `delta` scored over its column from LHS `lhs` and
+// the weights given, with the device's arithmetic spelled the same way.
+Score score_move(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,
+                 const std::vector<double>& lhs, const std::vector<std::int32_t>& left,
+                 const std::vector<std::int32_t>& right, std::int32_t j, double delta) {
+    const double tol = d.violation_tol;
+    Score s;
+    for (std::int32_t p = a.col_start[j]; p < a.col_start[j + 1]; ++p) {
+        const std::int32_t r = a.col_row[p];
+        const double old_lhs = lhs[r];
+        const double new_lhs = std::fma(a.col_value[p], delta, old_lhs);
+        if (std::isfinite(a.cell_upper[p])) {
+            add_side(s, old_lhs - a.cell_upper[p], new_lhs - a.cell_upper[p], right[r], tol);
+        }
+        if (std::isfinite(a.cell_lower[p])) {
+            add_side(s, a.cell_lower[p] - old_lhs, a.cell_lower[p] - new_lhs, left[r], tol);
+        }
+    }
+    return s;
+}
+
+// Column `j`'s MTM value at `x` for a violated row `[lo, hi]` at `lhs`,
+// its coefficient's reciprocal `inverse`.
+double mtm(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d, double lhs,
+           double lo, double hi, double inverse, std::int32_t j, double x) {
+    const double target = lhs > hi + d.violation_tol ? hi : lo;
+    double v = std::fma(target - lhs, inverse, x);
+    if (a.col_is_int[j] != 0) {
+        v = (target - lhs) * inverse > 0.0 ? std::ceil(v - d.equality_tol)
+                                           : std::floor(v + d.equality_tol);
+    }
+    return std::fmin(std::fmax(v, a.col_lower[j]), a.col_upper[j]);
+}
+
 // Column `j`'s best candidate from the device's own LHS, weights and
-// violated bits, with the device's arithmetic spelled the same way.
+// violated bits.
 Candidate best_candidate(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,
                          const GridClimber::State& st, std::int32_t j) {
     const double x = st.x[j];
-    const double tol = d.violation_tol;
     Candidate best{x};
     const auto consider = [&](double v) {
         if (v == x) {
             return;
         }
-        const double delta = v - x;
-        Score s;
-        for (std::int32_t p = a.col_start[j]; p < a.col_start[j + 1]; ++p) {
-            const std::int32_t r = a.col_row[p];
-            const double old_lhs = st.lhs[r];
-            const double new_lhs = std::fma(a.col_value[p], delta, old_lhs);
-            if (std::isfinite(a.cell_upper[p])) {
-                add_side(s, old_lhs - a.cell_upper[p], new_lhs - a.cell_upper[p],
-                         st.weight_right[r], tol);
-            }
-            if (std::isfinite(a.cell_lower[p])) {
-                add_side(s, a.cell_lower[p] - old_lhs, a.cell_lower[p] - new_lhs, st.weight_left[r],
-                         tol);
-            }
-        }
+        const Score s = score_move(a, d, st.lhs, st.weight_left, st.weight_right, j, v - x);
         const Score& b = best.score;
         if (s.base > b.base || (s.base == b.base && s.bonus > b.bonus) ||
             (s.base == b.base && s.bonus == b.bonus && v < best.value)) {
@@ -99,14 +121,7 @@ Candidate best_candidate(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridM
         if (st.violated_bit[r] == 0) {
             continue;
         }
-        const double lhs = st.lhs[r];
-        const double target = lhs > a.cell_upper[p] + tol ? a.cell_upper[p] : a.cell_lower[p];
-        double v = std::fma(target - lhs, a.cell_inverse[p], x);
-        if (a.col_is_int[j] != 0) {
-            v = (target - lhs) * a.cell_inverse[p] > 0.0 ? std::ceil(v - d.equality_tol)
-                                                         : std::floor(v + d.equality_tol);
-        }
-        consider(std::fmin(std::fmax(v, a.col_lower[j]), a.col_upper[j]));
+        consider(mtm(a, d, st.lhs[r], a.cell_lower[p], a.cell_upper[p], a.cell_inverse[p], j, x));
     }
     return best;
 }
@@ -119,16 +134,21 @@ struct Seen {
 };
 
 // Checks climber state `st` against the host, from its own point: the LHS
-// within a relative tolerance of a long-double sum; the violated set, the
-// candidates and the weights exactly, from the device's own LHS.
-// `ordered`: the violated list is in row order, as a full recompute leaves
-// it; else it need only hold the violated rows once each, at their
-// positions.
+// within a relative tolerance of a long-double sum; the violated set and
+// the candidates exactly, from the device's own LHS and weights; the
+// weights against `left` and `right`.  `ordered`: the violated list is in
+// row order, as a full recompute leaves it; else it need only hold the
+// violated rows once each, at their positions.  `moved`, when given, is
+// each row's `sum |a * delta|` over the moves since its last recompute:
+// each move's increment is rounded once before Kahan sees it, so the
+// tolerance scales with it too.
 void require_state(Seen& seen, const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,
-                   const GridClimber::State& st, std::int32_t weight, bool ordered) {
+                   const GridClimber::State& st, const std::vector<std::int32_t>& left,
+                   const std::vector<std::int32_t>& right, bool ordered,
+                   std::span<const long double> moved = {}) {
     for (std::int32_t r = 0; r < d.nrow; ++r) {
         long double sum = 0.0L;
-        long double scale = 1.0L;
+        long double scale = 1.0L + (moved.empty() ? 0.0L : moved[r]);
         for (std::int32_t p = a.row_start[r]; p < a.row_start[r + 1]; ++p) {
             const long double term =
                 static_cast<long double>(a.row_value[p]) * st.x[a.row_index[p]];
@@ -156,9 +176,9 @@ void require_state(Seen& seen, const gpu_fj::GridModel::Arrays& a, const gpu_fj:
         } else {
             REQUIRE(st.violated_pos[r] == -1);
         }
-        REQUIRE(st.weight_left[r] == weight);
-        REQUIRE(st.weight_right[r] == weight);
     }
+    REQUIRE(st.weight_left == left);
+    REQUIRE(st.weight_right == right);
     REQUIRE(std::cmp_equal(st.violated.size(), violated));
     seen.violated += violated;
     for (std::int32_t j = 0; j < d.ncol; ++j) {
@@ -204,9 +224,12 @@ struct Moves {
 
 // The column climber `climber` moves at step `step` from state `st` (-1 for
 // none): the design note's selection (4.6) replayed from the same draws,
-// written independently of the kernels.
+// written independently of the kernels.  `sampled`: the scan's own pick,
+// which charges the sample, and `a` the admissible count.
 std::int32_t expected_move(Moves& seen, const GridClimber::Options& o, const GridClimber::State& st,
-                           std::uint64_t seed, std::int32_t climber, std::uint64_t step) {
+                           std::uint64_t seed, std::int32_t climber, std::uint64_t step,
+                           bool& sampled, std::int32_t& a) {
+    sampled = false;
     using gpu_fj::GridDraw;
     std::vector<std::int32_t> admissible;
     for (std::size_t j = 0; j < st.cand_base.size(); ++j) {
@@ -214,7 +237,7 @@ std::int32_t expected_move(Moves& seen, const GridClimber::Options& o, const Gri
             admissible.push_back(static_cast<std::int32_t>(j));
         }
     }
-    const auto a = static_cast<std::int32_t>(admissible.size());
+    a = static_cast<std::int32_t>(admissible.size());
     if (a == 0) {
         ++seen.none;
         return -1;
@@ -253,7 +276,133 @@ std::int32_t expected_move(Moves& seen, const GridClimber::Options& o, const Gri
     if (tied > 1) {
         ++seen.ties;
     }
+    sampled = true;
     return best;
+}
+
+// What the replay saw of local minima.
+struct Minima {
+    std::int64_t bumps = 0;
+    std::int64_t smooths = 0;
+    std::int64_t escapes = 0;    // minima that took an escape move
+    std::int64_t reversals = 0;  // escape candidates skipped as the last move's reversal
+    std::int64_t exits = 0;      // climbers finished past `minima_for_exit`
+    std::int64_t feasible = 0;   // climbers finished at a feasible point
+};
+
+// One climber as the host replays it: its point and weights, and the
+// counters `stats` reports.
+struct Replay {
+    std::vector<double> x;
+    std::vector<std::int32_t> left, right;
+    std::int32_t last_col = -1;
+    std::int32_t last_dir = 0;
+    std::int32_t move = -1;
+    std::uint64_t steps = 0;
+    std::uint64_t effort = 0;
+    std::uint64_t minima = 0;
+    std::uint64_t since = 0;
+    std::int64_t min_violated = 0;
+    bool finished = false;
+};
+
+std::uint64_t row_length(const gpu_fj::GridModel::Arrays& a, std::int32_t r) {
+    return static_cast<std::uint64_t>(a.row_start[r + 1] - a.row_start[r]);
+}
+
+// Climber `climber`'s step `step` from state `st`, replayed on `rep`
+// independently of the kernels: the selection, and at a local minimum the
+// weights (sections 6 and 9 of the design note) and the escape move; the
+// move, and the effort of each.  The feasibility check is the caller's.
+void replay_step(Moves& moves, Minima& minima, Replay& rep, const gpu_fj::GridModel::Arrays& a,
+                 const gpu_fj::GridModelData& d, const GridClimber::Options& o,
+                 const GridClimber::State& st, std::uint64_t seed, std::int32_t climber) {
+    using gpu_fj::GridDraw;
+    rep.move = -1;
+    if (rep.finished) {
+        return;
+    }
+    const auto draw = [&](GridDraw w) { return gpu_fj::grid_draw(seed, climber, rep.steps, w); };
+    bool sampled = false;
+    std::int32_t admissible = 0;
+    std::int32_t j = expected_move(moves, o, st, seed, climber, rep.steps, sampled, admissible);
+    double value = j >= 0 ? st.cand_value[j] : 0.0;
+    if (sampled) {
+        rep.effort += static_cast<std::uint64_t>(std::min(25, admissible));
+    }
+    if (j < 0) {
+        const double tol = d.violation_tol;
+        std::vector<std::int32_t> rows;  // violated, in row order
+        for (std::int32_t r = 0; r < d.nrow; ++r) {
+            if (st.violated_bit[r] != 0) {
+                rows.push_back(r);
+            }
+        }
+        if (gpu_fj::grid_uniform(draw(GridDraw::kSmooth)) < o.weight_smoothing_probability) {
+            ++minima.smooths;
+            for (std::int32_t r = 0; r < d.nrow; ++r) {
+                if (st.violated_bit[r] == 0 && (rep.left[r] > 0 || rep.right[r] > 0)) {
+                    rep.left[r] = std::max(rep.left[r] - 1, 0);
+                    rep.right[r] = std::max(rep.right[r] - 1, 0);
+                    rep.effort += row_length(a, r);
+                }
+            }
+        } else {
+            ++minima.bumps;
+            for (const std::int32_t r : rows) {
+                std::int32_t& w = st.lhs[r] > a.row_upper[r] + tol ? rep.right[r] : rep.left[r];
+                w = w == std::numeric_limits<std::int32_t>::max() ? w : w + 1;
+                rep.effort += row_length(a, r);
+            }
+        }
+        if (!rows.empty()) {
+            const auto count = static_cast<std::int32_t>(rows.size());
+            const std::int32_t r = rows[gpu_fj::grid_below(draw(GridDraw::kEscapeRow), count)];
+            Score best{kNoMove, kNoMove};
+            for (std::int32_t q = a.row_start[r]; q < a.row_start[r + 1]; ++q) {
+                const std::int32_t c = a.row_index[q];
+                const double v = mtm(a, d, st.lhs[r], a.row_lower[r], a.row_upper[r],
+                                     1.0 / a.row_value[q], c, st.x[c]);
+                const double delta = v - st.x[c];
+                if (delta == 0.0) {
+                    continue;
+                }
+                if (c == rep.last_col && (delta > 0.0 ? 1 : -1) != rep.last_dir) {
+                    ++minima.reversals;
+                    continue;
+                }
+                const Score s = score_move(a, d, st.lhs, rep.left, rep.right, c, delta);
+                // Ties to the later cell: `>=` as the row is walked forwards.
+                if (s.base > best.base || (s.base == best.base && s.bonus >= best.bonus)) {
+                    best = s;
+                    j = c;
+                    value = v;
+                }
+            }
+            if (j >= 0) {
+                ++minima.escapes;
+            }
+        }
+        ++rep.minima;
+        ++rep.since;
+        if (std::cmp_greater(rep.since, o.minima_for_exit)) {
+            rep.finished = true;
+            ++minima.exits;
+        }
+    }
+    if (j >= 0) {
+        for (std::int32_t p = a.col_start[j]; p < a.col_start[j + 1]; ++p) {
+            const std::int32_t r = a.col_row[p];
+            const std::uint64_t sides =
+                (std::isfinite(a.row_upper[r]) ? 1 : 0) + (std::isfinite(a.row_lower[r]) ? 1 : 0);
+            rep.effort += sides * (row_length(a, r) + 1);
+        }
+        rep.last_dir = value > rep.x[j] ? 1 : -1;
+        rep.last_col = j;
+        rep.x[j] = value;
+    }
+    rep.move = j;
+    ++rep.steps;
 }
 
 }  // namespace
@@ -293,7 +442,22 @@ TEST_CASE("gpu_fj: a seeded grid climber's state matches a host recomputation", 
                 REQUIRE(climber->read_state(k, st, error));
                 REQUIRE(st.x == start);
                 REQUIRE(st.last_move == -1);
-                require_state(seen, a, d, st, options.initial_weight, true);
+                const std::vector<std::int32_t> w(static_cast<std::size_t>(d.nrow),
+                                                  options.initial_weight);
+                require_state(seen, a, d, st, w, w, true);
+                GridClimber::Stats stats;
+                REQUIRE(climber->stats(k, stats, error));
+                REQUIRE(stats.steps == 0);
+                REQUIRE(stats.effort == 2 * static_cast<std::uint64_t>(d.nnz));
+                REQUIRE(stats.minima == 0);
+                REQUIRE(stats.improvements == 0);
+                REQUIRE(stats.best_objective == std::numeric_limits<double>::infinity());
+                REQUIRE(std::cmp_equal(stats.violated_rows, st.violated.size()));
+                REQUIRE(stats.min_violated_rows == stats.violated_rows);
+                REQUIRE_FALSE(stats.finished);
+                std::vector<double> best{1.0};
+                REQUIRE(climber->read_best(k, best, error));
+                REQUIRE(best.empty());
             }
         }
         GridClimber::State st;
@@ -309,6 +473,7 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
     constexpr std::uint64_t kSteps = 40;
     Seen seen;
     Moves moves;
+    Minima minima;
     for (const char* instance : gpu_test::kInstances) {
         INFO(instance);
         Highs highs;
@@ -325,6 +490,9 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
             options.random_pick_probability = 0.2;
             options.no_move_probability = 0.5;
             options.lhs_refresh_period = 9;
+            // And the minimum's two weight rules and its exit.
+            options.weight_smoothing_probability = 0.3;
+            options.minima_for_exit = 12;
             const auto model =
                 build_model(d, options, related ? std::numeric_limits<std::uint64_t>::max() : 0);
             REQUIRE(model->has_related_table() == related);
@@ -338,31 +506,73 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
             const std::vector<std::vector<double>> starts = {gpu_test::bound_start(d),
                                                              gpu_test::interior_start(d)};
             std::vector<GridClimber::State> before(2);
+            std::vector<Replay> rep(2);
+            std::vector<std::vector<long double>> moved(
+                2, std::vector<long double>(static_cast<std::size_t>(d.nrow), 0.0L));
             for (std::int32_t k = 0; k < 2; ++k) {
                 REQUIRE(climber->seed(k, starts[k], seeds[k], false, error));
                 REQUIRE(climber->read_state(k, before[k], error));
+                rep[k].x = starts[k];
+                rep[k].left.assign(static_cast<std::size_t>(d.nrow), options.initial_weight);
+                rep[k].right = rep[k].left;
+                rep[k].effort = 2 * static_cast<std::uint64_t>(d.nnz);
+                rep[k].min_violated = static_cast<std::int64_t>(before[k].violated.size());
             }
             for (std::uint64_t step = 0; step < kSteps; ++step) {
                 INFO("step " << step);
-                std::vector<std::int32_t> want(2);
+                std::vector<bool> active(2);
                 for (std::int32_t k = 0; k < 2; ++k) {
-                    want[k] = expected_move(moves, options, before[k], seeds[k], k, step);
+                    active[k] = !rep[k].finished;
+                    replay_step(moves, minima, rep[k], a, d, options, before[k], seeds[k], k);
                 }
                 REQUIRE(climber->run(1, error));
                 for (std::int32_t k = 0; k < 2; ++k) {
                     INFO("climber " << k);
+                    Replay& r = rep[k];
                     GridClimber::State st;
                     REQUIRE(climber->read_state(k, st, error));
-                    REQUIRE(st.last_move == want[k]);
-                    // The moved column takes its candidate's value exactly.
-                    std::vector<double> x = before[k].x;
-                    if (const std::int32_t j = want[k]; j >= 0) {
-                        x[j] = before[k].cand_value[j];
-                    }
-                    REQUIRE(st.x == x);
+                    REQUIRE(st.last_move == r.move);
+                    // A moved column takes its candidate's (or its escape's)
+                    // value exactly.
+                    REQUIRE(st.x == r.x);
+                    // The device counts host-side steps for the recompute,
+                    // a finished climber's included.
                     const bool recomputed =
                         (step + 1) % static_cast<std::uint64_t>(options.lhs_refresh_period) == 0;
-                    require_state(seen, a, d, st, options.initial_weight, recomputed);
+                    std::vector<long double>& mv = moved[k];
+                    if (recomputed) {
+                        std::ranges::fill(mv, 0.0L);
+                    } else if (const std::int32_t j = r.move; j >= 0) {
+                        const long double delta = static_cast<long double>(r.x[j]) - before[k].x[j];
+                        for (std::int32_t p = a.col_start[j]; p < a.col_start[j + 1]; ++p) {
+                            mv[a.col_row[p]] += std::fabs(a.col_value[p] * delta);
+                        }
+                    }
+                    require_state(seen, a, d, st, r.left, r.right, recomputed, mv);
+                    // Feasibility mode finishes at a feasible point; the
+                    // first since the seed beats the +inf target.
+                    GridClimber::Stats stats;
+                    REQUIRE(climber->stats(k, stats, error));
+                    if (!r.finished && st.violated.empty()) {
+                        r.finished = true;
+                        r.since = 0;
+                        ++minima.feasible;
+                    }
+                    if (active[k]) {
+                        r.min_violated = std::min<std::int64_t>(
+                            r.min_violated, static_cast<std::int64_t>(st.violated.size()));
+                    }
+                    REQUIRE(stats.improvements == (st.violated.empty() ? 1U : 0U));
+                    REQUIRE(stats.steps == r.steps);
+                    REQUIRE(stats.effort == r.effort);
+                    REQUIRE(stats.minima == r.minima);
+                    REQUIRE(stats.minima_since_improvement == r.since);
+                    REQUIRE(stats.finished == r.finished);
+                    REQUIRE(std::cmp_equal(stats.violated_rows, st.violated.size()));
+                    REQUIRE(stats.min_violated_rows == r.min_violated);
+                    std::vector<double> best;
+                    REQUIRE(climber->read_best(k, best, error));
+                    REQUIRE(best == (st.violated.empty() ? st.x : std::vector<double>{}));
                     before[k] = std::move(st);
                 }
             }
@@ -377,6 +587,11 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
     REQUIRE(moves.argmax > 0);
     REQUIRE(moves.ties > 0);
     REQUIRE(moves.wrapped > 0);
+    REQUIRE(minima.bumps > 0);
+    REQUIRE(minima.smooths > 0);
+    REQUIRE(minima.escapes > 0);
+    REQUIRE(minima.reversals > 0);
+    REQUIRE(minima.exits > 0);
 }
 
 TEST_CASE("gpu_fj: a grid climber is refused when misused or when it does not fit", "[gpu]") {
@@ -410,6 +625,8 @@ TEST_CASE("gpu_fj: a grid climber is refused when misused or when it does not fi
         [](GridClimber::Options& o) {
             o.random_pick_probability = std::numeric_limits<double>::quiet_NaN();
         },
+        [](GridClimber::Options& o) { o.weight_smoothing_probability = 1.5; },
+        [](GridClimber::Options& o) { o.minima_for_exit = -1; },
     };
     for (std::size_t i = 0; i < bad.size(); ++i) {
         INFO("bad option " << i);
@@ -429,8 +646,187 @@ TEST_CASE("gpu_fj: a grid climber is refused when misused or when it does not fi
     REQUIRE_FALSE(climber->seed(0, std::vector<double>(start.size() + 1), 0, false, error));
     GridClimber::State st;
     REQUIRE_FALSE(climber->read_state(-1, st, error));
+    GridClimber::Stats stats;
+    REQUIRE_FALSE(climber->stats(0, stats, error));
+    REQUIRE(error == "grid climber: stats and read_best take a seeded climber");
+    std::vector<double> best;
+    REQUIRE_FALSE(climber->read_best(1, best, error));
     REQUIRE_FALSE(climber->launch(1, error));
     REQUIRE(error == gpu_fj::kGridNotYet);
+}
+
+namespace {
+
+void require_same(const GridClimber::State& a, const GridClimber::State& b) {
+    REQUIRE(a.last_move == b.last_move);
+    REQUIRE(a.x == b.x);
+    REQUIRE(a.cand_value == b.cand_value);
+    REQUIRE(a.cand_base == b.cand_base);
+    REQUIRE(a.cand_bonus == b.cand_bonus);
+    REQUIRE(a.refresh == b.refresh);
+    REQUIRE(a.lhs == b.lhs);
+    REQUIRE(a.lhs_comp == b.lhs_comp);
+    REQUIRE(a.weight_left == b.weight_left);
+    REQUIRE(a.weight_right == b.weight_right);
+    REQUIRE(a.violated == b.violated);
+    REQUIRE(a.violated_pos == b.violated_pos);
+    REQUIRE(a.violated_bit == b.violated_bit);
+}
+
+void require_same(const GridClimber::Stats& a, const GridClimber::Stats& b) {
+    REQUIRE(a.steps == b.steps);
+    REQUIRE(a.effort == b.effort);
+    REQUIRE(a.minima == b.minima);
+    REQUIRE(a.minima_since_improvement == b.minima_since_improvement);
+    REQUIRE(a.improvements == b.improvements);
+    REQUIRE(std::bit_cast<std::uint64_t>(a.best_objective) ==
+            std::bit_cast<std::uint64_t>(b.best_objective));
+    REQUIRE(a.violated_rows == b.violated_rows);
+    REQUIRE(a.min_violated_rows == b.min_violated_rows);
+    REQUIRE(a.finished == b.finished);
+}
+
+}  // namespace
+
+// The same seed and the same sequence of `run` calls give the same state,
+// bit for bit, on one GPU (the design note on #315, section 8): a climber
+// seeded again from the same point and seed, its weights reset, beside a
+// differently seeded neighbour, and run in other `run` sizes, is where it
+// was at every chunk's end.
+TEST_CASE("gpu_fj: a grid climber's seed reproduces bit for bit", "[gpu]") {
+    constexpr std::uint64_t kChunk = 150;
+    constexpr int kChunks = 4;
+    for (const char* instance : gpu_test::kInstances) {
+        INFO(instance);
+        Highs highs;
+        gpu_test::read(highs, instance);
+        const Setup s(highs.getLp(), highs.getOptions().log_options);
+        const gpu_fj::GridHostModel host(s.problem);
+        const gpu_fj::GridModelData d = host.data();
+        GridClimber::Options options = feasibility(2);
+        options.weight_smoothing_probability = 0.05;
+        options.lhs_refresh_period = 70;
+        const auto model = build_model(d, options);
+        std::string error;
+        auto climber = GridClimber::create(*model, options, error);
+        INFO(error);
+        REQUIRE(climber != nullptr);
+        const std::vector<double> start = gpu_test::interior_start(d);
+        std::vector<GridClimber::State> states;
+        std::vector<GridClimber::Stats> stats;
+        for (int pass = 0; pass < 2; ++pass) {
+            INFO("pass " << pass);
+            // Climber 1 carries the other pass's seed, so the passes differ
+            // in what shares the device with climber 0.
+            REQUIRE(climber->seed(0, start, 99, false, error));
+            REQUIRE(climber->seed(1, gpu_test::bound_start(d), 5 + pass, false, error));
+            for (int chunk = 0; chunk < kChunks; ++chunk) {
+                INFO("chunk " << chunk);
+                if (pass == 0) {
+                    REQUIRE(climber->run(kChunk, error));
+                } else {
+                    REQUIRE(climber->run(kChunk / 3, error));
+                    REQUIRE(climber->run(kChunk - (kChunk / 3), error));
+                }
+                GridClimber::State st;
+                GridClimber::Stats sts;
+                REQUIRE(climber->read_state(0, st, error));
+                REQUIRE(climber->stats(0, sts, error));
+                if (pass == 0) {
+                    states.push_back(std::move(st));
+                    stats.push_back(sts);
+                } else {
+                    require_same(st, states[chunk]);
+                    require_same(sts, stats[chunk]);
+                }
+            }
+        }
+        REQUIRE(stats.back().steps > 0);
+    }
+}
+
+// The incremental LHS, Kahan-compensated, drifts by no more than the
+// state check's tolerance over 10^5 steps with no recompute: on gesa2 with
+// one row no point satisfies, so the climber never finishes.
+TEST_CASE("gpu_fj: a grid climber's LHS does not drift over 10^5 steps", "[gpu]") {
+    constexpr std::uint64_t kSteps = 100000;
+    Highs highs;
+    gpu_test::read(highs, "gesa2.mps");
+    const HighsLp& lp = highs.getLp();
+    std::int32_t col = 0;
+    while (!std::isfinite(lp.col_upper_[col])) {
+        ++col;
+    }
+    const double one = 1.0;
+    REQUIRE(highs.addRow(lp.col_upper_[col] + 1.0, kHighsInf, 1, &col, &one) == HighsStatus::kOk);
+    const Setup s(highs.getLp(), highs.getOptions().log_options);
+    const gpu_fj::GridHostModel host(s.problem);
+    const gpu_fj::GridModelData d = host.data();
+    GridClimber::Options options = feasibility();
+    options.lhs_refresh_period = 2 * kSteps;
+    options.minima_for_exit = std::numeric_limits<std::int64_t>::max();
+    const auto model = build_model(d, options);
+    gpu_fj::GridModel::Arrays a;
+    std::string error;
+    REQUIRE(model->download(a, error));
+    auto climber = GridClimber::create(*model, options, error);
+    INFO(error);
+    REQUIRE(climber != nullptr);
+    REQUIRE(climber->seed(0, gpu_test::interior_start(d), 3, false, error));
+    REQUIRE(climber->run(kSteps, error));
+    GridClimber::Stats stats;
+    REQUIRE(climber->stats(0, stats, error));
+    REQUIRE(stats.steps == kSteps);
+    REQUIRE_FALSE(stats.finished);
+    REQUIRE(stats.minima > 0);
+    REQUIRE(stats.violated_rows > 0);
+    GridClimber::State st;
+    REQUIRE(climber->read_state(0, st, error));
+    Seen seen;
+    require_state(seen, a, d, st, st.weight_left, st.weight_right, false);
+}
+
+// The climber finds a feasible point on the presolved bundled MIPs the old
+// climber's test solves, from FJ's own start, one climber with no restart,
+// within that test's effort cap; the best point is that feasible point.
+TEST_CASE("gpu_fj: a grid climber finds a feasible point on presolved bundled MIPs", "[gpu]") {
+    constexpr std::uint64_t kChunk = 500;
+    for (const char* instance : {"egout.mps", "bell5.mps", "lseu.mps", "gt2.mps"}) {
+        INFO(instance);
+        Highs highs;
+        gpu_test::read(highs, instance);
+        REQUIRE(highs.presolve() == HighsStatus::kOk);
+        const HighsLp lp = highs.getPresolvedLp();
+        const Setup s(lp, highs.getOptions().log_options);
+        const gpu_fj::GridHostModel host(s.problem);
+        const gpu_fj::GridModelData d = host.data();
+        const GridClimber::Options options = feasibility();
+        const auto model = build_model(d, options);
+        std::string error;
+        auto climber = GridClimber::create(*model, options, error);
+        INFO(error);
+        REQUIRE(climber != nullptr);
+        REQUIRE(climber->seed(0, gpu_test::bound_start(d), 0, false, error));
+        // SCIP's 128 x nnz, as the old climber's test.
+        const std::uint64_t cap = 128 * static_cast<std::uint64_t>(d.nnz);
+        GridClimber::Stats stats;
+        do {
+            REQUIRE(climber->run(kChunk, error));
+            REQUIRE(climber->stats(0, stats, error));
+        } while (!stats.finished && stats.effort < cap);
+        INFO("steps " << stats.steps << ", minima " << stats.minima << ", effort " << stats.effort);
+        REQUIRE(stats.improvements == 1);
+        REQUIRE(stats.violated_rows == 0);
+        REQUIRE(stats.min_violated_rows == 0);
+        std::vector<double> best;
+        REQUIRE(climber->read_best(0, best, error));
+        REQUIRE(core_test::is_feasible(lp, best));
+        double objective = 0.0;
+        for (std::int32_t j = 0; j < d.ncol; ++j) {
+            objective += lp.col_cost_[j] * best[j];
+        }
+        REQUIRE(std::fabs(objective - stats.best_objective) <= 1e-9 * (1.0 + std::fabs(objective)));
+    }
 }
 
 #endif  // MIP_HEURISTICS_HAS_GPU_FJ

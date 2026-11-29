@@ -3865,13 +3865,15 @@ must move with them on a HiGHS bump.
 
 - **File**: `src/gpu/grid_climber.cu`
 - **Default**: `64`
-- **Meaning**: the grid climber's selection scan (`select_block`) and its
-  related-column marking (`mark_related`) each run this many blocks of 256
-  threads per climber, grid-striding over the scanned admissible columns or
-  the moved column's related cells; `select_reduce` then reduces the
-  blocks' best keys in one block, so it is at most 256. Moves no result:
-  the argmax ties to the larger column, a total order any reduction finds.
-  A starting point for #322's load balancing.
+- **Meaning**: the grid climber's selection scan (`select_block`), its
+  related-column marking (`mark_related`), a local minimum's weight change
+  (`minimum_weights`) and its escape's scoring (`escape_block`) each run
+  this many blocks of 256 threads per climber, grid-striding over the
+  scanned admissible columns, the moved column's related cells, the rows,
+  or the escape row's columns; `select_reduce` and `escape_reduce` then
+  reduce the blocks' best keys in one block, so it is at most 256. Moves no
+  result: each argmax ties to the larger column (or later cell), a total
+  order any reduction finds. A starting point for #322's load balancing.
 
 ### `kRefreshBlocks` — blocks per climber in a grid step's candidate refresh
 
