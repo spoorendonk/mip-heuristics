@@ -2555,6 +2555,9 @@ std::unique_ptr<GridClimber> GridClimber::create(const GridModel& model, const O
     auto impl = std::make_unique<Impl>();
     impl->model = &m;
     impl->options = options;
+    // Resolved once: below the threshold the block path is the faster one.
+    impl->options.load_balance =
+        options.load_balance && model.max_degree() >= options.load_balance_min_degree;
     if (!impl->allocate(error)) {
         return nullptr;
     }

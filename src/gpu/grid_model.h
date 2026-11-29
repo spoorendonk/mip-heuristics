@@ -64,6 +64,8 @@ public:
     [[nodiscard]] std::int32_t ncol() const;
     [[nodiscard]] std::int32_t nrow() const;
     [[nodiscard]] std::int64_t nnz() const;
+    // The most nonzeros of any column; 0 without columns.
+    [[nodiscard]] std::int32_t max_degree() const;
 
     // The related-variable table: column `v`'s related columns are those
     // sharing a row with it, `v` itself included when it has a nonzero,

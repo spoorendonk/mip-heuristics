@@ -59,6 +59,7 @@ struct GridModel::Impl {
     DeviceBuffer<double> row_value, col_value, row_lower, row_upper, col_lower, col_upper, col_cost;
     DeviceBuffer<double> cell_lower, cell_upper, cell_inverse;
     DeviceBuffer<std::uint8_t> col_is_int, col_is_bin;
+    std::int32_t max_degree = 0;
     std::int64_t related_cells = 0;
     double related_seconds = 0.0;
     std::int64_t related_slices = 0;

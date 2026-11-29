@@ -1655,6 +1655,58 @@ TEST_CASE("gpu_fj: throughput and quality of the grid climber against a CPU FjWo
     }
 }
 
+// #322: the grid climber's steps/s with its refresh load-balanced and
+// without, each driven as `grid_run` drives it, on each listed model
+// presolved as FJ's dispatch sees it.  The two take the same steps bit for
+// bit (the `[gpu]` test), so only speed tells them apart.  Hidden: run it by
+// hand from a directory holding `grid_lb_bench.txt` (`read_bench_input`'s
+// format), three repeats of each arm.  One CSV line per instance, arm and
+// repeat.
+TEST_CASE("gpu_fj: the grid climber's steps/s with and without load balancing",
+          "[.grid_lb_bench]") {
+    constexpr int kRepeats = 3;
+    constexpr double kWarmUpSeconds = 0.2;
+    const BenchInput input = read_bench_input("grid_lb_bench.txt");
+    std::string error;
+    REQUIRE(gpu_fj::init_context_seconds(error) >= 0.0);
+    std::printf("instance,ncol,nrow,nnz,max_degree,load_balance,repeat,steps_per_s,seeds\n");
+    for (const std::string& path : input.paths) {
+        INFO(path);
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        REQUIRE(highs.readModel(path) == HighsStatus::kOk);
+        REQUIRE(highs.presolve() == HighsStatus::kOk);
+        const HighsLp lp = highs.getPresolvedLp();
+        const Setup s(lp, highs.getOptions().log_options);
+        const gpu_fj::GridHostModel host(s.problem);
+        REQUIRE(host.legal_bounds());
+        const gpu_fj::GridModelData d = host.data();
+        std::int32_t max_degree = 0;
+        for (std::int32_t j = 0; j < d.ncol; ++j) {
+            max_degree = std::max(max_degree, d.col_start[j + 1] - d.col_start[j]);
+        }
+        const std::string name = path.substr(path.find_last_of('/') + 1);
+        for (const bool balance : {false, true}) {
+            gpu_fj::GridClimber::Options options;
+            options.load_balance = balance;
+            options.load_balance_min_degree = 0;
+            static_cast<void>(grid_run(s.problem, options, kWarmUpSeconds, false));
+        }
+        for (int repeat = 0; repeat < kRepeats; ++repeat) {
+            for (const bool balance : {false, true}) {
+                gpu_fj::GridClimber::Options options;
+                options.load_balance = balance;
+                options.load_balance_min_degree = 0;  // the threshold is what this measures
+                const BenchRun r = grid_run(s.problem, options, input.seconds);
+                std::printf("%s,%d,%d,%lld,%d,%d,%d,%.6g,%llu\n", name.c_str(), d.ncol, d.nrow,
+                            static_cast<long long>(d.nnz), max_degree, balance ? 1 : 0, repeat,
+                            r.steps_per_s, static_cast<unsigned long long>(r.seeds));
+                std::fflush(stdout);
+            }
+        }
+    }
+}
+
 namespace {
 
 // Whether today's race would get its `default_climbers()` batch onto the

@@ -1182,6 +1182,7 @@ TEST_CASE("gpu_fj: a grid climber's objective mode scores, weighs and improves",
             GridClimber::Options o = feasibility();
             o.objective = true;
             o.load_balance = balance;
+            o.load_balance_min_degree = 0;
             o.weight_smoothing_probability = 0.0;
             o.lhs_refresh_period = 9;
             auto climber = GridClimber::create(*model, o, error);
@@ -1668,11 +1669,19 @@ TEST_CASE("gpu_fj: a grid climber's load-balanced refresh takes the block path's
         options.weight_smoothing_probability = 0.05;
         options.lhs_refresh_period = 70;
         const auto model = build_model(d, options);
+        std::int32_t max_degree = 0;
+        for (std::int32_t j = 0; j < d.ncol; ++j) {
+            max_degree = std::max(max_degree, d.col_start[j + 1] - d.col_start[j]);
+        }
+        CHECK(model->max_degree() == max_degree);
         std::string error;
         auto block = GridClimber::create(*model, options, error);
         INFO(error);
         REQUIRE(block != nullptr);
         options.load_balance = true;
+        // These models are far below the threshold, which would take the
+        // block path again.
+        options.load_balance_min_degree = 0;
         auto balanced = GridClimber::create(*model, options, error);
         INFO(error);
         REQUIRE(balanced != nullptr);

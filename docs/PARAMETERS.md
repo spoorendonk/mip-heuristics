@@ -4173,6 +4173,22 @@ must move with them on a HiGHS bump.
   since each column's refresh and each row's sum is independent, and a
   load-balanced score is an exact integer sum in any order.
 
+### `kGridLoadBalanceMinDegree` — the longest column from which the grid refresh is load-balanced
+
+- **File**: `src/gpu/grid_climber.h` (the default of
+  `GridClimber::Options::load_balance_min_degree`)
+- **Default**: `4096` nonzeros
+- **Meaning**: with `Options::load_balance` (#322, off by default),
+  `GridClimber::create` takes the load-balanced refresh only on a model whose
+  longest column (`GridModel::max_degree`) has at least this many nonzeros,
+  else the block per column. Measured on the RTX 5070 Ti over #278's six
+  instances (steps/s, three 5 s repeats): the balanced refresh lost 3-25%
+  up to a longest column of 1114 (atlanta-ip, -8%) and gained 1.51x at 12288
+  (chromaticindex1024-7). The value sits between the two, a range no
+  instance tested; its fixed cost is mostly launches, so a cheaper periodic
+  refresh would move it down. Moves no result: both paths take the same
+  steps bit for bit.
+
 ### `kReplaysInFlight` — CUDA graph replays a grid launch keeps queued
 
 - **File**: `src/gpu/grid_climber.cu`

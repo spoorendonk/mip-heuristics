@@ -205,6 +205,12 @@ struct GridTabuRule {
     }
 };
 
+// The longest column, in nonzeros, from which `Options::load_balance` takes
+// the load-balanced refresh (#322).  On the RTX 5070 Ti it lost 8% at a
+// longest column of 1114 (atlanta-ip) and gained 1.5x at 12288
+// (chromaticindex1024-7); this sits between them, the range untested.
+inline constexpr std::int32_t kGridLoadBalanceMinDegree = 4096;
+
 class GridClimber {
 public:
     // The climber's settings.  The defaults are cuOpt's code defaults
@@ -285,9 +291,12 @@ public:
         // candidate's column cut into 32-cell slices, a warp's work item
         // each, the flips and the MTM values scored on two streams, rather
         // than a block per column.  The same steps bit for bit, so only
-        // speed tells them apart.  Off until #322's measurement sets the
-        // model size above which it pays.
+        // speed tells them apart.  Taken only on a model whose longest
+        // column has at least `load_balance_min_degree` nonzeros
+        // (`GridModel::max_degree`), below which the block per column is
+        // faster (#322's measurement).  Off until a race turns it on.
         bool load_balance = false;
+        std::int32_t load_balance_min_degree = kGridLoadBalanceMinDegree;
     };
 
     // The device bytes a model of `ncol` columns, `nrow` rows and `nnz`

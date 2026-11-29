@@ -535,6 +535,9 @@ std::unique_ptr<GridModel> GridModel::build(const GridModelData& host,
         return nullptr;
     }
     model_builds().fetch_add(1, std::memory_order_relaxed);
+    for (std::size_t j = 0; j < ncol; ++j) {
+        impl->max_degree = std::max(impl->max_degree, host.col_start[j + 1] - host.col_start[j]);
+    }
     GridModelView& view = impl->view;
     view = GridModelView{
         .equality_tol = host.equality_tol,
@@ -618,6 +621,9 @@ std::int32_t GridModel::nrow() const {
 }
 std::int64_t GridModel::nnz() const {
     return impl_->view.nnz;
+}
+std::int32_t GridModel::max_degree() const {
+    return impl_->max_degree;
 }
 bool GridModel::has_related_table() const {
     return impl_->view.rel_start != nullptr;
