@@ -1220,6 +1220,79 @@ TEST_CASE("cuOpt pump: a failed rounding reaches FJ once its credit is due",
     CHECK(worker.cuopt_alpha_for_test() == pump::cuopt::kAlphaInit);
 }
 
+// The objective cut in the pump's FJ (#413), driven through the failed-rounding
+// FJ, which shares `run_cuopt_fj` and its FJ with the cycle escape.  On the
+// parity model at cost 1 every feasible point has `c.x = 1`, and an offset of
+// 2 checks that FJ's cutoff carries it.
+TEST_CASE("cuOpt pump: the pump's FJ meets the objective cut", "[scylla][cuopt][pump][cut]") {
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    auto mipsolver = bare_mipsolver_on_parity(highs, cb, /*rhs=*/2.0, /*cost=*/1.0);
+    CscMatrix csc;
+    ProblemView problem = make_problem(*mipsolver, csc);
+    problem.offset = 2.0;
+    ExecutionContext exec = make_exec(*mipsolver);
+    std::vector<std::vector<HighsInt>> var_orders;
+    var_orders.reserve(kNumFprConfigs);
+    Rng order_rng(11);
+    for (int i = 0; i < kNumFprConfigs; ++i) {
+        var_orders.push_back(
+            compute_var_order(*mipsolver, kFprConfigs[i].strat.var_strategy, order_rng, nullptr));
+    }
+    ContestedPdlp pdlp(*mipsolver, /*pdlp_iter_cap=*/1000, /*aux_distance=*/true,
+                       /*objective_cut=*/true);
+    REQUIRE(pdlp.initialized());
+    // A round worth ten FJ periods at the ratio, so each call below runs FJ.
+    const auto due = static_cast<size_t>(10.0 * static_cast<double>(kFjCallbackEffort) /
+                                         pump::cuopt::kFailedRoundingFjRatio);
+    const auto make_worker = [&](SolutionSink& sink) {
+        return std::make_unique<ScyllaWorker>(
+            /*cuopt=*/true, problem, exec, pdlp, sink, var_orders, size_t{1} << 24,
+            std::numeric_limits<size_t>::max(), /*seed=*/7, 0, /*pdlp_sharers=*/1,
+            WorkerTrace{0, 0});
+    };
+    const std::vector<double> infeasible = {0.0, 0.0};
+
+    SECTION("built under a finite cut, then moved in place") {
+        SolutionSink sink(mipsolver->model_->integrality_, kSolutionSourceHeuristic);
+        auto worker = make_worker(sink);
+        // Below every feasible point: FJ reports and offers none.
+        worker->set_cut_level_for_test(0.5);
+        std::vector<double> x_hat = infeasible;
+        const AttemptResult below = worker->run_cuopt_failed_rounding_fj(x_hat, due, kNoCap);
+        CHECK(below.effort > 0);
+        CHECK_FALSE(below.found_improvement);
+        CHECK(x_hat == infeasible);
+        CHECK(sink.accepted() == 0);
+        // Above it: the same FJ, its row moved, finds and offers one.
+        worker->set_cut_level_for_test(1.5);
+        const AttemptResult above = worker->run_cuopt_failed_rounding_fj(x_hat, due, kNoCap);
+        CHECK(above.found_improvement);
+        CHECK(x_hat[0] + x_hat[1] == 1.0);
+        CHECK(sink.accepted() == 1);
+        CHECK(sink.best_objective() == Catch::Approx(3.0));
+    }
+    SECTION("built before an incumbent, then under a finite cut") {
+        SolutionSink sink(mipsolver->model_->integrality_, kSolutionSourceHeuristic);
+        auto worker = make_worker(sink);
+        // No cut: FJ finds a point, as it does with the option off.
+        std::vector<double> x_hat = infeasible;
+        REQUIRE(worker->cut_level_for_test() == kHighsInf);
+        CHECK(worker->run_cuopt_failed_rounding_fj(x_hat, due, kNoCap).found_improvement);
+        CHECK(x_hat[0] + x_hat[1] == 1.0);
+        // Under a cut no point meets, FJ from the same start finds none: the
+        // cut reached a worker whose FJ was built without a cutoff row.
+        worker->set_cut_level_for_test(0.5);
+        x_hat = infeasible;
+        const AttemptResult under = worker->run_cuopt_failed_rounding_fj(x_hat, due, kNoCap);
+        CHECK(under.effort > 0);
+        CHECK(x_hat == infeasible);
+        CHECK(sink.accepted() == 1);
+    }
+}
+
 namespace {
 
 // Every offer the sink accepted: objective, point and reported effort.

@@ -5,6 +5,7 @@
 #include "structure.h"
 #include "worker_base.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -76,6 +77,9 @@ public:
     void reset(std::span<const double> start, uint32_t seed, size_t total_budget,
                size_t stale_budget, WorkerTrace trace,
                double cutoff = std::numeric_limits<double>::infinity());
+    // Whether the constructor's `cutoff` was finite: the cutoffs a `reset`
+    // accepts are exactly those of the same finiteness.
+    [[nodiscard]] bool has_finite_cutoff() const { return std::isfinite(cutoff_); }
 
     // Run FJ for up to attempt_budget effort, then pause via callback.
     AttemptResult run_attempt(size_t attempt_budget);

@@ -13,7 +13,9 @@ linked from each entry.
   `c.x <= obj - max(0.1% of |obj|, 1e-7)`, `obj` the incumbent's objective
   less its constant term, relaxed until an incumbent exists and moved down
   as the incumbent improves. A chain whose LP is infeasible under the cut
-  stops; once a zero-cost re-solve confirms it, every chain on that LP does. `log_dev_level=3` logs each level
+  stops; once a zero-cost re-solve confirms it, every chain on that LP does.
+  The cuOpt pump's FJ escape and failed-rounding FJ run under the cut as
+  their cutoff (#413), so what they offer meets it. `log_dev_level=3` logs each level
   and a summary as `[ScyllaCut]` lines. A default run is unchanged.
 
 - **`mip_heuristic_scylla_pdlp_per_worker`** (bool, default `false`; #410,

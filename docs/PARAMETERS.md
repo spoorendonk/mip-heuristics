@@ -1168,7 +1168,9 @@ Three things to carry forward.
   its chain; it records the level as proven only if the same LP under a
   zero cost, which is bounded, also ends that way. A chain whose next cut
   is at or below a proven level stops before solving, so a rebuilt worker
-  retires its slot: the proof reaches every slot on that instance. It
+  retires its slot: the proof reaches every slot on that instance. The
+  pump's FJ (cycle escape, failed-rounding FJ) runs with the cut as its
+  cutoff row (#413). It
   claims nothing to HiGHS. Off, the LP and the draws are today's; the
   charging of a chain's last solve (#412, CHANGELOG) applies either way.
 

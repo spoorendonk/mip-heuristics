@@ -281,11 +281,20 @@ AttemptResult ScyllaWorker::run_cuopt_fj(std::vector<double>& x_hat, size_t budg
     WorkerTrace trace = trace_;
     trace.effort_base = trace_.at(base_.total_effort);
     const auto seed = static_cast<uint32_t>(rng_());
-    if (fj_) {
-        fj_->reset(x_hat, seed, budget, std::numeric_limits<size_t>::max(), trace);
+    // The objective cut (#413): FJ's cutoff row at this round's level, so a
+    // point FJ reports, and offers, meets the cut.  FJ's cutoff carries the
+    // offset and the level does not; `+inf` without a cut, as before.  FJ's
+    // model has its cutoff row from construction or never, so the model is
+    // built once more when the cut first becomes finite, a recorded reading:
+    // the best only falls, so the cut stays finite after that and every
+    // later run moves the row's bound in place.
+    const double cutoff = cut_level_ + problem_.offset;
+    if (fj_ && fj_->has_finite_cutoff() == std::isfinite(cutoff)) {
+        fj_->reset(x_hat, seed, budget, std::numeric_limits<size_t>::max(), trace, cutoff);
     } else {
         fj_ = std::make_unique<FjWorker>(problem_, exec_, sink_, budget,
-                                         std::numeric_limits<size_t>::max(), seed, x_hat, trace);
+                                         std::numeric_limits<size_t>::max(), seed, x_hat, trace,
+                                         cutoff);
     }
     fj_->hold_to_budget(hold_to_budget);
     const AttemptResult result = fj_->run_attempt(budget);

@@ -150,6 +150,9 @@ public:
     // (`+inf`: no cut).  Dispatching-thread-only, like the two above.
     [[nodiscard]] uint64_t cut_improvements() const { return cut_improvements_; }
     [[nodiscard]] double cut_level_for_test() const { return cut_level_; }
+    // Test hook (#413): the level the pump's FJ runs under until the next
+    // round reads it again.
+    void set_cut_level_for_test(double level) { cut_level_ = level; }
     // Test hook (#155): the cycling half of Algorithm 1.1 line 14 has to
     // see a *failed* rounding too -- Sect. 2.3's fix-and-propagate
     // "always produces an integer-feasible, but not necessarily
