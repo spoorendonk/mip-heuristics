@@ -181,6 +181,57 @@ void start_point(const ProblemView& problem, const gpu_fj::GpuFjModel& model, So
     }
 }
 
+// The climbers' finds the pool took, held until a thread with a HiGHS
+// executor hands them to the sink's `on_accept` (#409).  The chain's
+// `IncumbentSink` calls `trySolution` there, whose `addIncumbent` may run a
+// repair LP (`transformNewIntegerFeasibleSolution`, `Highs::run`); that
+// calls `initialize_scheduler`, and the executor handle is `thread_local`,
+// so on the GPU's plain thread it would build a new executor.  A CPU worker
+// releases them between its attempts, so a GPU find reaches HiGHS within one
+// CPU attempt, and the dispatching thread releases the rest after the join.
+// Its `[HeurSol]` line is stamped at the release.
+class HeldFinds {
+public:
+    explicit HeldFinds(SolutionSink& sink) : sink_(sink) {}
+
+    // On the GPU thread: `sink.offer`, with the accepted offer held.
+    SolutionSink::OfferResult offer(double objective, const std::vector<double>& solution,
+                                    const WorkerTrace& trace, size_t effort_at) {
+        const std::scoped_lock lock(held_mutex_);
+        return sink_.offer_held(objective, solution, trace, effort_at, held_);
+    }
+
+    // Hands every held find to `on_accept`, in the order the pool took
+    // them.  With `wait` false a call returns at once while another releases;
+    // with it true it waits for that one.  On a thread with a HiGHS executor.
+    void release(bool wait) {
+        std::unique_lock release_lock(release_mutex_, std::defer_lock);
+        if (wait) {
+            release_lock.lock();
+        } else if (!release_lock.try_lock()) {
+            return;
+        }
+        // Cleared first, so a release a throw cut short is not swapped back.
+        releasing_.clear();
+        {
+            const std::scoped_lock lock(held_mutex_);
+            releasing_.swap(held_);
+        }
+        for (const SolutionSink::Held& find : releasing_) {
+            sink_.release(find);
+        }
+    }
+
+private:
+    SolutionSink& sink_;
+    // Serialises `release`, so finds go out in order; held first, then
+    // `held_mutex_`, never the other way.
+    std::mutex release_mutex_;
+    std::mutex held_mutex_;
+    std::vector<SolutionSink::Held> held_;       // guarded by `held_mutex_`
+    std::vector<SolutionSink::Held> releasing_;  // guarded by `release_mutex_`
+};
+
 struct Climb {
     size_t effort = 0;
     std::string error;  // empty unless the GPU side failed
@@ -189,19 +240,21 @@ struct Climb {
 };
 
 // The GPU thread's whole run.  It polls only `stop` and the deadline
-// (`past_deadline()`, safe on any thread), offers through the sink, and
-// returns its effort and any CUDA failure rather than throwing.
+// (`past_deadline()`, safe on any thread), offers through `finds`, starts
+// from `sink`'s pool, and returns its effort and any CUDA failure rather
+// than throwing.
 class Climbing {
 public:
     Climbing(gpu_fj::Climber& batch, const gpu_fj::GpuFjModel& model, const ProblemView& problem,
              const HeuristicBudget& budget, const ExecutionContext& exec, SolutionSink& sink,
-             size_t& steps, std::atomic<bool>& found)
+             HeldFinds& finds, size_t& steps, std::atomic<bool>& found)
         : batch_(batch),
           model_(model),
           problem_(problem),
           budget_(budget),
           exec_(exec),
           sink_(sink),
+          finds_(finds),
           steps_(steps),
           found_(found),
           count_(static_cast<size_t>(batch.count())),
@@ -265,7 +318,7 @@ private:
                 // verdict.  The verdict goes to the CPU side's runner-level
                 // gate instead (#309): a find here raises the pool's best,
                 // so no CPU offer moves it until one beats this.
-                if (sink_
+                if (finds_
                         .offer(problem_.offset + chunk.objective, best_, traces_[c],
                                traces_[c].at(chunk.total_effort))
                         .improved_incumbent) {
@@ -290,6 +343,7 @@ private:
     const HeuristicBudget& budget_;
     const ExecutionContext& exec_;
     SolutionSink& sink_;
+    HeldFinds& finds_;
     size_t& steps_;
     std::atomic<bool>& found_;
     size_t count_;
@@ -308,8 +362,8 @@ private:
 // is the caller's, so the count outlives a throw.  `found` is set whenever
 // a climber's offer moves the incumbent.
 Climb climb_on_gpu(const ProblemView& problem, const HeuristicBudget& budget,
-                   const ExecutionContext& exec, SolutionSink& sink, const std::atomic<bool>& stop,
-                   size_t& steps, std::atomic<bool>& found) {
+                   const ExecutionContext& exec, SolutionSink& sink, HeldFinds& finds,
+                   const std::atomic<bool>& stop, size_t& steps, std::atomic<bool>& found) {
     Climb out;
     if (halted(exec, stop)) {
         return out;
@@ -345,7 +399,7 @@ Climb climb_on_gpu(const ProblemView& problem, const HeuristicBudget& budget,
         return out;
     }
     const gpu_fj::GpuFjModel model = gpu.host->pod();
-    Climbing climbing(*gpu.batch, model, problem, budget, exec, sink, steps, found);
+    Climbing climbing(*gpu.batch, model, problem, budget, exec, sink, finds, steps, found);
     return climbing.run(stop);
 }
 
@@ -394,14 +448,18 @@ DispatchOutcome race(const ProblemView& problem, const HeuristicBudget& budget,
     // A GPU find, not yet counted by a CPU attempt as progress for the
     // runner-level patience gate (`fj::run`'s `found_elsewhere`).
     std::atomic<bool> gpu_found{false};
-    const std::function<bool()> found_elsewhere = [&gpu_found] {
+    HeldFinds finds(sink);
+    // Asked on a CPU worker after its attempt, which has an executor: the
+    // GPU's finds go to HiGHS from there.
+    const std::function<bool()> found_elsewhere = [&gpu_found, &finds] {
+        finds.release(false);
         return gpu_found.exchange(false, std::memory_order_relaxed);
     };
     // Nothing the GPU side throws ends the solve: like a CUDA error, it
     // becomes the warning, and FJ's CPU outcome stands.
     std::thread thread([&] {
         try {
-            climb = climb_on_gpu(problem, budget, exec, sink, stop, gpu_steps, gpu_found);
+            climb = climb_on_gpu(problem, budget, exec, sink, finds, stop, gpu_steps, gpu_found);
         } catch (const std::exception& e) {
             climb.error = e.what();
         } catch (...) {
@@ -412,12 +470,15 @@ DispatchOutcome race(const ProblemView& problem, const HeuristicBudget& budget,
     try {
         outcome = run(problem, budget, exec, sink, found_elsewhere);
     } catch (...) {
+        // The finds still held go nowhere: no dispatch catches the throw, so
+        // HiGHS gets it, and a release could be what threw.
         stop.store(true, std::memory_order_relaxed);
         thread.join();
         throw;
     }
     stop.store(true, std::memory_order_relaxed);
     thread.join();
+    finds.release(true);
     if (!climb.error.empty()) {
         warn_gpu_failure(exec.log_options, climb.raced, climb.error);
     }

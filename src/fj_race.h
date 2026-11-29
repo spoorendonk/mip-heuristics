@@ -30,7 +30,10 @@ struct GpuRaceReport {
 // on its own thread while `fj::run` runs unchanged on the dispatching
 // thread, both offering into `sink`.  The GPU thread polls only its own
 // stop flag and the deadline, offers as slots `num_workers + c`, and never
-// reads `mipdata`; when `fj::run` returns it is stopped and joined, and its
+// reads `mipdata`.  Nor does it run `sink`'s `on_accept`, which may call
+// `trySolution` (#409): its accepted finds are held, and a CPU worker hands
+// them on after its next attempt, the dispatching thread the rest after the
+// join.  When `fj::run` returns the GPU thread is stopped and joined, and its
 // effort is added to the outcome, which the dispatcher charges once.  With
 // the option off, or when the GPU side cannot start (it warns, the
 // bench-contract `FeasibilityJump runs on the CPU only`), this is `fj::run`.

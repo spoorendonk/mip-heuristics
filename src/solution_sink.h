@@ -113,6 +113,30 @@ public:
     [[nodiscard]] OfferResult offer(double objective, const std::vector<double>& solution,
                                     const WorkerTrace& trace, size_t effort_at);
 
+    // An accepted offer whose `on_accept` has not run (`offer_held`).
+    struct Held {
+        double objective = 0.0;
+        std::vector<double> solution;
+        int source = 0;
+        WorkerTrace trace;
+        size_t effort_at = 0;
+    };
+
+    // `offer`, with the same verdicts and count, except that an accepted
+    // offer's `on_accept` does not run: the offer is appended to `held`, for
+    // `release` on a thread `on_accept` may run on.  For an offering thread
+    // that must not submit to HiGHS itself: the first dispatch's GPU
+    // climbers, whose plain thread has no HiGHS executor for `trySolution`'s
+    // repair LP (#409).  Thread-safe as `offer` is; `held` is the caller's.
+    [[nodiscard]] OfferResult offer_held(double objective, const std::vector<double>& solution,
+                                         const WorkerTrace& trace, size_t effort_at,
+                                         std::vector<Held>& held);
+
+    // Runs `on_accept` for an offer `offer_held` held.
+    void release(const Held& held) {
+        on_accept(held.objective, held.solution, held.source, held.trace, held.effort_at);
+    }
+
     // Number of offers the pool has accepted since construction.  The
     // `found` field of the `[Heur]` instrumentation line (issue #95) is
     // this counter moving across one heuristic's dispatch; the sink is
@@ -160,5 +184,8 @@ protected:
     int source_;
 
 private:
+    // The pool's verdicts on one offer, counted in `accepted_`.
+    [[nodiscard]] OfferResult admit(double objective, const std::vector<double>& solution);
+
     std::atomic<size_t> accepted_{0};
 };

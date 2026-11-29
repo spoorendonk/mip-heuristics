@@ -23,17 +23,40 @@ SolutionSink::SolutionSink(const std::vector<HighsVarType>& integrality, int sou
 SolutionSink::SolutionSink(std::shared_ptr<SolutionPool> pool, int source)
     : pool_(std::move(pool)), source_(source) {}
 
-SolutionSink::OfferResult SolutionSink::offer(double objective, const std::vector<double>& solution,
-                                              const WorkerTrace& trace, size_t effort_at) {
+SolutionSink::OfferResult SolutionSink::admit(double objective,
+                                              const std::vector<double>& solution) {
     const SolutionPool::AddResult added = pool_->try_add(objective, solution, source_);
-    // `accepted_` and `on_accept` both stay on the admission verdict: they
-    // feed `[Heur] found` and `[HeurSol] accepted`, whose meaning external
-    // tooling depends on.  Only the gates read the other flag.
     if (added.accepted) {
         accepted_.fetch_add(1, std::memory_order_relaxed);
-        on_accept(objective, solution, source_, trace, effort_at);
     }
     return OfferResult{.accepted = added.accepted, .improved_incumbent = added.improved_best};
+}
+
+// `accepted_` and `on_accept` both stay on the admission verdict: they feed
+// `[Heur] found` and `[HeurSol] accepted`, whose meaning external tooling
+// depends on.  Only the gates read the other flag.
+SolutionSink::OfferResult SolutionSink::offer(double objective, const std::vector<double>& solution,
+                                              const WorkerTrace& trace, size_t effort_at) {
+    const OfferResult result = admit(objective, solution);
+    if (result.accepted) {
+        on_accept(objective, solution, source_, trace, effort_at);
+    }
+    return result;
+}
+
+SolutionSink::OfferResult SolutionSink::offer_held(double objective,
+                                                   const std::vector<double>& solution,
+                                                   const WorkerTrace& trace, size_t effort_at,
+                                                   std::vector<Held>& held) {
+    const OfferResult result = admit(objective, solution);
+    if (result.accepted) {
+        held.push_back({.objective = objective,
+                        .solution = solution,
+                        .source = source_,
+                        .trace = trace,
+                        .effort_at = effort_at});
+    }
+    return result;
 }
 
 void SolutionSink::on_accept(double /*objective*/, const std::vector<double>& /*solution*/,

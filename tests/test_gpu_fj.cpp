@@ -20,6 +20,7 @@
 #include "gpu/device_model.h"
 #include "gpu/grid_model.h"
 #include "parallel/HighsParallel.h"
+#include "parallel/HighsTaskExecutor.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1082,6 +1083,63 @@ TEST_CASE("fj_race: a race no climber stepped in reports zero GPU steps", "[gpu]
     fj::wait_gpu_warmup();
     // An absent count reads as 1, so only a reported zero passes.
     REQUIRE(outcome.gpu_steps.value_or(1) == 0);
+}
+
+namespace {
+
+// Records, for each accepted GPU find (slot `num_workers` and up), whether
+// `on_accept` ran on a thread with a HiGHS executor, and stops the race at
+// the first.
+class GpuReleaseSink : public SolutionSink {
+public:
+    GpuReleaseSink(const std::vector<HighsVarType>& integrality, int first_gpu_slot,
+                   std::atomic<bool>& stop)
+        : SolutionSink(integrality, 0), first_gpu_slot_(first_gpu_slot), stop_(stop) {}
+
+    std::atomic<int> released{0};
+    std::atomic<int> without_executor{0};
+
+private:
+    void on_accept(double /*objective*/, const std::vector<double>& /*solution*/, int /*source*/,
+                   const WorkerTrace& trace, size_t /*effort_at*/) override {
+        if (trace.worker < first_gpu_slot_) {
+            return;
+        }
+        if (HighsTaskExecutor::getThisWorkerDeque() == nullptr) {
+            without_executor.fetch_add(1, std::memory_order_relaxed);
+        }
+        released.fetch_add(1, std::memory_order_relaxed);
+        stop_.store(true, std::memory_order_relaxed);
+    }
+
+    int first_gpu_slot_;
+    std::atomic<bool>& stop_;
+};
+
+}  // namespace
+
+// #409: the first-dispatch race's GPU finds reach `on_accept` on a thread
+// with a HiGHS executor, never on the climbers' own plain thread: the chain's
+// `IncumbentSink` calls `trySolution` there, whose repair LP builds an
+// executor on a thread with none.  No clock: the CPU side runs until the
+// first GPU find is released, which stops the race.
+TEST_CASE("fj_race: a GPU find reaches on_accept on a thread with an executor", "[gpu][fj_gpu]") {
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    read(highs, "bell5.mps");
+    Setup s(highs.getLp(), highs.getOptions().log_options);
+    std::atomic<bool> stop{false};
+    s.exec.stop = &stop;
+    HeuristicBudget budget = make_until_stopped_budget(kAttemptBudget, 0);
+    // Finite, so a GPU that never finds ends the test, failing it below.
+    budget.total = kAttemptBudget << 20;
+    budget.fj_gpu = true;
+    GpuReleaseSink sink(*s.problem.integrality, static_cast<int>(s.exec.num_workers), stop);
+    const DispatchOutcome outcome = fj::race(s.problem, budget, s.exec, sink);
+    fj::wait_gpu_warmup();
+    REQUIRE(outcome.gpu_steps.value_or(0) > 0);
+    REQUIRE(sink.released.load() > 0);
+    REQUIRE(sink.without_executor.load() == 0);
 }
 
 // Long-lived mode's race (#340) on a thread of its own, as the owner runs
