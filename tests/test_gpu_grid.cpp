@@ -311,6 +311,20 @@ std::uint64_t row_length(const gpu_fj::GridModel::Arrays& a, std::int32_t r) {
     return static_cast<std::uint64_t>(a.row_start[r + 1] - a.row_start[r]);
 }
 
+std::uint64_t finite_sides(const gpu_fj::GridModel::Arrays& a, std::int32_t r) {
+    return (std::isfinite(a.row_upper[r]) ? 1 : 0) + (std::isfinite(a.row_lower[r]) ? 1 : 0);
+}
+
+// A seed's effort: upstream's `init`, `2 z` on its model of one constraint
+// per finite side.
+std::uint64_t seed_effort(const gpu_fj::GridModel::Arrays& a) {
+    std::uint64_t cells = 0;
+    for (std::int32_t r = 0; r + 1 < static_cast<std::int32_t>(a.row_start.size()); ++r) {
+        cells += 2 * finite_sides(a, r) * row_length(a, r);
+    }
+    return cells;
+}
+
 // Climber `climber`'s step `step` from state `st`, replayed on `rep`
 // independently of the kernels: the selection, and at a local minimum the
 // weights (sections 6 and 9 of the design note) and the escape move; the
@@ -394,9 +408,7 @@ void replay_step(Moves& moves, Minima& minima, Replay& rep, const gpu_fj::GridMo
     if (j >= 0) {
         for (std::int32_t p = a.col_start[j]; p < a.col_start[j + 1]; ++p) {
             const std::int32_t r = a.col_row[p];
-            const std::uint64_t sides =
-                (std::isfinite(a.row_upper[r]) ? 1 : 0) + (std::isfinite(a.row_lower[r]) ? 1 : 0);
-            rep.effort += sides * (row_length(a, r) + 1);
+            rep.effort += finite_sides(a, r) * (row_length(a, r) + 1);
         }
         rep.last_dir = value > rep.x[j] ? 1 : -1;
         rep.last_col = j;
@@ -449,7 +461,7 @@ TEST_CASE("gpu_fj: a seeded grid climber's state matches a host recomputation", 
                 GridClimber::Stats stats;
                 REQUIRE(climber->stats(k, stats, error));
                 REQUIRE(stats.steps == 0);
-                REQUIRE(stats.effort == 2 * static_cast<std::uint64_t>(d.nnz));
+                REQUIRE(stats.effort == seed_effort(a));
                 REQUIRE(stats.minima == 0);
                 REQUIRE(stats.improvements == 0);
                 REQUIRE(stats.best_objective == std::numeric_limits<double>::infinity());
@@ -516,7 +528,7 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
                 rep[k].x = starts[k];
                 rep[k].left.assign(static_cast<std::size_t>(d.nrow), options.initial_weight);
                 rep[k].right = rep[k].left;
-                rep[k].effort = 2 * static_cast<std::uint64_t>(d.nnz);
+                rep[k].effort = seed_effort(a);
                 rep[k].min_violated = static_cast<std::int64_t>(before[k].violated.size());
             }
             for (std::uint64_t step = 0; step < kSteps; ++step) {

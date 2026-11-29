@@ -50,7 +50,9 @@
 //     the climber built after a restart, in the new presolved model's
 //     objective space.
 //   - **Polling with sleeps.**  The race sleeps between `poll`s and sizes a
-//     launch to a few replays; `poll` and `stats` never synchronize.
+//     launch to a few replays; `poll` never synchronizes, nor will `stats`
+//     once `launch` lands (#318).  Until then `stats` and `read_best`
+//     synchronize the climber's stream.
 
 #include <cstdint>
 #include <limits>

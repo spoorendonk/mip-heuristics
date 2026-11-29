@@ -3875,6 +3875,17 @@ must move with them on a HiGHS bump.
   result: each argmax ties to the larger column (or later cell), a total
   order any reduction finds. A starting point for #322's load balancing.
 
+### `kEffortSample` — a grid step's sample in its effort
+
+- **File**: `src/gpu/grid_climber.cu`
+- **Default**: `25`
+- **Meaning**: a grid step whose move is the scan's own pick (not a random
+  pick, not a local minimum's escape) charges `min(25, A)` effort beside the
+  move's cells, `A` the admissible count: upstream `selectScalarVariable`'s
+  sample of its good set, so the effort stays upstream-equivalent (design
+  note on #315, section 9). Not a tuning knob: it moves no search, only the
+  effort count, and changing it breaks the equivalence.
+
 ### `kRefreshBlocks` — blocks per climber in a grid step's candidate refresh
 
 - **File**: `src/gpu/grid_climber.cu`

@@ -70,7 +70,12 @@
 //     `feasibility_run`).
 //   - Effort is the design note's section 9, per step: a move's column
 //     cells, plus `min(25, A)` on the scan's own pick (not a random pick or
-//     an escape); a bump's violated rows, a smoothing's changed rows.
+//     an escape); a bump's violated rows, a smoothing's changed rows (the
+//     note leaves smoothing's charge to us).  A seed charges upstream's
+//     `init` on its split model: twice each row's cells per finite side.
+//   - Smoothing is per row, as the design note has it (every satisfied
+//     row's two weights): upstream's FJ smooths per split constraint, so it
+//     also lowers the satisfied side of a violated equality or ranged row.
 
 namespace gpu_fj {
 
@@ -90,6 +95,9 @@ constexpr int kStepBlocks = 64;
 // Blocks per climber in a step's candidate refresh, a column per block at
 // a time.
 constexpr int kRefreshBlocks = 1024;
+// The admissible candidates upstream's `selectScalarVariable` samples, the
+// share of a scan's own pick in its effort (the design note, section 9).
+constexpr std::int32_t kEffortSample = 25;
 static_assert(kStepBlocks <= kThreads, "select_reduce and escape_reduce take one key per thread");
 
 std::int64_t padded(std::int64_t count) {
@@ -564,8 +572,7 @@ __global__ void __launch_bounds__(kThreads)
                                             a)];
             } else {
                 j = best.index;
-                constexpr std::int32_t kSample = 25;
-                charge(t, static_cast<unsigned long long>(min(kSample, a)));
+                charge(t, static_cast<unsigned long long>(min(kEffortSample, a)));
             }
         }
     }
@@ -948,16 +955,30 @@ __global__ void mark_related(GridModelView m, Climbers c, std::int32_t first) {
     }
 }
 
-// Climber `k`'s counters as a `seed` leaves them: the seed's effort, no
-// best point, the seed point's violated rows, no last move.
-__global__ void reset_tally(Climbers c, std::int32_t k, unsigned long long effort) {
+// Climber `k`'s counters as a `seed` leaves them, but for the seed's
+// effort (`charge_seed`): no best point, the seed point's violated rows, no
+// last move.
+__global__ void reset_tally(Climbers c, std::int32_t k) {
     Tally t{};
-    t.effort = effort;
     t.best_objective = INFINITY;
     t.min_violated = c.violated_count[k];
     t.escape_row = -1;
     t.last_col = -1;
     c.tally[k] = t;
+}
+
+// A seed's effort, upstream's `init` on its model of one constraint per
+// finite side: twice each such constraint's cells.
+__global__ void charge_seed(GridModelView m, Climbers c, std::int32_t k) {
+    unsigned long long cells = 0;
+    for (std::int64_t r = (static_cast<std::int64_t>(blockIdx.x) * blockDim.x) + threadIdx.x;
+         r < m.nrow; r += static_cast<std::int64_t>(gridDim.x) * blockDim.x) {
+        const auto i = static_cast<std::int32_t>(r);
+        const unsigned long long sides =
+            (m.row_upper[i] < INFINITY ? 1ULL : 0ULL) + (m.row_lower[i] > -INFINITY ? 1ULL : 0ULL);
+        cells += 2ULL * sides * row_length(m, i);
+    }
+    charge(c.tally[k], cells);
 }
 
 }  // namespace
@@ -1065,9 +1086,10 @@ struct GridClimber::Impl {
     }
 
     // Climber `k`'s LHS and violated set from its point, and every one of
-    // its candidates.  `periodic`: `run`'s, which a finished climber skips
-    // on the device (its last step left the refresh list empty, so the
-    // refresh is a no-op), as its step does.
+    // its candidates.  `periodic`: `run`'s, whose LHS, violated set and
+    // marking a finished climber skips on the device, as its step does; the
+    // refresh then rescores only what its last step listed (empty after a
+    // step it was already finished for), to the same candidates.
     bool recompute(std::int32_t k, bool periodic, std::string& error) {
         const GridModelView& m = *model;
         if (m.nrow > 0) {
@@ -1244,8 +1266,12 @@ bool GridClimber::seed(std::int32_t climber, std::span<const double> point, std:
     if (!s.recompute(climber, false, error)) {
         return false;
     }
-    // Upstream's `init` charge, `2 z`.
-    reset_tally<<<1, 1, 0, s.stream>>>(s.view, climber, 2ULL * static_cast<std::uint64_t>(m.nnz));
+    // Upstream's `init` charge, `2 z` on its split model.
+    reset_tally<<<1, 1, 0, s.stream>>>(s.view, climber);
+    if (m.nrow > 0) {
+        charge_seed<<<grid_for((m.nrow + kThreads - 1) / kThreads), kThreads, 0, s.stream>>>(
+            m, s.view, climber);
+    }
     if (!ok(cudaGetLastError(), what, error) || !ok(cudaStreamSynchronize(s.stream), what, error)) {
         return false;
     }
