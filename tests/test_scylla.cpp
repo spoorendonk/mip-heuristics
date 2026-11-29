@@ -1572,6 +1572,41 @@ TEST_CASE(
     CHECK(pdlp.cut_levels.size() == solves);
 }
 
+// The same stop on the real solver: cuPDLP-C ends an infeasible LP on
+// `INFEASIBLE_OR_UNBOUNDED`, which under a finite cut is the proof, and the
+// solve that proved it is charged.
+TEST_CASE("Objective cut: a real PDLP solve under an infeasible cut stops the chain",
+          "[scylla][cut][pump]") {
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    auto mipsolver = bare_mipsolver_on_parity(highs, cb, /*rhs=*/2.0, /*cost=*/1.0);
+    CscMatrix csc;
+    const ProblemView problem = make_problem(*mipsolver, csc);
+    ExecutionContext exec = make_exec(*mipsolver);
+    const auto var_orders = dispatch_var_orders(*mipsolver);
+    ContestedPdlp pdlp(*mipsolver, /*pdlp_iter_cap=*/100000, /*aux_distance=*/false,
+                       /*objective_cut=*/true);
+    REQUIRE(pdlp.has_objective_cut());
+    // A best seeded well below the LP bound of 1, so the first cut is
+    // infeasible by far more than the pump's loose PDLP tolerance (its
+    // epsilon starts at `kEpsilonInit`), which would accept a cut 0.1% below
+    // the bound as met.
+    SolutionSink sink(mipsolver->model_->integrality_, kSolutionSourceHeuristic);
+    REQUIRE(sink.offer(0.5, {1.0, 0.0}, WorkerTrace{0, 0}, 0).improved_incumbent);
+    constexpr size_t kBudget = size_t{1} << 20;
+    ScyllaWorker worker(/*cuopt=*/false, problem, exec, pdlp, sink, var_orders, kBudget,
+                        /*stale_budget=*/std::numeric_limits<size_t>::max(), /*seed=*/7,
+                        /*worker_idx=*/0, /*pdlp_sharers=*/1, WorkerTrace{0, 0});
+    const AttemptResult attempt = worker.run_attempt(kBudget);
+    CHECK(worker.finished());
+    CHECK(pdlp.cut_infeasible_at() == Catch::Approx(0.5 - 0.0005));
+    CHECK(attempt.effort > 0);
+    CHECK(worker.fresh_solves() == 0);
+    CHECK(sink.accepted() == 1);
+}
+
 TEST_CASE("Objective cut: before an incumbent the row stays relaxed", "[scylla][cut][pump]") {
     highs::parallel::initialize_scheduler();
     Highs highs;
@@ -1597,22 +1632,22 @@ TEST_CASE("Objective cut: before an incumbent the row stays relaxed", "[scylla][
     CHECK(worker.cut_level_for_test() == kHighsInf);
 }
 
-// The option end to end, on the cuOpt variant with several workers: reads
-// it, builds the row on each copy, and finishes the dispatch.
-TEST_CASE("Objective cut: a dispatch with the option on finishes", "[scylla][cut][cuopt]") {
-    highs::parallel::initialize_scheduler();
-    Highs highs;
-    highs.setOptionValue("output_flag", false);
-    highs.setOptionValue("mip_heuristic_scylla_cuopt_pump", true);
-    highs.setOptionValue("mip_heuristic_scylla_objective_cut", true);
-    HighsCallback cb(&highs);
-    auto mipsolver = build_bare_mipsolver(highs, cb, "bell5.mps");
-    CscMatrix csc;
-    const ProblemView problem = make_problem(*mipsolver, csc);
-    ExecutionContext exec = make_exec(*mipsolver);
-    IncumbentSink sink(*mipsolver, kSolutionSourceHeuristic);
-    constexpr size_t kBudget = size_t{1} << 22;
-    const DispatchOutcome out = scylla::run(
-        *mipsolver, problem, make_budget(kBudget, exec.num_workers, kBudget), exec, sink);
-    CHECK(out.effort > 0);
+// The option end to end, on the cuOpt variant: a solve reads it into the
+// setup, whose `[ScyllaCut]` summary is logged only when the cut is on, and
+// only then.
+TEST_CASE("Objective cut: the option reaches the dispatch and its log", "[scylla][cut][cuopt]") {
+    const std::regex re(R"(\[ScyllaCut\] moves=(\d+) improvements=(\d+) infeasible_at=)");
+    const auto summaries = [&](bool on) {
+        const std::vector<std::string> lines = solve_capturing_log("flugpl.mps", [&](Highs& h) {
+            h.setOptionValue("log_dev_level", 3);
+            select_heuristics(h, "scylla");
+            enable_scylla(h);
+            require_option(h, "mip_heuristic_scylla_cuopt_pump", true);
+            require_option(h, "mip_heuristic_scylla_objective_cut", on);
+        });
+        return std::ranges::count_if(
+            lines, [&](const std::string& line) { return std::regex_search(line, re); });
+    };
+    CHECK(summaries(true) >= 1);
+    CHECK(summaries(false) == 0);
 }

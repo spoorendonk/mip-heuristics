@@ -653,10 +653,22 @@ ContestedPdlp::SolveResult ContestedPdlp::run_locked_with_accounting(
     auto result = solve_locked(modified_cost, warm_start_col_value, warm_start_row_dual,
                                warm_start_valid, epsilon, time_limit, in_effect);
     // An infeasible LP under a finite cut proves no point reaches the level
-    // (#412).  The highest proven level is kept: the level only falls, so
-    // a later proof, at a lower level, says less.  Under `mu_`, so the
-    // load-then-store needs no compare-exchange.
-    if (result.model_status == HighsModelStatus::kInfeasible && cut_level_ < kHighsInf) {
+    // (#412).  cuPDLP-C never ends on `INFEASIBLE`: an infeasible LP ends
+    // `INFEASIBLE_OR_UNBOUNDED` (`PDHG_Solve`), which HiGHS maps to
+    // `kUnboundedOrInfeasible` with a primal it calls valid.  Under a finite
+    // cut it is read as infeasible, a recorded reading: the projection's
+    // objective could in principle be unbounded on an unbounded column, and
+    // the chain then stops where it would have pumped an unbounded iterate.
+    // Either way it is reported as `kInfeasible` with no usable primal, so
+    // no snapshot is published and the caller's chain stops.  The highest
+    // proven level is kept: the level only falls, so a later proof, at a
+    // lower level, says less.  Under `mu_`, so the load-then-store needs no
+    // compare-exchange.
+    if (cut_level_ < kHighsInf &&
+        (result.model_status == HighsModelStatus::kInfeasible ||
+         result.model_status == HighsModelStatus::kUnboundedOrInfeasible)) {
+        result.model_status = HighsModelStatus::kInfeasible;
+        result.value_valid = false;
         cut_infeasible_at_.store(
             std::max(cut_infeasible_at_.load(std::memory_order_relaxed), cut_level_),
             std::memory_order_release);

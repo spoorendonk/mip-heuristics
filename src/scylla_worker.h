@@ -231,6 +231,10 @@ private:
     // against the objective cut when one is in effect.
     void note_improvement();
 
+    // One fresh solve's `iters` PDLP iterations, charged to `attempt` and
+    // the worker's counters; returns the full cost.
+    size_t charge_pdlp(HighsInt iters, AttemptResult& attempt);
+
     // The objective cut's level for the next solve (#412), in the LP's
     // costs (no offset): cuOpt's `best - max(|kCutRelativeMargin best|,
     // kCutAbsoluteMargin)` over the sink's best, `+inf` before an incumbent

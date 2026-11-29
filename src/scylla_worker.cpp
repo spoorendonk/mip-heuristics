@@ -151,6 +151,9 @@ void ScyllaWorker::drop_fj_for_test() {
 
 bool ScyllaWorker::absorb_fresh_solve(ContestedPdlp::SolveResult& result, HighsInt& iters_out,
                                       const std::vector<double>*& x_bar_ptr) {
+    // Set before any early return: the solve that ends a chain (an
+    // infeasible cut, #412, chiefly) is still charged.
+    iters_out = result.pdlp_iters;
     if (result.status == HighsStatus::kError) {
         base_.finished = true;
         return true;
@@ -159,7 +162,6 @@ bool ScyllaWorker::absorb_fresh_solve(ContestedPdlp::SolveResult& result, HighsI
         base_.finished = true;
         return true;
     }
-    iters_out = result.pdlp_iters;
     if (iters_out == 0) {
         ++pdlp_stall_count_;
         if (pdlp_stall_count_ >= pump::kMaxPdlpStalls) {
@@ -296,6 +298,19 @@ AttemptResult ScyllaWorker::run_cuopt_fj(std::vector<double>& x_hat, size_t budg
         note_improvement();
     }
     return result;
+}
+
+// The full cost (iters x nnz) to the attempt, so the runner's budget sees
+// the aggregate work; the amortised cost (÷ pdlp_sharers) to the worker's own
+// counters, its fair share of a shared PDLP (in full with one of its own,
+// #410).
+size_t ScyllaWorker::charge_pdlp(HighsInt iters, AttemptResult& attempt) {
+    const size_t actual_effort = static_cast<size_t>(iters) * nnz_lp_;
+    const size_t local_effort = actual_effort / static_cast<size_t>(pdlp_sharers_);
+    base_.total_effort += local_effort;
+    base_.effort_since_improvement += local_effort;
+    attempt.effort += actual_effort;
+    return actual_effort;
 }
 
 void ScyllaWorker::note_improvement() {
@@ -523,6 +538,7 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
             auto solve_res = pdlp_.solve(modified_cost_, warm_primal, warm_start_row_dual_,
                                          warm_start_valid_, epsilon_, rows);
             if (absorb_fresh_solve(solve_res, iters_this_round, x_bar_ptr)) {
+                static_cast<void>(charge_pdlp(iters_this_round, attempt));
                 break;
             }
             fresh = true;
@@ -541,6 +557,7 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
                                             warm_start_valid_, epsilon_, rows);
             if (try_res.fresh) {
                 if (absorb_fresh_solve(try_res.solve, iters_this_round, x_bar_ptr)) {
+                    static_cast<void>(charge_pdlp(iters_this_round, attempt));
                     break;
                 }
                 fresh = true;
@@ -623,11 +640,7 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
         // Stale rounds contribute zero PDLP effort (no iters were run)
         // but the downstream FPR attempt still consumes effort and is
         // charged below.
-        size_t actual_effort = static_cast<size_t>(iters_this_round) * nnz_lp_;
-        size_t local_effort = actual_effort / static_cast<size_t>(pdlp_sharers_);
-        base_.total_effort += local_effort;
-        base_.effort_since_improvement += local_effort;
-        attempt.effort += actual_effort;
+        const size_t actual_effort = charge_pdlp(iters_this_round, attempt);
 
         const auto& x_bar = *x_bar_ptr;
         // `start_from`'s point belongs to the first fresh round alone

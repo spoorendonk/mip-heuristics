@@ -136,6 +136,11 @@ linked from each entry.
 
 ### Changed
 
+- **Scylla charges the PDLP solve that ends a chain** (#412): a solve that
+  errs, is infeasible or hands back no usable point used to stop the chain
+  uncharged; its iterations now count toward the dispatch's effort, as
+  every other solve's do. A default run reaches those paths rarely.
+
 - **FJ's lane starts take cuOpt's integer cap and magnitude clamp** (#379,
   part of #312): with `mip_heuristic_fj_personas` on, the starts a lane
   builds read each integer column's domain cut to
