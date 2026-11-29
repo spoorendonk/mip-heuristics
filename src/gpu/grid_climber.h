@@ -12,16 +12,18 @@
 // (`request_stop` writes mapped host memory, `set_target_objective` a host
 // value the next `launch` sends).
 //
-// **Partly built (#318's parts, #393-#395).**  Feasibility mode only:
+// **Partly built (#318's parts, #393-#395, #320).**  Feasibility mode only:
 // `create` refuses `objective = true` with `kGridNoObjective`.  `seed`
-// builds a climber's state (LHS, violated set, every candidate), `run`
-// takes blocking steps (select, apply, the related refresh, local minima
-// with their weight bumps, smoothing and escape move; no tabu yet), and a
-// climber finishes at its first feasible point or past `minima_for_exit`
-// minima; `read_best` and `stats` read the result and `read_state` the
-// state, for tests.  `launch` and the weights' export and import fail with
-// `kGridNotYet`.  No run reaches it yet:
-// `mip_heuristic_fj_gpu_grid` is registered but read by nothing.
+// builds a climber's state (LHS, violated set, every candidate); a step
+// selects, applies, refreshes the related columns, handles a local minimum
+// (weight bumps, smoothing, escape move; no tabu yet, #403) and every
+// `lhs_refresh_period`-th one recomputes the LHS.  `launch` replays a CUDA
+// graph of `steps_per_replay` steps and `poll` tracks it; `run` takes the
+// same steps blocking, for tests.  A climber finishes at its first
+// feasible point or past `minima_for_exit` minima; `read_best` and `stats`
+// read the result, `read_state` the state, for tests, and the weights
+// export and import.  No run reaches it yet: `mip_heuristic_fj_gpu_grid`
+// is registered but read by nothing.
 //
 // What the race provides (#311, #340):
 //   - **The fit, decided first.**  `device_bytes` before the model's upload,
@@ -30,7 +32,7 @@
 //     the thread that called `create`, which also destroys the climber.
 //     The climber starts no thread of its own.  The race relays its owner's
 //     stop to `request_stop` from the owning thread, so a stop lands within
-//     one poll interval plus one replay.
+//     one poll interval plus the bound `request_stop` states.
 //   - **The model's lifetime.**  `GridModel` (#318) is built from one
 //     presolved model's `ProblemView` and outlives every climber on it.
 //     The climber reads no `ProblemView` and no `mipdata`.  A restart
@@ -50,9 +52,9 @@
 //     the climber built after a restart, in the new presolved model's
 //     objective space.
 //   - **Polling with sleeps.**  The race sleeps between `poll`s and sizes a
-//     launch to a few replays; `poll` never synchronizes, nor will `stats`
-//     once `launch` lands (#318).  Until then `stats` and `read_best`
-//     synchronize the climber's stream.
+//     launch to a few replays; neither `poll` nor `stats` synchronizes.
+//     `read_best` copies the point and synchronizes the climber's stream,
+//     so the race calls it only when `improvements` has grown.
 
 #include <cstdint>
 #include <limits>
@@ -69,11 +71,10 @@ namespace gpu_fj {
 // related-variable table when it fits.
 class GridModel;
 
-// `create`'s error for `objective = true`, until the objective's moves land.
+// `create`'s error for `objective = true`, until the objective's moves land
+// (#404).
 inline constexpr const char* kGridNoObjective =
     "grid climber: only feasibility mode (objective = false) is implemented";
-// The error of a member whose kernels have not landed.
-inline constexpr const char* kGridNotYet = "grid climber: not implemented yet (#318)";
 
 // The climber's random draws are counter-based: a step's draw is a pure
 // function of (seed, climber, step, which draw), so it does not depend on
@@ -124,8 +125,9 @@ public:
         // `C`, the climbers that share the model and step together.  1 is
         // cuOpt's design; more is #327's many-climber mode.
         std::int32_t climbers = 1;
-        // `S`, the steps one CUDA graph replay takes: the most a stop
-        // waits, in steps.
+        // `S`, the steps one CUDA graph replay takes.  A stop is seen at
+        // the next step; the rest of its replay, and of the one queued
+        // behind it, only return (`request_stop`).
         std::int32_t steps_per_replay = 50;
         // Steps between two full LHS recomputations, which also rebuild
         // the violated set and clear the incremental drift.
@@ -227,13 +229,18 @@ public:
     void set_target_objective(double objective);
 
     // Starts every climber on up to `max_steps` more steps and returns at
-    // once, the device working on (whole replays of `steps_per_replay`; a
-    // budget reached mid-replay turns the rest into no-ops).  It enqueues
-    // the copy of every climber's `Stats` into pinned host memory ahead of
-    // the event `poll` queries, so `stats` after kDone does no sync.  A
-    // finished climber takes no step, and a launch with every climber
-    // finished succeeds as a no-op.  False, with `error` set, when a launch
-    // is already running, a climber has had no `seed`, or on a CUDA failure.
+    // once, the device working on: whole replays of `steps_per_replay`, at
+    // most two on the stream at once and the rest enqueued by `poll`; a
+    // budget reached mid-replay turns the rest into no-ops, so a climber
+    // takes exactly `max_steps` steps unless it finishes or a stop comes
+    // first.  The first launch captures the graph.  Each replay is followed
+    // by the copy of every climber's `Stats` into pinned host memory ahead
+    // of the event `poll` queries, so `stats` after kDone does no sync.  A
+    // finished climber takes no step.  A launch of 0 steps, after a
+    // `request_stop`, or with every climber finished succeeds as a no-op.
+    // False, with `error` set, when a launch is already running, a climber
+    // has had no `seed`, or on a CUDA failure, which leaves every climber
+    // needing a new `seed`.
     [[nodiscard]] bool launch(std::uint64_t max_steps, std::string& error);
 
     // For tests: every climber takes `steps` steps, and the call returns
@@ -250,14 +257,19 @@ public:
                    // climber finished; the climber is idle
         kFailed,   // a CUDA failure, in `error`; the climber is unusable
     };
-    // Whether the last launch has ended.  Never blocks.  kDone also when no
-    // launch was made.
+    // Whether the last launch has ended.  Never blocks: it queries the
+    // replays' events and enqueues the launch's next replays while it
+    // runs on.  kDone also when no launch was made.
     [[nodiscard]] Poll poll(std::string& error);
 
     // Any thread, any time before the destructor starts, and more than
-    // once: a launch in flight ends within one replay, as every later one
-    // does at once, for the rest of this climber's life (the race builds a
-    // new one after a restart).
+    // once.  A launch in flight takes at most about one more step: each
+    // step's first kernel reads the flag from mapped host memory, which a
+    // write reaches after the bus's latency, and halts the launch.  The
+    // rest of that replay and the one queued behind it run as no-ops, no
+    // later replay is enqueued, and `poll` reports kDone once they are
+    // done.  Every later launch is a no-op, for the rest of this climber's
+    // life (the race builds a new one after a restart); `run` ignores it.
     void request_stop();
 
     // Climber `climber`'s best feasible point since its `seed`, `ncol`
@@ -312,8 +324,12 @@ public:
         std::vector<std::int32_t> right;
         std::int32_t objective = 0;
     };
-    // Not while a launch runs.  `import_weights` takes one entry per model
-    // row in each vector, the values at least 0.
+    // Not while a launch runs.  `export_weights` takes a climber seeded or
+    // imported into, and gives objective weight 0.  `import_weights` takes
+    // one entry per model row in each vector, the values at least 0, and an
+    // objective weight of 0 until the objective mode lands (#404); it
+    // rescores a seeded climber's candidates, and a later `seed` with
+    // `keep_weights` keeps what it set.
     [[nodiscard]] bool export_weights(std::int32_t climber, Weights& out, std::string& error) const;
     [[nodiscard]] bool import_weights(std::int32_t climber, const Weights& in, std::string& error);
 

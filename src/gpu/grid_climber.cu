@@ -170,6 +170,20 @@ struct Tally {
     std::int32_t last_dir;
 };
 
+// A launch's control block, on the device: the steps it may take and the
+// steps it has begun, the target objective its steps read (a graph bakes
+// its kernels' arguments, so the target cannot be one), and whether its
+// steps halted.  `launch` and `run` write it before their first step.
+struct Control {
+    std::uint64_t budget;
+    std::uint64_t taken;
+    double target_objective;
+    // Set by `begin_step` once a stop is seen or the budget is spent, and
+    // then kept to the launch's end: every later kernel of every later step
+    // returns at once.
+    std::int32_t halt;
+};
+
 // Every climber's arrays, climber-major: climber `k`'s column array starts
 // at `k * col_stride`, its row array at `k * row_stride`, its bitmaps at
 // `k * col_words` and `k * row_words`, its selection keys at
@@ -179,6 +193,13 @@ struct Climbers {
     std::int64_t row_stride;
     std::int64_t col_words;
     std::int64_t row_words;
+    // `Options::lhs_refresh_period`, which the step's periodic recompute
+    // reads on the device.
+    std::int64_t refresh_period;
+    Control* control;
+    // `request_stop`'s flag, in mapped pinned host memory: read by each
+    // step's first kernel, over the bus, once per step.
+    const volatile std::int32_t* stop;
     double* x;
     // Each column's best candidate value, its own value without one.
     double* cand_value;
@@ -213,7 +234,7 @@ struct Climbers {
     Tally* tally;
 };
 
-// What a step reads from `Options`, and the target objective.
+// What a step reads from `Options`.
 struct Choice {
     std::int32_t max_scanned;
     std::int32_t no_move_below;
@@ -221,8 +242,32 @@ struct Choice {
     double random_pick_probability;
     double smoothing_probability;
     std::int64_t minima_for_exit;
-    double target_objective;
 };
+
+// Which calls a kernel runs in: a `seed`'s or an import's (always), a
+// step's (not once the launch halted), or the periodic recompute at a
+// step's end (also only for an unfinished climber whose steps since its
+// `seed` are a multiple of `lhs_refresh_period`).
+enum class Gate : std::int32_t { kSeed, kStep, kPeriodic };
+
+__device__ bool halted(const Climbers& c) {
+    return c.control->halt != 0;
+}
+
+__device__ bool runs(const Climbers& c, std::int64_t k, Gate gate) {
+    switch (gate) {
+        case Gate::kSeed:
+            return true;
+        case Gate::kStep:
+            return !halted(c);
+        case Gate::kPeriodic:
+            // An unfinished climber counted this step (`apply_move`), so its
+            // count is at least 1 here.
+            return !halted(c) && c.tally[k].finished == 0 &&
+                   c.steps[k] % static_cast<std::uint64_t>(c.refresh_period) == 0;
+    }
+    return true;
+}
 
 // `atomicAdd` on a climber's effort, never with nothing to add.
 __device__ void charge(Tally& t, unsigned long long cells) {
@@ -276,9 +321,9 @@ __device__ Score side_score(double old_excess, double new_excess, std::int64_t w
 // sums its stride with Kahan compensation, then the lanes' pairs combine
 // down a fixed shuffle tree with an exact two-sum, so the result is the
 // same on every run.  `lhs - lhs_comp` is the compensated sum.
-__global__ void recompute_lhs(GridModelView m, Climbers c, std::int32_t first, bool periodic) {
+__global__ void recompute_lhs(GridModelView m, Climbers c, std::int32_t first, Gate gate) {
     const std::int64_t k = first + blockIdx.y;
-    if (periodic && c.tally[k].finished != 0) {
+    if (!runs(c, k, gate)) {
         return;
     }
     const double* x = c.x + (k * c.col_stride);
@@ -317,10 +362,10 @@ using BlockScan = cub::BlockScan<std::int32_t, kThreads>;
 
 // The violated set from the LHS, a block per climber: the list in row
 // order, each row's position in it (-1 when satisfied), and the bitmap.
-__global__ void rebuild_violated(GridModelView m, Climbers c, std::int32_t first, bool periodic) {
+__global__ void rebuild_violated(GridModelView m, Climbers c, std::int32_t first, Gate gate) {
     __shared__ BlockScan::TempStorage tmp;
     const std::int64_t k = first + blockIdx.x;
-    if (periodic && c.tally[k].finished != 0) {
+    if (!runs(c, k, gate)) {
         return;
     }
     const double* lhs = c.lhs + (k * c.row_stride);
@@ -381,8 +426,9 @@ __device__ void flag_all(Climbers& c, std::int64_t k, std::int32_t ncol, std::in
     }
 }
 
-__global__ void mark_all(Climbers c, std::int32_t k, std::int32_t ncol, bool periodic) {
-    if (periodic && c.tally[k].finished != 0) {
+__global__ void mark_all(Climbers c, std::int32_t first, std::int32_t ncol, Gate gate) {
+    const std::int64_t k = first + blockIdx.y;
+    if (!runs(c, k, gate)) {
         return;
     }
     flag_all(c, k, ncol, (static_cast<std::int64_t>(blockIdx.x) * blockDim.x) + threadIdx.x,
@@ -439,11 +485,14 @@ __device__ double mtm_value(const GridModelView& m, double lhs, double lo, doubl
 // `kNoScore` score.  Clears each column's flag; the list's count is reset
 // by the next `apply_move`.
 __global__ void __launch_bounds__(kThreads)
-    refresh_candidates(GridModelView m, Climbers c, std::int32_t first) {
+    refresh_candidates(GridModelView m, Climbers c, std::int32_t first, Gate gate) {
     __shared__ BlockReduce::TempStorage tmp;
     __shared__ Score best;
     __shared__ double best_value;
     const std::int64_t k = first + blockIdx.y;
+    if (!runs(c, k, gate)) {
+        return;
+    }
     std::uint32_t* refresh = c.refresh + (k * c.col_words);
     const std::int32_t* list = c.refresh_list + (k * c.col_stride);
     const std::int32_t count = c.refresh_count[k];
@@ -495,10 +544,16 @@ __global__ void __launch_bounds__(kThreads)
     }
 }
 
-// Admissible: a candidate whose base is positive (`kNoScore` is not).
+// Admissible: a candidate whose base is positive (`kNoScore` is not), of an
+// unfinished climber, in a step that did not halt.  A finished climber's
+// step and a halted one read no admissible list, so neither scans one.
 struct Admissible {
     const std::int64_t* base;
-    __device__ bool operator()(std::int32_t j) const { return base[j] > 0; }
+    const Tally* tally;
+    const Control* control;
+    __device__ bool operator()(std::int32_t j) const {
+        return control->halt == 0 && tally->finished == 0 && base[j] > 0;
+    }
 };
 
 using KeyReduce = cub::BlockReduce<Key, kThreads>;
@@ -509,6 +564,9 @@ __global__ void __launch_bounds__(kThreads)
     select_block(Climbers c, std::int32_t first, Choice ch) {
     __shared__ KeyReduce::TempStorage tmp;
     const std::int64_t k = first + blockIdx.y;
+    if (halted(c)) {
+        return;
+    }
     const std::int32_t a = c.admissible_count[k];
     const std::int64_t scanned = min(a, ch.max_scanned);
     Key best = kNoKey;
@@ -542,6 +600,9 @@ __global__ void __launch_bounds__(kThreads)
     select_reduce(Climbers c, std::int32_t first, Choice ch) {
     __shared__ KeyReduce::TempStorage tmp;
     const std::int64_t k = first + blockIdx.x;
+    if (halted(c)) {
+        return;
+    }
     const Key key = threadIdx.x < kStepBlocks ? c.keys[(k * kStepBlocks) + threadIdx.x] : kNoKey;
     const Key best = KeyReduce(tmp).Reduce(key, KeyMax{});
     if (threadIdx.x != 0) {
@@ -591,7 +652,7 @@ __global__ void __launch_bounds__(kThreads)
 __global__ void minimum_weights(GridModelView m, Climbers c, std::int32_t first, Choice ch) {
     const std::int64_t k = first + blockIdx.y;
     Tally& t = c.tally[k];
-    if (t.minimum == 0) {
+    if (halted(c) || t.minimum == 0) {
         return;
     }
     const bool smooth = grid_uniform(grid_draw(c.seeds[k], static_cast<std::int32_t>(k), c.steps[k],
@@ -636,7 +697,7 @@ __global__ void __launch_bounds__(kThreads)
     __shared__ std::int32_t found;
     const std::int64_t k = first + blockIdx.x;
     Tally& t = c.tally[k];
-    if (t.minimum == 0) {
+    if (halted(c) || t.minimum == 0) {
         return;
     }
     const std::int32_t count = c.violated_count[k];
@@ -690,7 +751,7 @@ __global__ void __launch_bounds__(kThreads)
     __shared__ BlockReduce::TempStorage tmp;
     const std::int64_t k = first + blockIdx.y;
     const Tally& t = c.tally[k];
-    if (t.minimum == 0) {
+    if (halted(c) || t.minimum == 0) {
         return;
     }
     Key best = kNoKey;
@@ -733,7 +794,7 @@ __global__ void __launch_bounds__(kThreads)
     __shared__ KeyReduce::TempStorage tmp;
     const std::int64_t k = first + blockIdx.x;
     Tally& t = c.tally[k];
-    if (t.minimum == 0) {
+    if (halted(c) || t.minimum == 0) {
         return;
     }
     const Key key = threadIdx.x < kStepBlocks ? c.keys[(k * kStepBlocks) + threadIdx.x] : kNoKey;
@@ -771,6 +832,9 @@ __global__ void __launch_bounds__(kThreads)
     __shared__ std::int32_t changed[kThreads];
     const std::int64_t k = first + blockIdx.x;
     Tally& t = c.tally[k];
+    if (halted(c)) {
+        return;
+    }
     if (threadIdx.x == 0) {
         c.refresh_count[k] = 0;
     }
@@ -865,12 +929,12 @@ using SumReduce = cub::BlockReduce<double, kThreads>;
 // `min(target, best) - 1e-4` becomes the best point.  A feasible point
 // finishes the climber (feasibility mode, the only one `create` takes).
 __global__ void __launch_bounds__(kThreads)
-    check_best(GridModelView m, Climbers c, std::int32_t first, Choice ch) {
+    check_best(GridModelView m, Climbers c, std::int32_t first) {
     __shared__ SumReduce::TempStorage tmp;
     __shared__ bool improved;
     const std::int64_t k = first + blockIdx.x;
     Tally& t = c.tally[k];
-    if (t.active == 0) {
+    if (halted(c) || t.active == 0) {
         return;
     }
     const std::int32_t count = c.violated_count[k];
@@ -888,7 +952,7 @@ __global__ void __launch_bounds__(kThreads)
     const double objective = SumReduce(tmp).Sum(sum);
     if (threadIdx.x == 0) {
         t.min_violated = 0;
-        improved = objective < fmin(ch.target_objective, t.best_objective) - 1e-4;
+        improved = objective < fmin(c.control->target_objective, t.best_objective) - 1e-4;
         if (improved) {
             t.best_objective = objective;
             ++t.improvements;
@@ -922,6 +986,9 @@ __device__ void mark(std::uint32_t* refresh, std::int32_t* list, std::int32_t* c
 // from run to run; each listed column's refresh does not depend on it.
 __global__ void mark_related(GridModelView m, Climbers c, std::int32_t first) {
     const std::int64_t k = first + blockIdx.y;
+    if (halted(c)) {
+        return;
+    }
     if (c.tally[k].full_refresh != 0) {
         flag_all(c, k, m.ncol, (static_cast<std::int64_t>(blockIdx.x) * blockDim.x) + threadIdx.x,
                  static_cast<std::int64_t>(gridDim.x) * blockDim.x);
@@ -981,6 +1048,56 @@ __global__ void charge_seed(GridModelView m, Climbers c, std::int32_t k) {
     charge(c.tally[k], cells);
 }
 
+// A step's first kernel, one thread: halts the step, and with it the rest
+// of the launch, once the budget is spent or, when `listen`, once
+// `request_stop`'s flag reads set; else counts the step as begun.  A host
+// write to the mapped flag reaches a device read after the bus's write
+// latency (microseconds); nothing orders it against the step, and nothing
+// needs to: a stop seen one step later costs one step.
+__global__ void begin_step(Climbers c, bool listen) {
+    Control& ctl = *c.control;
+    if (ctl.halt != 0 || ctl.taken >= ctl.budget || (listen && *c.stop != 0)) {
+        ctl.halt = 1;
+        return;
+    }
+    ++ctl.taken;
+}
+
+// The replays a launch keeps on the stream at once: one running and one
+// queued, so the device does not idle between two `poll`s, and a stop
+// waits on at most the queued one past the one it lands in.
+constexpr std::int32_t kReplaysInFlight = 2;
+
+// One pinned host allocation, freed with its owner.
+template <typename T>
+class PinnedBuffer {
+public:
+    PinnedBuffer() = default;
+    ~PinnedBuffer() { cudaFreeHost(ptr_); }
+    PinnedBuffer(const PinnedBuffer&) = delete;
+    PinnedBuffer& operator=(const PinnedBuffer&) = delete;
+
+    bool allocate(std::size_t count, unsigned flags, const char* what, std::string& error) {
+        return ok(cudaHostAlloc(reinterpret_cast<void**>(&ptr_), count * sizeof(T), flags), what,
+                  error);
+    }
+
+    [[nodiscard]] T* get() const { return ptr_; }
+
+private:
+    T* ptr_ = nullptr;
+};
+
+// What `stats` reads, copied off the device into pinned host memory by the
+// end of a `seed`, a `run` and each replay: every climber's counters, and
+// the launch's control block.
+struct Report {
+    PinnedBuffer<Tally> tally;
+    PinnedBuffer<std::uint64_t> steps;
+    PinnedBuffer<std::int32_t> violated;
+    PinnedBuffer<Control> control;
+};
+
 }  // namespace
 
 struct GridClimber::Impl {
@@ -1000,17 +1117,47 @@ struct GridClimber::Impl {
     // `cub::DeviceSelect`'s scratch for one climber's compaction.
     DeviceBuffer<std::uint8_t> select_temp;
     std::size_t select_temp_bytes = 0;
+    DeviceBuffer<Control> control;
     // Per climber: whether its last `seed` succeeded, and whether its
     // weights hold values to keep.
     std::vector<std::uint8_t> seeded, weighted;
-    // Per climber, the steps since its `seed`, as the device counts them.
-    std::vector<std::uint64_t> host_steps;
     double target_objective = std::numeric_limits<double>::infinity();
-    // Any thread may set it (`request_stop`); `launch`'s step will read it
-    // (#318); the blocking `run` does not.
-    std::atomic<bool> stop_requested{false};
+    // `request_stop`'s flag, mapped: any thread sets it, each launched
+    // step's `begin_step` reads it; the blocking `run` does not.
+    PinnedBuffer<std::int32_t> stop;
+    // A report slot per replay in flight; `stats` reads `latest`, the last
+    // one completed.
+    std::array<Report, kReplaysInFlight> reports;
+    std::array<cudaEvent_t, kReplaysInFlight> events{};
+    std::int32_t latest = 0;
+    // `steps_per_replay` steps, captured at the first `launch`.
+    cudaGraph_t graph = nullptr;
+    cudaGraphExec_t exec = nullptr;
+    // The launch: whether one runs, its replays in flight from slot `head`
+    // on, and the replays it has yet to enqueue.
+    bool running = false;
+    std::int32_t head = 0;
+    std::int32_t in_flight = 0;
+    std::uint64_t replays_left = 0;
 
     ~Impl() {
+        if (stop.get() != nullptr) {
+            std::atomic_ref<std::int32_t>(*stop.get()).store(1, std::memory_order_relaxed);
+        }
+        if (stream != nullptr) {
+            cudaStreamSynchronize(stream);
+        }
+        if (exec != nullptr) {
+            cudaGraphExecDestroy(exec);
+        }
+        if (graph != nullptr) {
+            cudaGraphDestroy(graph);
+        }
+        for (cudaEvent_t e : events) {
+            if (e != nullptr) {
+                cudaEventDestroy(e);
+            }
+        }
         if (stream != nullptr) {
             cudaStreamDestroy(stream);
         }
@@ -1049,7 +1196,8 @@ struct GridClimber::Impl {
         }
         if (!ok(cub::DeviceSelect::If(nullptr, select_temp_bytes,
                                       thrust::counting_iterator<std::int32_t>(0), admissible.get(),
-                                      admissible_count.get(), m.ncol, Admissible{cand_base.get()}),
+                                      admissible_count.get(), m.ncol,
+                                      Admissible{cand_base.get(), tally.get(), nullptr}),
                 "grid climber: cub::DeviceSelect::If", error) ||
             !select_temp.allocate(std::max<std::size_t>(select_temp_bytes, 1), what, error)) {
             return false;
@@ -1078,65 +1226,161 @@ struct GridClimber::Impl {
         view.move_value = move_value.get();
         view.seeds = seeds.get();
         view.steps = steps.get();
+        view.refresh_period = options.lhs_refresh_period;
         seeded.assign(cl, 0);
         weighted.assign(cl, 0);
-        host_steps.assign(cl, 0);
+        const char* pinned = "grid climber: cudaHostAlloc";
+        if (!control.allocate(1, what, error) ||
+            !stop.allocate(1, cudaHostAllocMapped, pinned, error)) {
+            return false;
+        }
+        view.control = control.get();
+        *stop.get() = 0;
+        void* stop_device = nullptr;
+        if (!ok(cudaHostGetDevicePointer(&stop_device, stop.get(), 0),
+                "grid climber: cudaHostGetDevicePointer", error)) {
+            return false;
+        }
+        view.stop = static_cast<const volatile std::int32_t*>(stop_device);
+        for (Report& r : reports) {
+            if (!r.tally.allocate(cl, cudaHostAllocDefault, pinned, error) ||
+                !r.steps.allocate(cl, cudaHostAllocDefault, pinned, error) ||
+                !r.violated.allocate(cl, cudaHostAllocDefault, pinned, error) ||
+                !r.control.allocate(1, cudaHostAllocDefault, pinned, error)) {
+                return false;
+            }
+        }
+        for (cudaEvent_t& e : events) {
+            if (!ok(cudaEventCreateWithFlags(&e, cudaEventDisableTiming),
+                    "grid climber: cudaEventCreateWithFlags", error)) {
+                return false;
+            }
+        }
         return ok(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
                   "grid climber: cudaStreamCreateWithFlags", error);
     }
 
+    [[nodiscard]] bool stopped() const {
+        return std::atomic_ref<std::int32_t>(*stop.get()).load(std::memory_order_relaxed) != 0;
+    }
+
+    [[nodiscard]] bool all_seeded() const {
+        return std::ranges::find(seeded, std::uint8_t{0}) == seeded.end();
+    }
+
+    // Whether report `slot` has every climber finished.
+    [[nodiscard]] bool all_finished(std::int32_t slot) const {
+        const Tally* t = reports[static_cast<std::size_t>(slot)].tally.get();
+        return std::all_of(t, t + options.climbers, [](const Tally& x) { return x.finished != 0; });
+    }
+
+    // Whether a launch whose replay reported into `slot` is over: its steps
+    // halted (a stop, or the budget spent mid-replay), its budget is spent,
+    // or every climber is finished.
+    [[nodiscard]] bool ended(std::int32_t slot) const {
+        const Control& ctl = *reports[static_cast<std::size_t>(slot)].control.get();
+        return ctl.halt != 0 || ctl.taken >= ctl.budget || all_finished(slot);
+    }
+
+    // Enqueues the copy of every climber's counters, and the control block,
+    // into report `slot`.
+    bool report(std::int32_t slot, std::string& error) {
+        Report& r = reports[static_cast<std::size_t>(slot)];
+        const auto cl = static_cast<std::size_t>(options.climbers);
+        const char* what = "grid climber: report";
+        return ok(cudaMemcpyAsync(r.tally.get(), view.tally, cl * sizeof(Tally),
+                                  cudaMemcpyDeviceToHost, stream),
+                  what, error) &&
+               ok(cudaMemcpyAsync(r.steps.get(), view.steps, cl * sizeof(std::uint64_t),
+                                  cudaMemcpyDeviceToHost, stream),
+                  what, error) &&
+               ok(cudaMemcpyAsync(r.violated.get(), view.violated_count, cl * sizeof(std::int32_t),
+                                  cudaMemcpyDeviceToHost, stream),
+                  what, error) &&
+               ok(cudaMemcpyAsync(r.control.get(), view.control, sizeof(Control),
+                                  cudaMemcpyDeviceToHost, stream),
+                  what, error);
+    }
+
+    // Writes the control block a launch or a `run` starts from.
+    bool start(std::uint64_t budget, std::string& error) {
+        // From pageable memory: the copy has read `ctl` when the call
+        // returns.
+        const Control ctl{budget, 0, target_objective, 0};
+        return ok(cudaMemcpyAsync(view.control, &ctl, sizeof(ctl), cudaMemcpyHostToDevice, stream),
+                  "grid climber: control", error);
+    }
+
+    // After a CUDA failure part way through a step: nothing is read until a
+    // new `seed`, and no launch runs.
+    void fail() {
+        static_cast<void>(cudaStreamSynchronize(stream));
+        static_cast<void>(cudaGetLastError());
+        running = false;
+        in_flight = 0;
+        replays_left = 0;
+        std::ranges::fill(seeded, std::uint8_t{0});
+        std::ranges::fill(weighted, std::uint8_t{0});
+    }
+
+    // Every one of climber `k`'s candidates, scored again (a `seed`'s, an
+    // import's).
+    void rescore(std::int32_t k) {
+        const GridModelView& m = *model;
+        if (m.ncol > 0) {
+            mark_all<<<dim3(grid_for((view.col_words + kThreads - 1) / kThreads), 1), kThreads, 0,
+                       stream>>>(view, k, m.ncol, Gate::kSeed);
+            refresh_candidates<<<dim3(grid_for(m.ncol), 1), kThreads, 0, stream>>>(m, view, k,
+                                                                                   Gate::kSeed);
+        }
+    }
+
     // Climber `k`'s LHS and violated set from its point, and every one of
-    // its candidates.  `periodic`: `run`'s, whose LHS, violated set and
-    // marking a finished climber skips on the device, as its step does; the
-    // refresh then rescores only what its last step listed (empty after a
-    // step it was already finished for), to the same candidates.
-    bool recompute(std::int32_t k, bool periodic, std::string& error) {
+    // its candidates (a `seed`'s).
+    bool recompute(std::int32_t k, std::string& error) {
         const GridModelView& m = *model;
         if (m.nrow > 0) {
             recompute_lhs<<<dim3(grid_for((m.nrow + kWarps - 1) / kWarps), 1), kThreads, 0,
-                            stream>>>(m, view, k, periodic);
-            rebuild_violated<<<1, kThreads, 0, stream>>>(m, view, k, periodic);
+                            stream>>>(m, view, k, Gate::kSeed);
+            rebuild_violated<<<1, kThreads, 0, stream>>>(m, view, k, Gate::kSeed);
         } else {
             if (!ok(cudaMemsetAsync(view.violated_count + k, 0, sizeof(std::int32_t), stream),
                     "grid climber: recompute", error)) {
                 return false;
             }
         }
-        if (m.ncol > 0) {
-            mark_all<<<grid_for((view.col_words + kThreads - 1) / kThreads), kThreads, 0, stream>>>(
-                view, k, m.ncol, periodic);
-            refresh_candidates<<<dim3(grid_for(m.ncol), 1), kThreads, 0, stream>>>(m, view, k);
-        }
+        rescore(k);
         return ok(cudaGetLastError(), "grid climber: recompute", error);
     }
 
-    // Every climber's next step, enqueued: compact the admissible columns,
-    // select, at a local minimum change the weights and find the escape
-    // move, apply, check the point, mark the related columns, refresh them.
-    bool step(std::string& error) {
+    // Every climber's next step, enqueued: begin (halt on a stop when
+    // `listen`, or on the budget), compact the admissible columns, select,
+    // at a local minimum change the weights and find the escape move,
+    // apply, check the point, mark the related columns, refresh them; then
+    // the periodic recompute of each climber it is due for.  The host
+    // decides nothing between two steps, so a graph replays them as they
+    // are.
+    bool step(bool listen, std::string& error) {
         const GridModelView& m = *model;
         const std::int32_t cl = options.climbers;
+        begin_step<<<1, 1, 0, stream>>>(view, listen);
         // No columns: `seed` left every admissible count 0.  One compaction
         // per climber: fine at the few climbers of cuOpt's design; #327's
         // many-climber mode batches it.
         for (std::int32_t k = 0; k < cl && m.ncol > 0; ++k) {
             const std::int64_t col = k * view.col_stride;
             std::size_t bytes = select_temp_bytes;
-            if (!ok(cub::DeviceSelect::If(select_temp.get(), bytes,
-                                          thrust::counting_iterator<std::int32_t>(0),
-                                          view.admissible + col, view.admissible_count + k, m.ncol,
-                                          Admissible{view.cand_base + col}, stream),
+            if (!ok(cub::DeviceSelect::If(
+                        select_temp.get(), bytes, thrust::counting_iterator<std::int32_t>(0),
+                        view.admissible + col, view.admissible_count + k, m.ncol,
+                        Admissible{view.cand_base + col, view.tally + k, view.control}, stream),
                     "grid climber: cub::DeviceSelect::If", error)) {
                 return false;
             }
         }
-        const Choice ch{options.max_scanned_candidates,
-                        options.no_move_below,
-                        options.no_move_probability,
-                        options.random_pick_probability,
-                        options.weight_smoothing_probability,
-                        options.minima_for_exit,
-                        target_objective};
+        const Choice ch{options.max_scanned_candidates,       options.no_move_below,
+                        options.no_move_probability,          options.random_pick_probability,
+                        options.weight_smoothing_probability, options.minima_for_exit};
         select_block<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(view, 0, ch);
         select_reduce<<<cl, kThreads, 0, stream>>>(view, 0, ch);
         // The minimum's kernels return at once for a climber not at one.
@@ -1145,13 +1389,82 @@ struct GridClimber::Impl {
         escape_block<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0);
         escape_reduce<<<cl, kThreads, 0, stream>>>(m, view, 0, ch);
         apply_move<<<cl, kThreads, 0, stream>>>(m, view, 0);
-        check_best<<<cl, kThreads, 0, stream>>>(m, view, 0, ch);
+        check_best<<<cl, kThreads, 0, stream>>>(m, view, 0);
         mark_related<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0);
         // A fixed grid: the kernel strides over the listed columns, which
         // the host does not know, and an ncol-sized grid would schedule
         // blocks per column for a handful of them.
-        refresh_candidates<<<dim3(kRefreshBlocks, cl), kThreads, 0, stream>>>(m, view, 0);
+        refresh_candidates<<<dim3(kRefreshBlocks, cl), kThreads, 0, stream>>>(m, view, 0,
+                                                                              Gate::kStep);
+        // The periodic recompute, launched every step and skipped on the
+        // device unless due: grids capped at `kRefreshBlocks`, since every
+        // kernel strides and most steps only return.  With no rows the
+        // violated count stays the 0 a `seed` set.
+        if (m.nrow > 0) {
+            recompute_lhs<<<dim3(std::min(grid_for((m.nrow + kWarps - 1) / kWarps), kRefreshBlocks),
+                                 cl),
+                            kThreads, 0, stream>>>(m, view, 0, Gate::kPeriodic);
+            rebuild_violated<<<cl, kThreads, 0, stream>>>(m, view, 0, Gate::kPeriodic);
+        }
+        if (m.ncol > 0) {
+            mark_all<<<dim3(grid_for((view.col_words + kThreads - 1) / kThreads), cl), kThreads, 0,
+                       stream>>>(view, 0, m.ncol, Gate::kPeriodic);
+            refresh_candidates<<<dim3(kRefreshBlocks, cl), kThreads, 0, stream>>>(m, view, 0,
+                                                                                  Gate::kPeriodic);
+        }
         return ok(cudaGetLastError(), "grid climber: step", error);
+    }
+
+    // `steps_per_replay` steps captured into a graph and instantiated, in
+    // this thread's capture mode only, so another thread's CUDA calls (a
+    // CPU worker's PDLP) are not refused meanwhile.  Kernel arguments are
+    // baked in: everything a step reads that changes between launches is in
+    // device memory (`Control`).
+    bool capture(std::string& error) {
+        const char* what = "grid climber: graph capture";
+        if (!ok(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), what, error)) {
+            return false;
+        }
+        bool stepped = true;
+        for (std::int32_t i = 0; i < options.steps_per_replay && stepped; ++i) {
+            stepped = step(true, error);
+        }
+        cudaGraph_t g = nullptr;
+        const cudaError_t end = cudaStreamEndCapture(stream, &g);
+        if (!stepped || !ok(end, what, error)) {
+            if (g != nullptr) {
+                cudaGraphDestroy(g);
+            }
+            return false;
+        }
+        graph = g;
+        return ok(cudaGraphInstantiate(&exec, graph, 0), what, error);
+    }
+
+    // Enqueues replays, each followed by its report and its event, until
+    // `kReplaysInFlight` are in flight, the launch has none left, or a stop
+    // is requested.
+    bool top_up(std::string& error) {
+        const char* what = "grid climber: launch";
+        while (in_flight < kReplaysInFlight && replays_left > 0 && !stopped()) {
+            const std::int32_t slot = (head + in_flight) % kReplaysInFlight;
+            if (!ok(cudaGraphLaunch(exec, stream), what, error) || !report(slot, error) ||
+                !ok(cudaEventRecord(events[static_cast<std::size_t>(slot)], stream), what, error)) {
+                return false;
+            }
+            ++in_flight;
+            --replays_left;
+        }
+        return true;
+    }
+
+    // `what` is refused while a launch runs.
+    bool idle(const char* what, std::string& error) const {
+        if (running) {
+            error = std::string(what) + ": not while a launch runs";
+            return false;
+        }
+        return true;
     }
 
     template <typename T>
@@ -1179,13 +1492,14 @@ std::unique_ptr<GridClimber> GridClimber::create(const GridModel& model, const O
         return nullptr;
     }
     const auto probability = [](double p) { return p >= 0.0 && p <= 1.0; };
-    if (options.lhs_refresh_period < 1 || options.max_scanned_candidates < 1 ||
-        options.minima_for_exit < 0 || !probability(options.no_move_probability) ||
+    if (options.lhs_refresh_period < 1 || options.steps_per_replay < 1 ||
+        options.max_scanned_candidates < 1 || options.minima_for_exit < 0 ||
+        !probability(options.no_move_probability) ||
         !probability(options.random_pick_probability) ||
         !probability(options.weight_smoothing_probability)) {
         error =
-            "grid climber: lhs_refresh_period and max_scanned_candidates must be at least 1, "
-            "minima_for_exit at least 0, and the probabilities in [0, 1]";
+            "grid climber: lhs_refresh_period, steps_per_replay and max_scanned_candidates must be "
+            "at least 1, minima_for_exit at least 0, and the probabilities in [0, 1]";
         return nullptr;
     }
     const GridModelView& m = model.impl().view;
@@ -1231,6 +1545,9 @@ bool GridClimber::seed(std::int32_t climber, std::span<const double> point, std:
         error = "grid climber: seed takes a climber index and ncol values";
         return false;
     }
+    if (!s.idle("grid climber: seed", error)) {
+        return false;
+    }
     const auto k = static_cast<std::size_t>(climber);
     // Unseeded until this one succeeds: a failure part way leaves state
     // `read_state` must not read.
@@ -1262,8 +1579,7 @@ bool GridClimber::seed(std::int32_t climber, std::span<const double> point, std:
             error)) {
         return false;
     }
-    s.host_steps[k] = 0;
-    if (!s.recompute(climber, false, error)) {
+    if (!s.recompute(climber, error)) {
         return false;
     }
     // Upstream's `init` charge, `2 z` on its split model.
@@ -1272,7 +1588,8 @@ bool GridClimber::seed(std::int32_t climber, std::span<const double> point, std:
         charge_seed<<<grid_for((m.nrow + kThreads - 1) / kThreads), kThreads, 0, s.stream>>>(
             m, s.view, climber);
     }
-    if (!ok(cudaGetLastError(), what, error) || !ok(cudaStreamSynchronize(s.stream), what, error)) {
+    if (!ok(cudaGetLastError(), what, error) || !s.report(s.latest, error) ||
+        !ok(cudaStreamSynchronize(s.stream), what, error)) {
         return false;
     }
     s.seeded[k] = 1;
@@ -1286,6 +1603,9 @@ bool GridClimber::read_state(std::int32_t climber, State& out, std::string& erro
     if (climber < 0 || climber >= s.options.climbers ||
         s.seeded[static_cast<std::size_t>(climber)] == 0) {
         error = "grid climber: read_state takes a seeded climber";
+        return false;
+    }
+    if (!s.idle("grid climber: read_state", error)) {
         return false;
     }
     const std::int64_t k = climber;
@@ -1338,47 +1658,96 @@ void GridClimber::set_target_objective(double objective) {
 }
 
 void GridClimber::request_stop() {
-    impl_->stop_requested.store(true, std::memory_order_relaxed);
+    std::atomic_ref<std::int32_t>(*impl_->stop.get()).store(1, std::memory_order_relaxed);
 }
 
-bool GridClimber::launch(std::uint64_t /*max_steps*/, std::string& error) {
-    error = kGridNotYet;
-    return false;
-}
-
-bool GridClimber::run(std::uint64_t steps, std::string& error) {
+bool GridClimber::launch(std::uint64_t max_steps, std::string& error) {
     Impl& s = *impl_;
-    if (std::find(s.seeded.begin(), s.seeded.end(), 0) != s.seeded.end()) {
-        error = "grid climber: run takes seeded climbers";
+    if (!s.idle("grid climber: launch", error)) {
         return false;
     }
-    const auto period = static_cast<std::uint64_t>(s.options.lhs_refresh_period);
-    const auto steps_all = [&] {
-        for (std::uint64_t i = 0; i < steps; ++i) {
-            if (!s.step(error)) {
-                return false;
-            }
-            for (std::int32_t k = 0; k < s.options.climbers; ++k) {
-                std::uint64_t& taken = s.host_steps[static_cast<std::size_t>(k)];
-                ++taken;
-                if (taken % period == 0 && !s.recompute(k, true, error)) {
-                    return false;
-                }
-            }
-        }
-        return ok(cudaStreamSynchronize(s.stream), "grid climber: run", error);
-    };
-    if (!steps_all()) {
-        // Part of a step may have run: nothing is read until a new `seed`.
-        std::ranges::fill(s.seeded, std::uint8_t{0});
-        std::ranges::fill(s.weighted, std::uint8_t{0});
+    if (!s.all_seeded()) {
+        error = "grid climber: launch takes seeded climbers";
+        return false;
+    }
+    if (max_steps == 0 || s.stopped() || s.all_finished(s.latest)) {
+        return true;
+    }
+    if ((s.exec == nullptr && !s.capture(error)) || !s.start(max_steps, error)) {
+        s.fail();
+        return false;
+    }
+    const auto per_replay = static_cast<std::uint64_t>(s.options.steps_per_replay);
+    s.replays_left = ((max_steps - 1) / per_replay) + 1;
+    s.running = true;
+    s.head = 0;
+    s.in_flight = 0;
+    if (!s.top_up(error)) {
+        s.fail();
         return false;
     }
     return true;
 }
 
-GridClimber::Poll GridClimber::poll(std::string& /*error*/) {
-    return Poll::kDone;
+bool GridClimber::run(std::uint64_t steps, std::string& error) {
+    Impl& s = *impl_;
+    if (!s.idle("grid climber: run", error)) {
+        return false;
+    }
+    if (!s.all_seeded()) {
+        error = "grid climber: run takes seeded climbers";
+        return false;
+    }
+    const auto steps_all = [&] {
+        if (!s.start(std::numeric_limits<std::uint64_t>::max(), error)) {
+            return false;
+        }
+        for (std::uint64_t i = 0; i < steps; ++i) {
+            if (!s.step(false, error)) {
+                return false;
+            }
+        }
+        return s.report(s.latest, error) &&
+               ok(cudaStreamSynchronize(s.stream), "grid climber: run", error);
+    };
+    if (!steps_all()) {
+        // Part of a step may have run: nothing is read until a new `seed`.
+        s.fail();
+        return false;
+    }
+    return true;
+}
+
+GridClimber::Poll GridClimber::poll(std::string& error) {
+    Impl& s = *impl_;
+    if (!s.running) {
+        return Poll::kDone;
+    }
+    while (s.in_flight > 0) {
+        const cudaError_t query = cudaEventQuery(s.events[static_cast<std::size_t>(s.head)]);
+        if (query == cudaErrorNotReady) {
+            break;
+        }
+        if (!ok(query, "grid climber: poll", error)) {
+            s.fail();
+            return Poll::kFailed;
+        }
+        s.latest = s.head;
+        s.head = (s.head + 1) % kReplaysInFlight;
+        --s.in_flight;
+        if (s.ended(s.latest)) {
+            s.replays_left = 0;
+        }
+    }
+    if (s.in_flight == 0 && (s.replays_left == 0 || s.stopped())) {
+        s.running = false;
+        return Poll::kDone;
+    }
+    if (!s.top_up(error)) {
+        s.fail();
+        return Poll::kFailed;
+    }
+    return Poll::kRunning;
 }
 
 bool GridClimber::read_best(std::int32_t climber, std::vector<double>& x,
@@ -1404,42 +1773,100 @@ bool GridClimber::stats(std::int32_t climber, Stats& out, std::string& error) co
         error = "grid climber: stats and read_best take a seeded climber";
         return false;
     }
-    Tally t{};
-    std::int32_t violated = 0;
-    const char* what = "grid climber: stats";
-    if (!ok(cudaMemcpyAsync(&t, s.view.tally + climber, sizeof(t), cudaMemcpyDeviceToHost,
-                            s.stream),
-            what, error) ||
-        !ok(cudaMemcpyAsync(&out.steps, s.view.steps + climber, sizeof(out.steps),
-                            cudaMemcpyDeviceToHost, s.stream),
-            what, error) ||
-        !ok(cudaMemcpyAsync(&violated, s.view.violated_count + climber, sizeof(violated),
-                            cudaMemcpyDeviceToHost, s.stream),
-            what, error) ||
-        !ok(cudaStreamSynchronize(s.stream), what, error)) {
+    if (!s.idle("grid climber: stats", error)) {
         return false;
     }
+    const Report& r = s.reports[static_cast<std::size_t>(s.latest)];
+    const auto k = static_cast<std::size_t>(climber);
+    const Tally& t = r.tally.get()[k];
+    out.steps = r.steps.get()[k];
     out.effort = t.effort;
     out.minima = t.minima;
     out.minima_since_improvement = t.since_improvement;
     out.improvements = t.improvements;
     out.best_objective = t.best_objective;
-    out.violated_rows = violated;
+    out.violated_rows = r.violated.get()[k];
     out.min_violated_rows = t.min_violated;
     out.finished = t.finished != 0;
     return true;
 }
 
-bool GridClimber::export_weights(std::int32_t /*climber*/, Weights& /*out*/,
-                                 std::string& error) const {
-    error = kGridNotYet;
-    return false;
+bool GridClimber::export_weights(std::int32_t climber, Weights& out, std::string& error) const {
+    const Impl& s = *impl_;
+    if (climber < 0 || climber >= s.options.climbers ||
+        s.weighted[static_cast<std::size_t>(climber)] == 0) {
+        error = "grid climber: export_weights takes a climber with weights (seeded or imported)";
+        return false;
+    }
+    if (!s.idle("grid climber: export_weights", error)) {
+        return false;
+    }
+    const std::int64_t row = std::int64_t{climber} * s.view.row_stride;
+    const char* what = "grid climber: export_weights";
+    if (!s.copy_out(out.left, s.view.weight_left + row, s.model->nrow, error, what) ||
+        !s.copy_out(out.right, s.view.weight_right + row, s.model->nrow, error, what) ||
+        !ok(cudaStreamSynchronize(s.stream), what, error)) {
+        return false;
+    }
+    // cuOpt's CPU-lane seed (the design note on #315): each row's larger
+    // weight on both of its sides.
+    for (std::size_t r = 0; r < out.left.size(); ++r) {
+        const std::int32_t w = std::max(out.left[r], out.right[r]);
+        out.left[r] = w;
+        out.right[r] = w;
+    }
+    // No objective weight in feasibility mode, the only one `create` takes.
+    out.objective = 0;
+    return true;
 }
 
-bool GridClimber::import_weights(std::int32_t /*climber*/, const Weights& /*in*/,
-                                 std::string& error) {
-    error = kGridNotYet;
-    return false;
+bool GridClimber::import_weights(std::int32_t climber, const Weights& in, std::string& error) {
+    Impl& s = *impl_;
+    const auto nrow = static_cast<std::size_t>(s.model->nrow);
+    const auto negative = [](std::int32_t w) { return w < 0; };
+    if (climber < 0 || climber >= s.options.climbers || in.left.size() != nrow ||
+        in.right.size() != nrow || std::ranges::any_of(in.left, negative) ||
+        std::ranges::any_of(in.right, negative) || in.objective < 0) {
+        error =
+            "grid climber: import_weights takes a climber index and nrow left and right weights, "
+            "each at least 0";
+        return false;
+    }
+    if (in.objective != 0) {
+        error = "grid climber: an objective weight needs the objective mode (#404)";
+        return false;
+    }
+    if (!s.idle("grid climber: import_weights", error)) {
+        return false;
+    }
+    const auto k = static_cast<std::size_t>(climber);
+    const std::int64_t row = std::int64_t{climber} * s.view.row_stride;
+    const char* what = "grid climber: import_weights";
+    // Unusable until the import succeeds: a failure part way leaves
+    // weights, and with them candidates, nothing should read.
+    const bool was_seeded = s.seeded[k] != 0;
+    s.seeded[k] = 0;
+    s.weighted[k] = 0;
+    // From pageable memory: each copy has read its source when it returns.
+    if (nrow > 0 &&
+        (!ok(cudaMemcpyAsync(s.view.weight_left + row, in.left.data(), nrow * sizeof(std::int32_t),
+                             cudaMemcpyHostToDevice, s.stream),
+             what, error) ||
+         !ok(cudaMemcpyAsync(s.view.weight_right + row, in.right.data(),
+                             nrow * sizeof(std::int32_t), cudaMemcpyHostToDevice, s.stream),
+             what, error))) {
+        return false;
+    }
+    // A seeded climber's candidates were scored with the old weights.
+    if (was_seeded) {
+        s.rescore(climber);
+    }
+    if (!ok(cudaGetLastError(), what, error) || !ok(cudaStreamSynchronize(s.stream), what, error)) {
+        return false;
+    }
+    s.seeded[k] = was_seeded ? 1 : 0;
+    s.weighted[k] = 1;
+    return true;
 }
 
 }  // namespace gpu_fj

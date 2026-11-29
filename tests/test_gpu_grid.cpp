@@ -24,6 +24,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -645,6 +646,7 @@ TEST_CASE("gpu_fj: a grid climber is refused when misused or when it does not fi
         },
         [](GridClimber::Options& o) { o.weight_smoothing_probability = 1.5; },
         [](GridClimber::Options& o) { o.minima_for_exit = -1; },
+        [](GridClimber::Options& o) { o.steps_per_replay = 0; },
     };
     for (std::size_t i = 0; i < bad.size(); ++i) {
         INFO("bad option " << i);
@@ -670,7 +672,7 @@ TEST_CASE("gpu_fj: a grid climber is refused when misused or when it does not fi
     std::vector<double> best;
     REQUIRE_FALSE(climber->read_best(1, best, error));
     REQUIRE_FALSE(climber->launch(1, error));
-    REQUIRE(error == gpu_fj::kGridNotYet);
+    REQUIRE(error == "grid climber: launch takes seeded climbers");
 }
 
 namespace {
@@ -702,6 +704,41 @@ void require_same(const GridClimber::Stats& a, const GridClimber::Stats& b) {
     REQUIRE(a.violated_rows == b.violated_rows);
     REQUIRE(a.min_violated_rows == b.min_violated_rows);
     REQUIRE(a.finished == b.finished);
+}
+
+// Adds a row no point satisfies, a finite-upper column above its bound, so
+// a climber never finishes in feasibility mode, while its minima never exit
+// (`minima_for_exit` at the max).
+void add_unsatisfiable_row(Highs& highs) {
+    const HighsLp& lp = highs.getLp();
+    std::int32_t col = 0;
+    while (!std::isfinite(lp.col_upper_[col])) {
+        ++col;
+    }
+    const double one = 1.0;
+    REQUIRE(highs.addRow(lp.col_upper_[col] + 1.0, kHighsInf, 1, &col, &one) == HighsStatus::kOk);
+}
+
+GridClimber::Options never_finishing() {
+    GridClimber::Options options = feasibility();
+    options.minima_for_exit = std::numeric_limits<std::int64_t>::max();
+    return options;
+}
+
+// Polls the launch to its end.  No clock: a launch ends on its budget.
+GridClimber::Poll finish(GridClimber& climber, std::string& error) {
+    GridClimber::Poll p = GridClimber::Poll::kRunning;
+    while ((p = climber.poll(error)) == GridClimber::Poll::kRunning) {
+        std::this_thread::yield();
+    }
+    return p;
+}
+
+std::uint64_t steps_of(const GridClimber& climber, std::int32_t k) {
+    GridClimber::Stats stats;
+    std::string error;
+    REQUIRE(climber.stats(k, stats, error));
+    return stats.steps;
 }
 
 }  // namespace
@@ -770,19 +807,12 @@ TEST_CASE("gpu_fj: a grid climber's LHS does not drift over 10^5 steps", "[gpu]"
     constexpr std::uint64_t kSteps = 100000;
     Highs highs;
     gpu_test::read(highs, "gesa2.mps");
-    const HighsLp& lp = highs.getLp();
-    std::int32_t col = 0;
-    while (!std::isfinite(lp.col_upper_[col])) {
-        ++col;
-    }
-    const double one = 1.0;
-    REQUIRE(highs.addRow(lp.col_upper_[col] + 1.0, kHighsInf, 1, &col, &one) == HighsStatus::kOk);
+    add_unsatisfiable_row(highs);
     const Setup s(highs.getLp(), highs.getOptions().log_options);
     const gpu_fj::GridHostModel host(s.problem);
     const gpu_fj::GridModelData d = host.data();
-    GridClimber::Options options = feasibility();
+    GridClimber::Options options = never_finishing();
     options.lhs_refresh_period = 2 * kSteps;
-    options.minima_for_exit = std::numeric_limits<std::int64_t>::max();
     const auto model = build_model(d, options);
     gpu_fj::GridModel::Arrays a;
     std::string error;
@@ -845,6 +875,301 @@ TEST_CASE("gpu_fj: a grid climber finds a feasible point on presolved bundled MI
         }
         REQUIRE(std::fabs(objective - stats.best_objective) <= 1e-9 * (1.0 + std::fabs(objective)));
     }
+}
+
+// A launch replays the steps `run` takes, bit for bit (#320): the graph's
+// steps, its budget halting it part way through the fourth replay, and the
+// launch's queued replays leave every climber where `run` does.  The
+// launch goes first, so the `run` behind it also shows that polling left
+// no error behind.
+TEST_CASE("gpu_fj: a grid climber's launch takes the steps run takes, bit for bit", "[gpu]") {
+    std::int64_t unfinished = 0;
+    for (const char* instance : gpu_test::kInstances) {
+        INFO(instance);
+        Highs highs;
+        gpu_test::read(highs, instance);
+        const Setup s(highs.getLp(), highs.getOptions().log_options);
+        const gpu_fj::GridHostModel host(s.problem);
+        const gpu_fj::GridModelData d = host.data();
+        GridClimber::Options options = feasibility(2);
+        options.weight_smoothing_probability = 0.05;
+        options.lhs_refresh_period = 70;
+        const std::uint64_t n = (3 * static_cast<std::uint64_t>(options.steps_per_replay)) + 7;
+        const auto model = build_model(d, options);
+        std::string error;
+        auto climber = GridClimber::create(*model, options, error);
+        INFO(error);
+        REQUIRE(climber != nullptr);
+        std::vector<GridClimber::State> states(4);
+        std::vector<GridClimber::Stats> stats(4);
+        for (int pass = 0; pass < 2; ++pass) {
+            INFO("pass " << pass);
+            REQUIRE(climber->seed(0, gpu_test::interior_start(d), 99, false, error));
+            REQUIRE(climber->seed(1, gpu_test::bound_start(d), 5, false, error));
+            if (pass == 0) {
+                REQUIRE(climber->launch(n, error));
+                REQUIRE(finish(*climber, error) == GridClimber::Poll::kDone);
+            } else {
+                REQUIRE(climber->run(n, error));
+            }
+            for (std::int32_t k = 0; k < 2; ++k) {
+                const std::size_t at =
+                    (2 * static_cast<std::size_t>(pass)) + static_cast<std::size_t>(k);
+                REQUIRE(climber->read_state(k, states[at], error));
+                REQUIRE(climber->stats(k, stats[at], error));
+            }
+        }
+        for (std::size_t k = 0; k < 2; ++k) {
+            INFO("climber " << k);
+            require_same(states[k], states[2 + k]);
+            require_same(stats[k], stats[2 + k]);
+            if (!stats[k].finished) {
+                REQUIRE(stats[k].steps == n);
+                ++unfinished;
+            }
+        }
+    }
+    REQUIRE(unfinished > 0);
+}
+
+// On a climber that never finishes, a launch takes exactly its budget, a
+// stop ends a launch of no practical budget within the two replays in
+// flight, and every later launch is a no-op; `run` ignores the stop.
+// Everything but `poll` is refused while a launch runs.
+TEST_CASE("gpu_fj: a grid climber's launch takes its budget and ends on a stop", "[gpu]") {
+    Highs highs;
+    gpu_test::read(highs, "gesa2.mps");
+    add_unsatisfiable_row(highs);
+    const Setup s(highs.getLp(), highs.getOptions().log_options);
+    const gpu_fj::GridHostModel host(s.problem);
+    const gpu_fj::GridModelData d = host.data();
+    const GridClimber::Options options = never_finishing();
+    const auto per = static_cast<std::uint64_t>(options.steps_per_replay);
+    const auto model = build_model(d, options);
+    gpu_fj::GridModel::Arrays a;
+    std::string error;
+    REQUIRE(model->download(a, error));
+    auto climber = GridClimber::create(*model, options, error);
+    INFO(error);
+    REQUIRE(climber != nullptr);
+    REQUIRE(climber->seed(0, gpu_test::interior_start(d), 3, false, error));
+
+    REQUIRE(climber->launch(0, error));
+    REQUIRE(climber->poll(error) == GridClimber::Poll::kDone);
+    REQUIRE(steps_of(*climber, 0) == 0);
+
+    REQUIRE(climber->launch(per + 7, error));
+    // Refused until `poll` reports the launch done, which it has not yet.
+    REQUIRE_FALSE(climber->launch(1, error));
+    REQUIRE(error == "grid climber: launch: not while a launch runs");
+    REQUIRE_FALSE(climber->run(1, error));
+    REQUIRE(error == "grid climber: run: not while a launch runs");
+    REQUIRE_FALSE(climber->seed(0, gpu_test::bound_start(d), 4, false, error));
+    REQUIRE(error == "grid climber: seed: not while a launch runs");
+    GridClimber::Stats stats;
+    REQUIRE_FALSE(climber->stats(0, stats, error));
+    REQUIRE(error == "grid climber: stats: not while a launch runs");
+    std::vector<double> best;
+    REQUIRE_FALSE(climber->read_best(0, best, error));
+    GridClimber::State st;
+    REQUIRE_FALSE(climber->read_state(0, st, error));
+    REQUIRE(error == "grid climber: read_state: not while a launch runs");
+    GridClimber::Weights w;
+    REQUIRE_FALSE(climber->export_weights(0, w, error));
+    REQUIRE(error == "grid climber: export_weights: not while a launch runs");
+    w.left.assign(static_cast<std::size_t>(d.nrow), 1);
+    w.right = w.left;
+    REQUIRE_FALSE(climber->import_weights(0, w, error));
+    REQUIRE(error == "grid climber: import_weights: not while a launch runs");
+    REQUIRE(finish(*climber, error) == GridClimber::Poll::kDone);
+    REQUIRE(climber->poll(error) == GridClimber::Poll::kDone);
+    REQUIRE(climber->stats(0, stats, error));
+    REQUIRE(stats.steps == per + 7);
+    REQUIRE_FALSE(stats.finished);
+
+    REQUIRE(climber->launch(2 * per, error));
+    REQUIRE(finish(*climber, error) == GridClimber::Poll::kDone);
+    const std::uint64_t before = steps_of(*climber, 0);
+    REQUIRE(before == (3 * per) + 7);
+
+    // At most the two replays a launch keeps in flight run before the stop,
+    // since no `poll` enqueues more in between: one-sided, no clock.
+    REQUIRE(climber->launch(std::numeric_limits<std::uint64_t>::max(), error));
+    climber->request_stop();
+    REQUIRE(finish(*climber, error) == GridClimber::Poll::kDone);
+    const std::uint64_t stopped = steps_of(*climber, 0);
+    REQUIRE(stopped <= before + (2 * per));
+
+    REQUIRE(climber->launch(10, error));
+    REQUIRE(climber->poll(error) == GridClimber::Poll::kDone);
+    REQUIRE(steps_of(*climber, 0) == stopped);
+
+    REQUIRE(climber->run(5, error));
+    REQUIRE(steps_of(*climber, 0) == stopped + 5);
+    REQUIRE(climber->read_state(0, st, error));
+    Seen seen;
+    require_state(seen, a, d, st, st.weight_left, st.weight_right, false);
+}
+
+// A model past every grid the step caps at `kRefreshBlocks` (1024) blocks
+// of 256 threads: more columns than those threads, for the periodic
+// refresh, more rows than their warps, for the periodic recompute, and
+// more nonzeros than either.  Row r covers every column j with
+// j % kRows == r, and one more row no binary satisfies keeps the climber
+// unfinished, so a launch takes its whole budget; the step that ends it
+// is a periodic recompute, after which every candidate must match.
+TEST_CASE("gpu_fj: a grid climber's launch steps a model past its capped grids", "[gpu]") {
+    constexpr std::int32_t kRows = 9000;
+    constexpr std::int32_t kCols = 30 * kRows;
+    static_assert(kCols > 1024 * 256 && kRows > 1024 * (256 / 32));
+    HighsLp lp;
+    lp.num_col_ = kCols;
+    lp.num_row_ = kRows + 1;
+    lp.col_cost_.assign(kCols, 1.0);
+    lp.col_lower_.assign(kCols, 0.0);
+    lp.col_upper_.assign(kCols, 1.0);
+    lp.integrality_.assign(kCols, HighsVarType::kInteger);
+    lp.row_lower_.assign(kRows, 1.0);
+    lp.row_lower_.push_back(2.0);
+    lp.row_upper_.assign(kRows + 1, kHighsInf);
+    HighsSparseMatrix& m = lp.a_matrix_;
+    m.format_ = MatrixFormat::kColwise;
+    m.num_col_ = kCols;
+    m.num_row_ = kRows + 1;
+    // An empty matrix's `start_` holds its one 0.
+    m.start_.clear();
+    for (std::int32_t j = 0; j < kCols; ++j) {
+        m.start_.push_back(static_cast<HighsInt>(m.index_.size()));
+        m.index_.push_back(j % kRows);
+        m.value_.push_back(1.0);
+        if (j == 0) {
+            m.index_.push_back(kRows);
+            m.value_.push_back(1.0);
+        }
+    }
+    m.start_.push_back(static_cast<HighsInt>(m.index_.size()));
+    Highs highs;
+    REQUIRE(highs.setOptionValue("output_flag", false) == HighsStatus::kOk);
+    REQUIRE(highs.passModel(lp) == HighsStatus::kOk);
+    const Setup s(highs.getLp(), highs.getOptions().log_options);
+    const gpu_fj::GridHostModel host(s.problem);
+    const gpu_fj::GridModelData d = host.data();
+    REQUIRE(d.nnz > std::int64_t{1024} * 256);
+    GridClimber::Options options = never_finishing();
+    options.lhs_refresh_period = 25;
+    const std::uint64_t n = (2 * static_cast<std::uint64_t>(options.steps_per_replay)) + 25;
+    REQUIRE(n % static_cast<std::uint64_t>(options.lhs_refresh_period) == 0);
+    const auto model = build_model(d, options);
+    gpu_fj::GridModel::Arrays a;
+    std::string error;
+    REQUIRE(model->download(a, error));
+    auto climber = GridClimber::create(*model, options, error);
+    INFO(error);
+    REQUIRE(climber != nullptr);
+    REQUIRE(climber->seed(0, gpu_test::bound_start(d), 11, false, error));
+    REQUIRE(climber->launch(n, error));
+    REQUIRE(finish(*climber, error) == GridClimber::Poll::kDone);
+    GridClimber::Stats stats;
+    REQUIRE(climber->stats(0, stats, error));
+    REQUIRE(stats.steps == n);
+    REQUIRE_FALSE(stats.finished);
+    GridClimber::State st;
+    REQUIRE(climber->read_state(0, st, error));
+    Seen seen;
+    require_state(seen, a, d, st, st.weight_left, st.weight_right, true);
+}
+
+// A climber's weights (#320): a `seed` with `keep_weights` keeps what its
+// run left, one without resets them; the export gives each row's larger
+// weight on both sides; an import sets them, rescoring a seeded climber's
+// candidates, and an unseeded climber's next `seed` keeps them.
+TEST_CASE("gpu_fj: a grid climber's weights persist, export and import", "[gpu]") {
+    Highs highs;
+    gpu_test::read(highs, "gesa2.mps");
+    add_unsatisfiable_row(highs);
+    const Setup s(highs.getLp(), highs.getOptions().log_options);
+    const gpu_fj::GridHostModel host(s.problem);
+    const gpu_fj::GridModelData d = host.data();
+    GridClimber::Options options = never_finishing();
+    options.climbers = 2;
+    const auto model = build_model(d, options);
+    gpu_fj::GridModel::Arrays a;
+    std::string error;
+    REQUIRE(model->download(a, error));
+    auto climber = GridClimber::create(*model, options, error);
+    INFO(error);
+    REQUIRE(climber != nullptr);
+    const auto nrow = static_cast<std::size_t>(d.nrow);
+    const std::vector<std::int32_t> reset(nrow, options.initial_weight);
+    GridClimber::Weights w;
+    REQUIRE_FALSE(climber->export_weights(1, w, error));
+    REQUIRE(error.starts_with("grid climber: export_weights takes a climber with weights"));
+
+    const std::vector<double> start = gpu_test::interior_start(d);
+    REQUIRE(climber->seed(0, start, 3, false, error));
+    REQUIRE(climber->seed(1, start, 4, false, error));
+    REQUIRE(climber->launch(1000, error));
+    REQUIRE(finish(*climber, error) == GridClimber::Poll::kDone);
+    GridClimber::Stats stats;
+    REQUIRE(climber->stats(0, stats, error));
+    REQUIRE(stats.minima > 0);
+    GridClimber::State ran;
+    REQUIRE(climber->read_state(0, ran, error));
+    REQUIRE((ran.weight_left != reset || ran.weight_right != reset));
+
+    REQUIRE(climber->export_weights(0, w, error));
+    REQUIRE(w.objective == 0);
+    REQUIRE(w.left.size() == nrow);
+    REQUIRE(w.right == w.left);
+    for (std::size_t r = 0; r < nrow; ++r) {
+        REQUIRE(w.left[r] == std::max(ran.weight_left[r], ran.weight_right[r]));
+    }
+
+    Seen seen;
+    GridClimber::State st;
+    REQUIRE(climber->seed(0, gpu_test::bound_start(d), 5, true, error));
+    REQUIRE(climber->read_state(0, st, error));
+    require_state(seen, a, d, st, ran.weight_left, ran.weight_right, true);
+    REQUIRE(climber->seed(0, gpu_test::bound_start(d), 5, false, error));
+    REQUIRE(climber->read_state(0, st, error));
+    require_state(seen, a, d, st, reset, reset, true);
+
+    // Into a seeded climber: its candidates are scored with the import.
+    REQUIRE(climber->import_weights(0, w, error));
+    REQUIRE(climber->read_state(0, st, error));
+    require_state(seen, a, d, st, w.left, w.right, true);
+
+    // Into an unseeded one (a fresh climber's 1): kept by the next seed.
+    auto fresh = GridClimber::create(*model, options, error);
+    REQUIRE(fresh != nullptr);
+    REQUIRE(fresh->import_weights(1, w, error));
+    GridClimber::Weights out;
+    REQUIRE(fresh->export_weights(1, out, error));
+    REQUIRE(out.left == w.left);
+    REQUIRE_FALSE(fresh->read_state(1, st, error));
+    REQUIRE(fresh->seed(1, start, 6, true, error));
+    REQUIRE(fresh->read_state(1, st, error));
+    require_state(seen, a, d, st, w.left, w.right, true);
+
+    GridClimber::Weights bad = w;
+    bad.left.push_back(1);
+    REQUIRE_FALSE(climber->import_weights(0, bad, error));
+    REQUIRE(error.starts_with("grid climber: import_weights takes"));
+    bad = w;
+    bad.right[0] = -1;
+    REQUIRE_FALSE(climber->import_weights(0, bad, error));
+    REQUIRE(error.starts_with("grid climber: import_weights takes"));
+    bad = w;
+    bad.objective = -1;
+    REQUIRE_FALSE(climber->import_weights(0, bad, error));
+    REQUIRE(error.starts_with("grid climber: import_weights takes"));
+    bad.objective = 1;
+    REQUIRE_FALSE(climber->import_weights(0, bad, error));
+    REQUIRE(error == "grid climber: an objective weight needs the objective mode (#404)");
+    REQUIRE_FALSE(climber->import_weights(2, w, error));
+    // A refused import changes nothing.
+    REQUIRE(climber->read_state(0, st, error));
+    require_state(seen, a, d, st, w.left, w.right, true);
 }
 
 #endif  // MIP_HEURISTICS_HAS_GPU_FJ

@@ -3872,7 +3872,7 @@ must move with them on a HiGHS bump.
   nothing yet** (#317): setting it changes no run.
 - **Meaning**: Reserved to make `mip_heuristic_fj_gpu` race one cuOpt-style
   grid climber (`gpu_fj::GridClimber`, `src/gpu/grid_climber.h`, epic
-  #315) in place of today's batch, once the climber's kernels exist. Its
+  #315) in place of today's batch, once the race drives it (#311, #340). Its
   design note, memory formula, effort unit and threshold are on #315.
 
 ### `kStepThreads` — threads per climber block
@@ -3990,8 +3990,25 @@ must move with them on a HiGHS bump.
 - **Meaning**: a step's `refresh_candidates` runs this many blocks per
   climber, each taking one listed column at a time from the refresh list
   the move's related columns filled. Fixed because the list's length is
-  known only on the device. Moves no result, since each column's refresh
-  is independent. A starting point for #322's load balancing.
+  known only on the device. It also caps the grids of the periodic LHS
+  recompute (`recompute_lhs`, a warp per row) and its full refresh, which
+  every step launches and the device skips unless due: most steps' blocks
+  only return, and every one of those kernels strides. Moves no result,
+  since each column's refresh and each row's sum is independent. A
+  starting point for #322's load balancing.
+
+### `kReplaysInFlight` — CUDA graph replays a grid launch keeps queued
+
+- **File**: `src/gpu/grid_climber.cu`
+- **Default**: `2`
+- **Meaning**: `GridClimber::launch` enqueues at most this many replays of
+  its `steps_per_replay`-step graph, each followed by its report copy and
+  an event, and `poll` tops the stream up as they complete: one running
+  and one queued, so the device does not idle between two polls. It bounds
+  what a stop waits on: the rest of the replay the stop lands in and the
+  queued one, both no-ops past the step that reads it, and the race's
+  stop latency grows by a replay per extra slot. Moves no result: a launch
+  takes the steps `run` takes, bit for bit.
 
 ### `kGridRelatedSliceCells` — gathered cells per slice of the grid table build
 
