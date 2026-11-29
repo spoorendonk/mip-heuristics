@@ -80,7 +80,9 @@ public:
             lanes_[c].trace.worker = worker + static_cast<int>(c);
             lanes_[c].seed = random_seed + static_cast<std::uint64_t>(worker) + c;
         }
+        point_.reserve(static_cast<size_t>(model.ncol));
         start_.reserve(static_cast<size_t>(model.ncol));
+        best_.reserve(static_cast<size_t>(model.ncol));
     }
 
     // Every climber's first seed; false, `error` empty, when the race ends
@@ -260,10 +262,10 @@ void race_on_gpu(const ProblemView& problem, const ExecutionContext& exec, int w
         climber = gpu_fj::GridClimber::create(*model, options, report.error);
     }
     if (!climber) {
-        // A setup cut short by the race's end is no failure to warn about.
-        if (exec.past_deadline()) {
-            report.error.clear();
-        } else if (report.error.empty()) {
+        // A setup cut short by the race's end is no failure to warn about:
+        // a cancelled build leaves `error` empty.  One that failed is,
+        // whenever the stop came, or every later epoch fails again unwarned.
+        if (report.error.empty() && !exec.past_deadline()) {
             report.error = "device setup failed";
         }
         return;

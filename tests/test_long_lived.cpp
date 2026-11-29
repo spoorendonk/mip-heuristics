@@ -1009,8 +1009,13 @@ TEST_CASE("long-lived gpu: the race spans the solve and the time limit stops it"
     REQUIRE_FALSE(lines.empty());
     const std::string& last = lines.back();
     REQUIRE(field(last, "stopped_by") == "deadline");
-    REQUIRE(field(last, "gpu_context").empty());
-    REQUIRE(std::stoull(field(last, "gpu_steps")) > 0);
+    // A context still pending at the limit (devices shared under `ctest
+    // -j`) took no step; one that came up did.
+    if (field(last, "gpu_context") == "pending") {
+        REQUIRE(field(last, "gpu_steps") == "0");
+    } else {
+        REQUIRE(std::stoull(field(last, "gpu_steps")) > 0);
+    }
     // The join's latency is reported, not asserted against the clock: the
     // device side's bound is the grid climber's stop test's (CLAUDE.md,
     // Testing).
@@ -1027,6 +1032,22 @@ TEST_CASE("long-lived gpu: the race spans the solve and the time limit stops it"
     if (field(last, "found") == "1") {
         REQUIRE(solve.submitted > 0);
     }
+}
+
+// The owner starts before the presolve-only exit, so a race there would
+// span the chain alone: there is none, and the chain's FJ keeps the GPU.
+TEST_CASE("long-lived gpu: a presolve-only run keeps the chain's race", "[gpu][long-lived]") {
+    const OwnerSolve solve = solve_with_owner("lseu.mps", [](Highs& h) {
+        gpu_on(h, 0);
+        require_option(h, "mip_heuristic_presolve_only", true);
+    });
+    REQUIRE(solve.status == HighsModelStatus::kSolutionLimit);
+    REQUIRE(gpu_lines(solve.lines).empty());
+    const auto chain = std::ranges::find_if(solve.lines, [](const std::string& l) {
+        return l.contains("[Heur] name=fj phase=presolve ");
+    });
+    REQUIRE(chain != solve.lines.end());
+    REQUIRE_FALSE(field(*chain, "gpu_steps").empty());
 }
 
 // Each restart pauses the race (one line) and, when the solve goes on,

@@ -106,6 +106,15 @@ class HeuristicSample:
     # (#356): the bound a stop's latency is documented against.  None on
     # every other line.
     join_ms: float | None = None
+    # FJ's GPU race (#305): its launches on the chain's `name=fj` line, its
+    # climbers' steps on the long-lived race's (#340).  The race's
+    # `phase=longlived` line shares `name=fj` with the CPU FJ slots' and is
+    # told from them by this field alone, so an aggregate over long-lived
+    # FJ separates on it.  None on every line without a GPU race.
+    gpu_steps: int | None = None
+    # `pending` on a long-lived race's line whose CUDA context never came
+    # (#340); None otherwise.
+    gpu_context: str | None = None
 
 
 @dataclass
@@ -824,7 +833,8 @@ def _tagged_fields(line: str, tag: str) -> dict[str, str] | None:
 # `abandoned_setup` likewise for logs written before #119, `stopped_by`
 # for logs before #303 and for `early_fj`, `dispatch` on `dive` and
 # `early_fj` lines and on chain lines before #361, and `join_ms` on every
-# line but a long-lived slot's.  None of them is in
+# line but a long-lived slot's; `gpu_steps` and `gpu_context` on FJ's GPU
+# race lines only.  None of them is in
 # `_HEUR_KEYS`: a required key drops the whole line, which would discard
 # every archived log rather than read the fields it does carry.
 _HEUR_TAG = "[Heur]"
@@ -850,6 +860,7 @@ def _parse_heur(line: str) -> HeuristicSample | None:
         abandoned = fields.get("abandoned_setup")
         dispatch = fields.get("dispatch")
         join_ms = fields.get("join_ms")
+        gpu_steps = fields.get("gpu_steps")
         return HeuristicSample(
             name=fields["name"],
             phase=fields["phase"],
@@ -867,6 +878,8 @@ def _parse_heur(line: str) -> HeuristicSample | None:
             stopped_by=fields.get("stopped_by"),
             dispatch=None if dispatch is None else int(dispatch),
             join_ms=None if join_ms is None else float(join_ms),
+            gpu_steps=None if gpu_steps is None else int(gpu_steps),
+            gpu_context=fields.get("gpu_context"),
         )
     except ValueError:
         return None

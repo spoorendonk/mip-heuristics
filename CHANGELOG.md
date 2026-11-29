@@ -23,8 +23,9 @@ linked from each entry.
   finds reach HiGHS through the long-lived queue. It books a
   `[Heur] name=fj phase=longlived` line with its `gpu_steps` (real
   steps), and `gpu_context=pending` when the CUDA context never came. The
-  chain's FJ then runs on the CPU only. A default run is unchanged: both
-  options are off.
+  chain's FJ then runs on the CPU only. With `mip_heuristic_presolve_only`
+  on there is no race, and the chain's FJ keeps the GPU as before. A
+  default run is unchanged: both options are off.
 
 - **FJ's lane 5 tries cuOpt's p-median start** (#396, part of #373): with
   `mip_heuristic_fj_personas` on, lane 5's first worker recognises a

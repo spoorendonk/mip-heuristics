@@ -730,6 +730,17 @@ def test_longlived_line_carries_dispatch_and_join_ms():
     assert (chain.dispatch, chain.join_ms) == (3, None)
 
 
+def test_longlived_gpu_race_line_is_told_from_a_cpu_slot():
+    """The #340 race's line shares `name=fj` and differs by `gpu_steps`."""
+    race = _heur("fj", 900, phase="longlived", abandoned=0).rstrip("\n") + (
+        " stopped_by=deadline gpu_steps=0 dispatch=18 join_ms=0.2 gpu_context=pending\n"
+    )
+    cpu, gpu = parse_log(_slot("fj", 400, 17) + race).heuristic_samples
+    assert (cpu.gpu_steps, cpu.gpu_context) == (None, None)
+    assert (gpu.name, gpu.phase, gpu.dispatch) == ("fj", "longlived", 18)
+    assert (gpu.gpu_steps, gpu.gpu_context, gpu.join_ms) == (0, "pending", 0.2)
+
+
 def test_longlived_slots_of_one_name_bind_their_own_offers():
     """Two fj slots run at once, so their offers interleave under one name.
 
