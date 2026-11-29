@@ -1425,13 +1425,16 @@ struct BenchRun {
 
 // One grid climber under `options` on `problem`, driven as the long-lived
 // race drives it (`fj_long_lived_gpu.cpp`) with a source that has no point:
-// the model build stopped at the deadline, launches of `kGridLaunchReplays`
+// the model build stopped at the deadline (unless `stop_build` is false, as
+// for a warm-up, which must reach a launch), launches of `kGridLaunchReplays`
 // replays polled every `kGridPollInterval`, each aimed below the best so
 // far, a finished climber seeded again from FJ's own start with its weights
 // kept and the next seed, and the launch the deadline falls in stopped
-// (`request_stop`).
+// (`request_stop`), whose halted tail the timed window keeps, as the race
+// pays it.  A model or climber the device refuses prints why to stderr and
+// gives a row with no seed, so the bench goes on to the next model.
 BenchRun grid_run(const ProblemView& problem, const gpu_fj::GridClimber::Options& options,
-                  double seconds) {
+                  double seconds, bool stop_build = true) {
     std::string error;
     BenchRun out;
     const Clock::time_point origin = Clock::now();
@@ -1439,15 +1442,20 @@ BenchRun grid_run(const ProblemView& problem, const gpu_fj::GridClimber::Options
     const gpu_fj::GridHostModel host(problem);
     REQUIRE(host.legal_bounds());
     const gpu_fj::GridModelData d = host.data();
-    const auto model =
-        gpu_fj::GridModel::build(d, options, error, std::numeric_limits<std::uint64_t>::max(),
-                                 gpu_fj::kGridRelatedSliceCells, past);
-    if (model == nullptr && error.empty()) {
-        return out;  // the deadline cut the build short
+    const auto model = gpu_fj::GridModel::build(
+        d, options, error, std::numeric_limits<std::uint64_t>::max(),
+        gpu_fj::kGridRelatedSliceCells, [&] { return stop_build && past(); });
+    // A null model with `error` empty is a build the deadline cut short.
+    std::unique_ptr<gpu_fj::GridClimber> climber;
+    if (model != nullptr) {
+        climber = gpu_fj::GridClimber::create(*model, options, error);
     }
-    require_ok(model != nullptr, error);
-    const auto climber = gpu_fj::GridClimber::create(*model, options, error);
-    require_ok(climber != nullptr, error);
+    if (climber == nullptr) {
+        if (!error.empty()) {
+            std::fprintf(stderr, "grid refused: %s\n", error.c_str());
+        }
+        return out;
+    }
     const std::vector<double> start = bound_start(d);
     std::uint64_t seed = 0;
     require_ok(climber->seed(0, start, seed, false, error), error);
@@ -1516,7 +1524,9 @@ BenchRun grid_run(const ProblemView& problem, const gpu_fj::GridClimber::Options
 }
 
 // One CPU `FjWorker` from FJ's own start, in attempts of the tests' attempt
-// budget, until `seconds` pass or it finishes.
+// budget, until `seconds` pass or it finishes: one FJ run, which ends at
+// upstream FJ's own stall, where a grid row's quality is the best of its
+// reseeds.
 BenchRun cpu_run(const Setup& s, double seconds) {
     const Clock::time_point origin = Clock::now();
     BestSink sink(*s.problem.integrality, 0);
@@ -1634,7 +1644,7 @@ TEST_CASE("gpu_fj: throughput and quality of the grid climber against a CPU FjWo
         // One short untimed run of each configuration first, so a kernel the
         // runtime loads at its first use is not charged to a timed one.
         for (const GridConfig& c : kGridConfigs) {
-            static_cast<void>(grid_run(s.problem, options_of(c), kWarmUpSeconds));
+            static_cast<void>(grid_run(s.problem, options_of(c), kWarmUpSeconds, false));
         }
         for (int repeat = 0; repeat < kRepeats; ++repeat) {
             for (const GridConfig& c : kGridConfigs) {
