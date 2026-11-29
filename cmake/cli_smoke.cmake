@@ -1,6 +1,6 @@
 # The command line as README.md's Quick Start gives it (#419).  Run via
-# `cmake -P`, so the check needs no Python; registered on every build that has
-# a `highs` executable.
+# `cmake -P`, so the check needs no Python; registered on every tree that
+# builds the tests and has a `highs` executable.
 #
 # Required arguments (pass with -D):
 #   HIGHS_EXE  the `highs` executable (HiGHS's `highs-bin`, heuristics in it)
@@ -33,8 +33,10 @@ function(run_highs label)
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "${label}: highs exited with ${result}; log: ${WORK}/${label}.log")
     endif()
-    # The MIP solving report's lines; egout's optimum is 568.1007.
-    if(NOT out MATCHES "\n  Status +Optimal\n  Primal bound +568\\.1007\n")
+    # The MIP solving report's lines.  egout's optimum is 568.1007; Optimal
+    # is reported within mip_rel_gap (1e-4, up to 568.157), and a threaded
+    # run need not land on the same digits, so the bound is matched to 568.1.
+    if(NOT out MATCHES "\n  Status +Optimal\n  Primal bound +568\\.1[0-9]*\n")
         message(FATAL_ERROR "${label}: not solved to egout's optimum; log: ${WORK}/${label}.log")
     endif()
     set(_out "${out}" PARENT_SCOPE)
