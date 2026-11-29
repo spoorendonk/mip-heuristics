@@ -45,7 +45,10 @@ namespace fj {
 // patience gate (#309).  `race` passes the GPU climbers' finds: they raise
 // the pool's best, after which no CPU offer moves it, so without this a
 // race's patience would run out while the GPU is still improving.  It is
-// called from the worker threads, so it must be thread-safe.  An overload
+// called from the worker threads, inside the attempt and under no lock of
+// the runner's, so it must be thread-safe; it may do real work there:
+// `race`'s hands the GPU's held finds to the sink (#409), so it may run
+// `trySolution`, repair LP included, on that worker.  An overload
 // rather than a default argument, so the chain can take `&fj::run` as a
 // runner.
 DispatchOutcome run(const ProblemView& problem, const HeuristicBudget& budget,

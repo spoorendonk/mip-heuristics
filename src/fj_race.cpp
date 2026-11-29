@@ -187,18 +187,29 @@ void start_point(const ProblemView& problem, const gpu_fj::GpuFjModel& model, So
 // repair LP (`transformNewIntegerFeasibleSolution`, `Highs::run`); that
 // calls `initialize_scheduler`, and the executor handle is `thread_local`,
 // so on the GPU's plain thread it would build a new executor.  A CPU worker
-// releases them between its attempts, so a GPU find reaches HiGHS within one
-// CPU attempt, and the dispatching thread releases the rest after the join.
-// Its `[HeurSol]` line is stamped at the release.
+// releases them after an attempt that charged effort, unless another worker
+// is releasing, so a GPU find usually reaches HiGHS within a CPU attempt or
+// two; the dispatching thread releases the rest after the join.  Its
+// `[HeurSol]` line is stamped at the release.
 class HeldFinds {
 public:
     explicit HeldFinds(SolutionSink& sink) : sink_(sink) {}
 
-    // On the GPU thread: `sink.offer`, with the accepted offer held.
+    // On the GPU thread, the only one that offers: `sink.offer`, with the
+    // accepted offer held.  The pool decides outside `held_mutex_`, so a
+    // release never waits on it.
     SolutionSink::OfferResult offer(double objective, const std::vector<double>& solution,
                                     const WorkerTrace& trace, size_t effort_at) {
-        const std::scoped_lock lock(held_mutex_);
-        return sink_.offer_held(objective, solution, trace, effort_at, held_);
+        const SolutionSink::OfferResult result =
+            sink_.offer_held(objective, solution, trace, effort_at, fresh_);
+        if (!fresh_.empty()) {
+            const std::scoped_lock lock(held_mutex_);
+            for (SolutionSink::Held& find : fresh_) {
+                held_.push_back(std::move(find));
+            }
+        }
+        fresh_.clear();
+        return result;
     }
 
     // Hands every held find to `on_accept`, in the order the pool took
@@ -228,6 +239,7 @@ private:
     // `held_mutex_`, never the other way.
     std::mutex release_mutex_;
     std::mutex held_mutex_;
+    std::vector<SolutionSink::Held> fresh_;      // the GPU thread's own
     std::vector<SolutionSink::Held> held_;       // guarded by `held_mutex_`
     std::vector<SolutionSink::Held> releasing_;  // guarded by `release_mutex_`
 };
@@ -455,8 +467,10 @@ DispatchOutcome race(const ProblemView& problem, const HeuristicBudget& budget,
         finds.release(false);
         return gpu_found.exchange(false, std::memory_order_relaxed);
     };
-    // Nothing the GPU side throws ends the solve: like a CUDA error, it
-    // becomes the warning, and FJ's CPU outcome stands.
+    // Nothing the GPU thread throws ends the solve: like a CUDA error, it
+    // becomes the warning, and FJ's CPU outcome stands.  A GPU find's
+    // hand-off to HiGHS is not on that thread: what its `on_accept` throws
+    // leaves `run` as a CPU find's would.
     std::thread thread([&] {
         try {
             climb = climb_on_gpu(problem, budget, exec, sink, finds, stop, gpu_steps, gpu_found);
