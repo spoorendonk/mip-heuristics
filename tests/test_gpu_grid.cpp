@@ -87,18 +87,14 @@ Score score_move(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData
 }
 
 // Column `j`'s MTM value at `x` for a violated row `[lo, hi]` at `lhs`,
-// its coefficient's reciprocal `inverse`: past a bound, clamped, or with
-// `snap` (the objective mode) the bound the move heads for.
+// its coefficient's reciprocal `inverse`: past a bound, clamped.
 double mtm(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d, double lhs,
-           double lo, double hi, double inverse, std::int32_t j, double x, bool snap = false) {
+           double lo, double hi, double inverse, std::int32_t j, double x) {
     const double target = lhs > hi + d.violation_tol ? hi : lo;
     const bool up = (target - lhs) * inverse > 0.0;
     double v = std::fma(target - lhs, inverse, x);
     if (a.col_is_int[j] != 0) {
         v = up ? std::ceil(v - d.equality_tol) : std::floor(v + d.equality_tol);
-    }
-    if (snap && (v < a.col_lower[j] || v > a.col_upper[j])) {
-        return up ? a.col_upper[j] : a.col_lower[j];
     }
     return std::fmin(std::fmax(v, a.col_lower[j]), a.col_upper[j]);
 }
@@ -124,9 +120,9 @@ Score objective_move(const gpu_fj::GridModel::Arrays& a, const GridClimber::Stat
 }
 
 // Column `j`'s best candidate from the device's own LHS, weights, violated
-// bits, objective and target; `snap` for the objective mode's MTM.
+// bits, objective weight and target.
 Candidate best_candidate(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,
-                         const GridClimber::State& st, std::int32_t j, bool snap) {
+                         const GridClimber::State& st, std::int32_t j) {
     const double x = st.x[j];
     Candidate best{x};
     const auto consider = [&](double v) {
@@ -150,8 +146,7 @@ Candidate best_candidate(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridM
         if (st.violated_bit[r] == 0) {
             continue;
         }
-        consider(
-            mtm(a, d, st.lhs[r], a.cell_lower[p], a.cell_upper[p], a.cell_inverse[p], j, x, snap));
+        consider(mtm(a, d, st.lhs[r], a.cell_lower[p], a.cell_upper[p], a.cell_inverse[p], j, x));
     }
     return best;
 }
@@ -175,7 +170,7 @@ struct Seen {
 void require_state(Seen& seen, const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,
                    const GridClimber::State& st, const std::vector<std::int32_t>& left,
                    const std::vector<std::int32_t>& right, bool ordered,
-                   std::span<const long double> moved = {}, bool snap = false) {
+                   std::span<const long double> moved = {}) {
     for (std::int32_t r = 0; r < d.nrow; ++r) {
         long double sum = 0.0L;
         long double scale = 1.0L + (moved.empty() ? 0.0L : moved[r]);
@@ -213,7 +208,7 @@ void require_state(Seen& seen, const gpu_fj::GridModel::Arrays& a, const gpu_fj:
     seen.violated += violated;
     for (std::int32_t j = 0; j < d.ncol; ++j) {
         INFO("column " << j);
-        const Candidate want = best_candidate(a, d, st, j, snap);
+        const Candidate want = best_candidate(a, d, st, j);
         REQUIRE(st.refresh[j] == 0);
         REQUIRE(st.cand_base[j] == want.score.base);
         REQUIRE(st.cand_bonus[j] == want.score.bonus);
@@ -840,6 +835,9 @@ void require_same(const GridClimber::State& a, const GridClimber::State& b) {
     REQUIRE(a.tabu_up == b.tabu_up);
     REQUIRE(a.tabu_down == b.tabu_down);
     REQUIRE(a.last_small == b.last_small);
+    REQUIRE(std::bit_cast<std::uint64_t>(a.objective) == std::bit_cast<std::uint64_t>(b.objective));
+    REQUIRE(a.objective_weight == b.objective_weight);
+    REQUIRE(std::bit_cast<std::uint64_t>(a.target) == std::bit_cast<std::uint64_t>(b.target));
 }
 
 void require_same(const GridClimber::Stats& a, const GridClimber::Stats& b) {
@@ -1183,7 +1181,7 @@ TEST_CASE("gpu_fj: a grid climber's objective mode scores, weighs and improves",
             REQUIRE(climber->read_state(0, st, error));
             REQUIRE(st.objective_weight == kWeight);
             REQUIRE(st.target == start_objective - 1e-4);
-            require_state(seen, a, d, st, st.weight_left, st.weight_right, true, {}, true);
+            require_state(seen, a, d, st, st.weight_left, st.weight_right, true);
             GridClimber::Stats before;
             REQUIRE(climber->stats(0, before, error));
             std::vector<long double> moved(static_cast<std::size_t>(d.nrow), 0.0L);
@@ -1225,14 +1223,32 @@ TEST_CASE("gpu_fj: a grid climber's objective mode scores, weighs and improves",
                         moved[a.col_row[p]] += std::fabs(a.col_value[p] * delta);
                     }
                 }
-                require_state(seen, a, d, now, now.weight_left, now.weight_right, recomputed, moved,
-                              true);
+                require_state(seen, a, d, now, now.weight_left, now.weight_right, recomputed,
+                              moved);
                 const auto [sum, scale] = objective_of(now.x);
                 REQUIRE(std::fabs(now.objective - sum) <= 1e-9L * scale);
                 st = std::move(now);
                 before = after;
             }
             last[balance ? 1 : 0] = st;
+            // A `seed` keeping the weights keeps the objective weight too (on
+            // a second climber, so this one's run goes on undisturbed).
+            {
+                GridClimber::Weights kept;
+                REQUIRE(climber->export_weights(0, kept, error));
+                REQUIRE(kept.objective == st.objective_weight);
+                auto again = GridClimber::create(*model, o, error);
+                INFO(error);
+                REQUIRE(again != nullptr);
+                REQUIRE(again->seed(0, start, 3, false, error));
+                REQUIRE(again->import_weights(0, kept, error));
+                REQUIRE(again->seed(0, start, 4, true, error));
+                GridClimber::State reseeded;
+                REQUIRE(again->read_state(0, reseeded, error));
+                REQUIRE(reseeded.objective_weight == st.objective_weight);
+                REQUIRE(reseeded.weight_left == kept.left);
+                REQUIRE(reseeded.weight_right == kept.right);
+            }
             if (!improves) {
                 continue;
             }

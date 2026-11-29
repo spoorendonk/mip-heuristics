@@ -31,9 +31,8 @@
 //     `equality_tol`.
 //   - An MTM value moves up with `ceil(x + delta - tol)` and down with
 //     `floor(x + delta + tol)`, the rounding that reaches the side, then is
-//     clamped to the column's bounds (`objective = false`, else snapped to
-//     the bound it heads for, `mtm_value`); a value equal to `x` is no
-//     candidate.
+//     clamped to the column's bounds in either mode (`mtm_value`); a value
+//     equal to `x` is no candidate.
 //   - A climber's first `seed` resets its weights whatever `keep_weights`
 //     says: there are none to keep.
 //   - The MTM value and a move's new LHS are explicit `fma`s (the build
@@ -68,20 +67,20 @@
 //   - Every step ends in a feasibility check of its point (so a feasible
 //     `seed` point is found by the first step, a minimum).  A feasible
 //     point is an improvement when its objective, summed in a fixed order,
-//     is below `min(target, best) - 1e-4`; without the objective the climber
-//     finishes at its first feasible point, improvement or not (cuOpt's
-//     `feasibility_run`).
+//     is below `min(target, best) - 1e-4` (`target_of`), the sum taken only
+//     when the kept objective is (`check_best`); without the objective the
+//     climber finishes at its first feasible point, improvement or not
+//     (cuOpt's `feasibility_run`).
 //   - The objective mode (#416): each candidate's score adds the objective's
 //     base share (`objective_share`) at the climber's objective weight; the
 //     scan and the escape add its bonus for crossing the target
 //     (`objective_bonus`) from the point's objective as it then is, kept
-//     move by move (summed again at a feasible point and at each full LHS
-//     recompute).  Only an improvement resets the minima-since-improvement count,
-//     and an improvement is a feasible point, cuOpt's rule for its local
-//     search runs; an improvement is a point below the target (`target_of`,
-//     1e-4 under the best known), where cuOpt's counter asks
-//     `max(1e-4, 1e-4 |objective|)` under its last saved point.  A seed scores against
-//     `set_target_objective`'s latest.
+//     move by move (summed again at a `seed`, at each full LHS recompute and
+//     at a feasible point below the target).  Only an improvement, as above,
+//     resets the minima-since-improvement count, where cuOpt's counter resets
+//     at a feasible point `max(1e-4, 1e-4 |objective|)` under its last saved
+//     one.  No refresh reads the target, so a `set_target_objective` reaches
+//     the scan, the weights and `check_best` at the next `launch`.
 //   - Effort is the design note's section 9, per step: a move's column
 //     cells, plus `min(25, A)` on the scan's own pick (not a random pick or
 //     an escape); a bump's violated rows, a smoothing's changed rows (the
@@ -213,8 +212,8 @@ struct Tally {
     // The step of the last small move, -1 after a `seed` (`GridTabuStamps`).
     std::int64_t last_small;
     // The objective mode's (#416): the point's objective, kept by each move
-    // and summed again at a feasible point and each full LHS recompute, and
-    // the objective weight.
+    // and summed again at a `seed`, each full LHS recompute and a feasible
+    // point below the target, and the objective weight.
     double objective;
     std::int32_t objective_weight;
 };
@@ -245,8 +244,8 @@ struct Climbers {
     // `Options::lhs_refresh_period`, which the step's periodic recompute
     // reads on the device.
     std::int64_t refresh_period;
-    // `Options::objective`: the MTM's out-of-bounds rule, the objective
-    // weight's moves and the first feasible point's exit read it.
+    // `Options::objective`: the objective weight's moves, the scan's and
+    // the escape's target bonus and the first feasible point's exit read it.
     bool objective;
     Control* control;
     // `request_stop`'s flag, in mapped pinned host memory: read by each
@@ -602,20 +601,18 @@ __device__ Score score_candidate(const GridModelView& m, const double* lhs,
 // The MTM value of column `j`, at `x`, for a violated row `[lo, hi]` at
 // `lhs` where the column's coefficient's reciprocal is `inverse`: the value
 // that brings the row to its violated side, rounded on an integer column.
-// Out of the column's bounds it is clamped to them in feasibility mode;
-// with `snap` (the objective mode) it takes the bound the move heads for,
-// the lower moving down and the upper moving up, whichever bound it passed
-// (cuOpt's fallback, the design note's 4.2).
+// Out of the column's bounds it is clamped to them, in either mode: cuOpt's
+// objective-mode fallback (the design note's 4.2) takes the bound the move
+// heads for, which from an in-bounds `x` is the bound the value passed, the
+// clamp's own; from a point seeded out of bounds it could take the far,
+// possibly infinite, bound, so the clamp is kept there too.
 __device__ double mtm_value(const GridModelView& m, double lhs, double lo, double hi,
-                            double inverse, std::int32_t j, double x, bool snap) {
+                            double inverse, std::int32_t j, double x) {
     const double target = lhs > hi + m.violation_tol ? hi : lo;
     const bool up = (target - lhs) * inverse > 0.0;
     double v = fma(target - lhs, inverse, x);
     if (m.col_is_int[j] != 0) {
         v = up ? ceil(v - m.equality_tol) : floor(v + m.equality_tol);
-    }
-    if (snap && (v < m.col_lower[j] || v > m.col_upper[j])) {
-        return up ? m.col_upper[j] : m.col_lower[j];
     }
     return fmin(fmax(v, m.col_lower[j]), m.col_upper[j]);
 }
@@ -674,7 +671,7 @@ __global__ void __launch_bounds__(kThreads)
                 const std::int32_t r = m.col_row[p];
                 if (bit(vbits, r)) {
                     consider(mtm_value(m, lhs[r], m.cell_lower[p], m.cell_upper[p],
-                                       m.cell_inverse[p], j, x, c.objective));
+                                       m.cell_inverse[p], j, x));
                 }
             }
         }
@@ -781,7 +778,7 @@ __global__ void __launch_bounds__(kThreads)
                     const std::int32_t r = m.col_row[p];
                     if (bit(vbits, r)) {
                         v = mtm_value(m, lhs[r], m.cell_lower[p], m.cell_upper[p],
-                                      m.cell_inverse[p], j, x, c.objective);
+                                      m.cell_inverse[p], j, x);
                         candidate = v != x;
                     }
                 }
@@ -1250,8 +1247,8 @@ __global__ void __launch_bounds__(kThreads)
         const std::int64_t begin = m.row_start[r];
         for (std::int64_t q = begin + blockIdx.x; q < m.row_start[r + 1]; q += gridDim.x) {
             const std::int32_t j = m.row_index[q];
-            const double v = mtm_value(m, lhs[r], m.row_lower[r], m.row_upper[r],
-                                       1.0 / m.row_value[q], j, x[j], c.objective);
+            const double v =
+                mtm_value(m, lhs[r], m.row_lower[r], m.row_upper[r], 1.0 / m.row_value[q], j, x[j]);
             const double delta = v - x[j];
             const bool reverses = ch.tabu ? !admitted(m, c, ch, k, j, delta, GridTabu::kWeak)
                                           : j == t.last_col && (delta > 0.0 ? 1 : -1) != t.last_dir;
@@ -1298,7 +1295,7 @@ __global__ void __launch_bounds__(kThreads)
         c.move_col[k] = j;
         c.move_value[k] =
             mtm_value(m, c.lhs[(k * c.row_stride) + r], m.row_lower[r], m.row_upper[r],
-                      1.0 / m.row_value[q], j, c.x[(k * c.col_stride) + j], c.objective);
+                      1.0 / m.row_value[q], j, c.x[(k * c.col_stride) + j]);
     }
     ++t.minima;
     ++t.since_improvement;
@@ -1449,10 +1446,14 @@ __global__ void __launch_bounds__(kThreads)
 }
 
 // A block per climber, after the step's move: the fewest violated rows
-// seen; at a feasible point, its objective summed again (`point_objective`),
-// and an improvement below the target (`target_of`) becomes the best point.
-// A feasible point finishes the climber in feasibility mode; in the
-// objective mode it goes on.
+// seen; at a feasible point whose kept objective is below the target
+// (`target_of`), its objective summed again (`point_objective`), and an
+// improvement on that sum becomes the best point.  Only then: the objective
+// mode stays feasible for many steps, and a sum at each would scan every
+// column per step where the kept objective already answers; a kept value
+// drifted across the target by rounding misses (or re-sums for) that one
+// point, against a target already 1e-4 under the best.  A feasible point
+// finishes the climber in feasibility mode; in the objective mode it goes on.
 __global__ void __launch_bounds__(kThreads)
     check_best(GridModelView m, Climbers c, std::int32_t first) {
     __shared__ SumReduce::TempStorage tmp;
@@ -1463,7 +1464,10 @@ __global__ void __launch_bounds__(kThreads)
         return;
     }
     const std::int32_t count = c.violated_count[k];
-    const double objective = count == 0 ? point_objective(m, c, k, tmp) : 0.0;
+    const bool resum = count == 0 && t.objective < target_of(c, t);
+    const double objective = resum ? point_objective(m, c, k, tmp) : t.objective;
+    // Every thread has read the tally before thread 0 writes it.
+    __syncthreads();
     if (threadIdx.x == 0) {
         improved = false;
         if (count != 0) {
@@ -1471,7 +1475,7 @@ __global__ void __launch_bounds__(kThreads)
         } else {
             t.min_violated = 0;
             t.objective = objective;
-            improved = objective < target_of(c, t);
+            improved = resum && objective < target_of(c, t);
             if (improved) {
                 t.best_objective = objective;
                 ++t.improvements;
@@ -2251,29 +2255,24 @@ bool GridClimber::seed(std::int32_t climber, std::span<const double> point, std:
         !ok(cudaMemsetAsync(s.view.admissible_count + climber, 0, sizeof(std::int32_t), s.stream),
             what, error) ||
         !ok(cudaMemsetAsync(s.view.move_col + climber, 0xff, sizeof(std::int32_t), s.stream), what,
-            error) ||
-        // The target the seed's scoring reads, `set_target_objective`'s
-        // latest; the next launch writes the same.
-        !ok(cudaMemcpyAsync(&s.view.control->target_objective, &s.target_objective, sizeof(double),
-                            cudaMemcpyHostToDevice, s.stream),
-            what, error)) {
+            error)) {
         return false;
     }
     if (!s.recompute(climber, error)) {
         return false;
     }
-    // The counters, then the objective and its target, which the scoring
-    // reads.
+    // The counters and the objective weight, which the scoring reads, then
+    // the objective.
     reset_tally<<<1, 1, 0, s.stream>>>(s.view, climber, !reset);
     recompute_objective<<<1, kThreads, 0, s.stream>>>(m, s.view, climber, Gate::kSeed);
     if (!s.rescore(climber, error)) {
         return false;
     }
-    // Upstream's `init` charge, `2 z` on its split model.
     if (m.ncol > 0) {
         reset_stamps<<<grid_for((m.ncol + kThreads - 1) / kThreads), kThreads, 0, s.stream>>>(
             s.view, climber, m.ncol);
     }
+    // Upstream's `init` charge, `2 z` on its split model.
     if (m.nrow > 0) {
         charge_seed<<<grid_for((m.nrow + kThreads - 1) / kThreads), kThreads, 0, s.stream>>>(
             m, s.view, climber);
@@ -2328,17 +2327,15 @@ bool GridClimber::read_state(std::int32_t climber, State& out, std::string& erro
             "grid climber: read_state", error) ||
         !ok(cudaMemcpyAsync(&tally, v.tally + k, sizeof(tally), cudaMemcpyDeviceToHost, s.stream),
             "grid climber: read_state", error) ||
-        !ok(cudaMemcpyAsync(&out.target, &v.control->target_objective, sizeof(out.target),
-                            cudaMemcpyDeviceToHost, s.stream),
-            "grid climber: read_state", error) ||
         !ok(cudaStreamSynchronize(s.stream), "grid climber: read_state", error)) {
         return false;
     }
     out.last_small = tally.last_small;
     out.objective = tally.objective;
     out.objective_weight = tally.objective_weight;
-    // `target_of`, as the next step reads it.
-    out.target = std::fmin(out.target, tally.best_objective) - 1e-4;
+    // `target_of`, as the next step reads it: the next launch writes
+    // `set_target_objective`'s latest.
+    out.target = std::fmin(s.target_objective, tally.best_objective) - 1e-4;
     if (!s.copy_out(out.violated, v.violated + row, count, error) ||
         !ok(cudaStreamSynchronize(s.stream), "grid climber: read_state", error)) {
         return false;

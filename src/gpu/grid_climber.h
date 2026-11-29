@@ -262,8 +262,7 @@ public:
         // weight, raised at a local minimum with no row violated and lowered
         // by a smoothing at a point not below the target, scores each move by
         // its objective change and by whether it takes the point below the
-        // target; an MTM value past a bound snaps to the bound it heads for;
-        // a feasible point does not finish the climber.  Off is cuOpt's
+        // target; a feasible point does not finish the climber.  Off is cuOpt's
         // `feasibility_run`, the feasibility-only switch: the objective
         // weight held at 0, the climber finished at its first feasible
         // point.  Off by default, unlike cuOpt, until a measurement turns it
@@ -340,9 +339,9 @@ public:
     // its scoring, breakthrough moves and smoothing read one quantity and
     // `Stats::improvements` counts points that beat everything known.
     // Beyond cuOpt, whose FJ aims only below its own best minus 1e-4.
-    // +inf means none.  Every climber takes it at the next `launch`, and a
-    // `seed` scores against it; a launch in flight keeps the one it started
-    // with.
+    // +inf means none.  Every climber takes it at the next `launch` (no
+    // candidate's stored score reads it); a launch in flight keeps the one it
+    // started with.
     void set_target_objective(double objective);
 
     // Starts every climber on up to `max_steps` more steps and returns at
