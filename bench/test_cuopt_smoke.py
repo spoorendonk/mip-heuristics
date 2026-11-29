@@ -304,29 +304,53 @@ def test_the_lane_table_counts_runs_finds_and_first_finds_per_lane():
         HeurSolSample("fj", 1, 0, 0, 0.5, 1.0, False, lane=9),  # rejected
         HeurSolSample("fpr", 1, 0, 0, 0.1, 1.0, True),
     ]
+    early.thread_count = 16
     later = solved(1.0)
+    later.thread_count = 8
     later.heursol_samples = [lane_find(6, dispatch=2), lane_find(3, dispatch=3)]
     results = {
         BASELINE: {0: {"a": solved(1.0)}},
         "lanes": {0: {"a": early, "b": later, "c": solved(1.0), "off": early}},
+        "personas": {0: {"a": later}},
         "ruin": {0: {"a": early}},
     }
+    header = "| lane | runs with finds | accepted finds | first FJ find |"
     assert cuopt_smoke.fj_lane_rows(results, [0], ["a", "b", "c"]) == [
-        "lanes: 3 runs, 2 with FJ finds",
+        "lanes: 3 runs, 2 with FJ finds; thread count 8-16",
         "",
-        "| lane | runs with finds | accepted finds | first FJ find |",
+        header,
         "|---|---|---|---|",
         "| 3 | 2 | 3 | 1 |",
         "| 6 | 2 | 2 | 1 |",
+        "",
+        "personas: 1 runs, 1 with FJ finds; thread count 8-8",
+        "",
+        header,
+        "|---|---|---|---|",
+        "| 3 | 1 | 1 | 0 |",
+        "| 6 | 1 | 1 | 1 |",
     ]
 
 
 def test_the_lanes_arm_runs_the_table_and_exchange_on_every_instance():
-    arms = {arm.name: arm for arm in ARMS}
-    lanes = arms["lanes"]
+    lanes = next(arm for arm in ARMS if arm.name == "lanes")
     assert lanes.instances is None and lanes.base == BASELINE and not lanes.gpu
     assert set(lanes.options) == {cuopt_smoke.FJ_PERSONAS, cuopt_smoke.FJ_EXCHANGE}
-    assert set(arms["exchange"].options) == set(lanes.options)
+
+
+def test_a_lane_counted_arm_without_dev_logs_warns(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.setattr(cuopt_smoke.subprocess, "call", lambda _command: 0)
+    binary = tmp_path / "highs"
+    binary.write_text("build")
+    args = build_parser().parse_args(
+        ["run", "--output", str(tmp_path / "out"), "--binary", str(binary)]
+    )
+    lanes = next(arm for arm in ARMS if arm.name == "lanes")
+    run(plan(["a"], [0], (Arm("x"), lanes)), args)
+    assert "Warning: lanes run without --dev-log" in capsys.readouterr().err
+    run(plan(["a"], [0], (lanes,)), args, dev_log=True)
+    run(plan(["a"], [0], (Arm("x"),)), args)
+    assert "Warning" not in capsys.readouterr().err
 
 
 def test_gpu_arms_pair_as_issue_266_asks():

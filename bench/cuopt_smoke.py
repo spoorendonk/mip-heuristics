@@ -7,7 +7,8 @@
 
 Every arm is `all` at the binary's defaults with one option moved, so each idea
 is measured against main with the others off; `lp_persona` moves two, since its
-lane lives in fpr_lp, and reads against the `fpr_lp` arm.  Main against itself at another
+lane lives in fpr_lp, and reads against the `fpr_lp` arm, and `lanes` moves two,
+the lane table and its exchange lanes.  Main against itself at another
 seed is the noise floor an arm's ratio has to clear, which matters at few seeds
 and on a machine in use: at one seed per arm `main` runs one more for it, at
 several its own seeds serve.
@@ -98,21 +99,6 @@ PERSONA_INSTANCES = frozenset(
     }
 )
 
-# Where #206's scan found an exact-k row, the only rows #218's exchange moves.
-# The arm keeps the personas on, as #218 measures it against them: compare
-# its row with `personas`'s run on a list of just these instances.
-EXCHANGE_INSTANCES = frozenset(
-    {
-        "csched008",
-        "dano3_3",
-        "fiball",
-        "nw04",
-        "qap10",
-        "satellites2-60-fs",
-        "unitcal_7",
-    }
-)
-
 # The shift of the time-to-first-incumbent ratio, in seconds: a difference
 # under about a second is not one a 60 s smoke run can tell from noise.
 T_FIRST_SHIFT = 1.0
@@ -148,11 +134,12 @@ ARMS: tuple[Arm, ...] = (
     Arm(BASELINE),
     Arm("early_fj", ("mip_heuristic_early_fj_effort=1.0",)),
     Arm("personas", (FJ_PERSONAS,), PERSONA_INSTANCES),
-    Arm("exchange", (FJ_PERSONAS, FJ_EXCHANGE), EXCHANGE_INSTANCES),
     # The whole lane table with its exchange lanes (#312), on every instance:
     # since #365-#406 a lane builds its start, weights, moves and escapes on
     # any model, and keeps them with an incumbent, so the list-wide arm is the
-    # one that asks which lanes pay.
+    # one that asks which lanes pay.  It replaces #218's `exchange` arm, the
+    # same two options on #206's exact-k instances: `report --instances` with
+    # a list of those reads its row.
     Arm("lanes", (FJ_PERSONAS, FJ_EXCHANGE)),
     Arm("ruin", ("mip_heuristic_ruin_effort=1.0",)),
     Arm("recombine", ("mip_heuristic_recombine_effort=1.0",)),
@@ -311,6 +298,11 @@ def solve_command(
     return command
 
 
+def lane_counted(arm: Arm) -> bool:
+    """Whether `report` counts this arm's FJ finds per lane, from `[HeurSol]`."""
+    return FJ_PERSONAS in arm.options or FJ_GPU in arm.options
+
+
 def run(todo: list[Solve], args: argparse.Namespace, dev_log: bool = False) -> int:
     """Run every pending solve; rerun to resume.
 
@@ -321,6 +313,13 @@ def run(todo: list[Solve], args: argparse.Namespace, dev_log: bool = False) -> i
     cap = 1.5 * len(todo) * TIME_LIMIT if args.wall_cap is None else args.wall_cap
     args.binary = pin_binary(args.binary, args.output)
     record_dev_log(args.output, dev_log)
+    counted = sorted({s.arm.name for s in todo if lane_counted(s.arm)})
+    if counted and not dev_log:
+        print(
+            f"Warning: {', '.join(counted)} run without --dev-log, which this "
+            "tree has pinned: report will have no per-lane counts for them.",
+            file=sys.stderr,
+        )
     start = time.monotonic()
     for i, solve in enumerate(todo, 1):
         if time.monotonic() - start > cap:
@@ -549,9 +548,11 @@ def fj_lane_rows(results: Results, seeds: list[int], instances: list[str]) -> li
 
     From `[HeurSol] lane=`: per lane, the runs with an accepted FJ find on it,
     its accepted finds, and the runs whose first accepted FJ find is its own.
-    A lane shows only once it has a find: `[HeurSol]` logs offers, not starts.
-    Lane -1 is an FJ find off the table, which a lane-table run should not
-    have.  Needs a dev-log tree, as `gpu_lane_rows` does; over `seeds`.
+    A lane shows only once it has a find: `[HeurSol]` logs offers, not starts,
+    so the header gives the runs' `Thread count`, past which no lane starts
+    (a lane is slot `s % 16`, one slot per thread).  Lane -1 is an FJ find off
+    the table, or any find in a log from before #365's `lane=`.  Needs a
+    dev-log tree, as `gpu_lane_rows` does; over `seeds`.
     """
     table_arms = {arm.name for arm in ARMS if FJ_PERSONAS in arm.options}
     lines: list[str] = []
@@ -559,6 +560,7 @@ def fj_lane_rows(results: Results, seeds: list[int], instances: list[str]) -> li
         if arm not in table_arms:
             continue
         runs = with_finds = 0
+        threads: set[int] = set()
         run_counts: dict[int, int] = {}
         finds: dict[int, int] = {}
         firsts: dict[int, int] = {}
@@ -569,6 +571,8 @@ def fj_lane_rows(results: Results, seeds: list[int], instances: list[str]) -> li
                 if r is None:
                     continue
                 runs += 1
+                if r.thread_count is not None:
+                    threads.add(r.thread_count)
                 fj = [s for s in r.heursol_samples if s.name == "fj" and s.accepted]
                 if not fj:
                     continue
@@ -581,8 +585,9 @@ def fj_lane_rows(results: Results, seeds: list[int], instances: list[str]) -> li
                 firsts[first] = firsts.get(first, 0) + 1
         if lines:
             lines.append("")
+        span = f"{min(threads)}-{max(threads)}" if threads else "unknown"
         lines += [
-            f"{arm}: {runs} runs, {with_finds} with FJ finds",
+            f"{arm}: {runs} runs, {with_finds} with FJ finds; thread count {span}",
             "",
             "| lane | runs with finds | accepted finds | first FJ find |",
             "|---|---|---|---|",
@@ -633,18 +638,18 @@ def report(args: argparse.Namespace) -> int:
     if len(args.seeds) > 1:
         print("\nPI ratio to main per seed, against the noise-floor rows:\n")
         print("\n".join(seed_spread(results, args.seeds, instances, integral)))
-    lanes = gpu_lane_rows(results, args.seeds, instances)
-    if lanes and not dev_log:
+    gpu_lanes = gpu_lane_rows(results, args.seeds, instances)
+    if gpu_lanes and not dev_log:
         print("\nNo GPU FJ lane counts: the tree ran without --dev-log.")
-    elif lanes:
+    elif gpu_lanes:
         print("\nGPU FJ lanes, from [HeurSol]:\n")
-        print("\n".join(lanes))
-    table = fj_lane_rows(results, args.seeds, instances)
-    if table and not dev_log:
+        print("\n".join(gpu_lanes))
+    lane_table = fj_lane_rows(results, args.seeds, instances)
+    if lane_table and not dev_log:
         print("\nNo FJ lane-table counts: the tree ran without --dev-log.")
-    elif table:
+    elif lane_table:
         print("\nFJ lane table, from [HeurSol] lane=:\n")
-        print("\n".join(table))
+        print("\n".join(lane_table))
     return 0
 
 
