@@ -16,7 +16,8 @@
 // `create` refuses `objective = true` with `kGridNoObjective`.  `seed`
 // builds a climber's state (LHS, violated set, every candidate); a step
 // selects, applies, refreshes the related columns, handles a local minimum
-// (weight bumps, smoothing, escape move; no tabu yet, #403) and every
+// (weight bumps, smoothing, escape move), with cuOpt's tabu when
+// `Options::tabu` (#403), and every
 // `lhs_refresh_period`-th one recomputes the LHS; the refresh can be
 // load-balanced (#322, `Options::load_balance`).  `launch` replays a CUDA
 // graph of `steps_per_replay` steps and `poll` tracks it; `run` takes the
@@ -90,6 +91,7 @@ enum class GridDraw : std::uint64_t {
     kRandomIndex,  // which one
     kSmooth,       // whether a local minimum smooths the weights or bumps them
     kEscapeRow,    // which violated row, in row order, a local minimum escapes by
+    kTabuTenure,   // the tenure of the step's move (`GridTabuRule::tenure`)
 };
 
 [[nodiscard]] constexpr std::uint64_t grid_mix(std::uint64_t z) {
@@ -118,6 +120,93 @@ enum class GridDraw : std::uint64_t {
     return static_cast<std::int32_t>(((h >> 32U) * static_cast<std::uint32_t>(n)) >> 32U);
 }
 
+// The climber's move memory (#403), after cuOpt's direction tabu, its
+// small-move tabu and its weak tabu at a local minimum (the design note on
+// #315, section 6).  Steps count from the climber's `seed`, the step a move
+// is applied in its stamp.  Per column, the steps it last moved up and down
+// (`kGridNever` for never); per climber, the step of its last small move, -1
+// after a `seed`: cuOpt stamps the iteration (from 0) after the move's and
+// seeds its stamp at 0, so small moves are filtered for the first
+// `small_tenure` steps after a `seed` too, a reading kept.  cuOpt keeps four
+// `int32` stamps a column, two of them `last + tenure`; these are its two
+// last-move stamps, 64-bit, the tenure drawn again from the stamp's step: the
+// design note's 16 bytes a column, and no stamp wraps on a long run.
+inline constexpr std::int64_t kGridNever = std::numeric_limits<std::int64_t>::min() / 2;
+
+// Which part of the memory a move must pass.  Under `kStrong` a column that
+// moved up is not moved down for its move's tenure after it, nor the reverse:
+// a candidate's admission (cuOpt's `admits_move`).  Under `kWeak` only the
+// move of the step before is not reversed: a local minimum's escape.  Under
+// `kScan` a small move (`|delta|` below `small_threshold` of the column's
+// range) is not taken within `small_tenure` steps after the climber's last
+// small move: the selection's scan, over candidates already admitted.
+enum class GridTabu : std::uint8_t { kStrong, kWeak, kScan };
+
+struct GridTabuStamps {
+    std::int64_t up = kGridNever;
+    std::int64_t down = kGridNever;
+    std::int64_t small = -1;
+};
+
+// One rule, `admits`, for every move the climber weighs: the device's
+// compaction, scan and escape call it, and a host test replays it.
+struct GridTabuRule {
+    std::int32_t tenure_min = 3;
+    std::int32_t tenure_max = 13;
+    double small_threshold = 1e-6;
+    std::int32_t small_tenure = 4;
+
+    // The tenure of climber `climber`'s move at step `at`, in
+    // `[tenure_min, tenure_max)` (cuOpt's `min + rng % (max - min)`), or
+    // `tenure_min` when the two are equal, where cuOpt's modulo is undefined.
+    [[nodiscard]] constexpr std::int64_t tenure(std::uint64_t seed, std::int32_t climber,
+                                                std::int64_t at) const {
+        if (tenure_max <= tenure_min) {
+            return tenure_min;
+        }
+        return tenure_min + grid_below(grid_draw(seed, climber, static_cast<std::uint64_t>(at),
+                                                 GridDraw::kTabuTenure),
+                                       tenure_max - tenure_min);
+    }
+
+    // Whether a move of `delta` is small on a column of bounds `[lower,
+    // upper]`.  cuOpt divides by the range cast to `int`: truncated here, a
+    // range below 1 taken as 1, and an infinite range never small (the
+    // design note's reading).
+    [[nodiscard]] constexpr bool small(double delta, double lower, double upper) const {
+        const double range = upper - lower;
+        if (!(range < std::numeric_limits<double>::infinity())) {
+            return false;
+        }
+        constexpr double kWhole = 4611686018427387904.0;  // 2^62: past it, already whole
+        double whole =
+            range < kWhole ? static_cast<double>(static_cast<std::int64_t>(range)) : range;
+        whole = whole < 1.0 ? 1.0 : whole;
+        return (delta < 0.0 ? -delta : delta) / whole < small_threshold;
+    }
+
+    // Whether climber `climber` (its draws keyed by `seed`) may move a column
+    // with memory `stamps` by `delta` at step `step`, under `how`.  A zero
+    // `delta` reverses nothing.
+    [[nodiscard]] constexpr bool admits(GridTabu how, std::uint64_t seed, std::int32_t climber,
+                                        std::int64_t step, double delta, double lower, double upper,
+                                        const GridTabuStamps& stamps) const {
+        if (how == GridTabu::kScan) {
+            return step - stamps.small > small_tenure || !small(delta, lower, upper);
+        }
+        if (delta == 0.0) {
+            return true;
+        }
+        // A move down reverses the last move up, and the reverse.
+        const std::int64_t last = delta < 0.0 ? stamps.up : stamps.down;
+        if (how == GridTabu::kWeak) {
+            return step != last + 1;
+        }
+        // Past the longest tenure no draw is needed (`kGridNever` included).
+        return step - last > tenure_max || step - last > tenure(seed, climber, last);
+    }
+};
+
 class GridClimber {
 public:
     // The climber's settings.  The defaults are cuOpt's code defaults
@@ -144,7 +233,15 @@ public:
         // a step takes no move, drawn before the random pick.
         double no_move_probability = 0.02;
         std::int32_t no_move_below = 20;
-        // A move's tabu tenure is drawn from `[min, max)` steps.
+        // Whether the climber keeps its move memory (#403, `GridTabuRule`):
+        // a candidate is admitted under the direction tabu, the scan filters
+        // small moves, and a local minimum's escape takes the weak tabu.
+        // Off, admission is the score alone and the escape forbids only
+        // reversing the last applied move, whenever it was.  Off until a
+        // measurement turns it on.
+        bool tabu = false;
+        // A move's tabu tenure is drawn from `[min, max)` steps, `min` when
+        // they are equal; `create` refuses `min < 0` or `max < min`.
         std::int32_t tabu_tenure_min = 3;
         std::int32_t tabu_tenure_max = 13;
         // A move of less than this fraction of the column's range is a
@@ -152,6 +249,10 @@ public:
         // `small_move_tabu_tenure` steps.
         double small_move_tabu_threshold = 1e-6;
         std::int32_t small_move_tabu_tenure = 4;
+        [[nodiscard]] constexpr GridTabuRule tabu_rule() const {
+            return {tabu_tenure_min, tabu_tenure_max, small_move_tabu_threshold,
+                    small_move_tabu_tenure};
+        }
         // The chance a local minimum smooths the weights instead of
         // bumping them.
         double weight_smoothing_probability = 0.0003;
@@ -354,10 +455,15 @@ public:
     // the weights, and the violated set as its list, each row's position
     // in it (-1 when satisfied) and its bit; the last step's moved column
     // (a local minimum's escape move's; -1 for no move, for a finished
-    // climber's step, and after a `seed`).  Not while a launch runs.
+    // climber's step, and after a `seed`); the move memory, kept whether or
+    // not `Options::tabu` reads it: per column the steps it last moved up
+    // and down, and the climber's last small move (`GridTabuStamps`).  Not
+    // while a launch runs.
     struct State {
         static constexpr std::int64_t kNoMove = std::numeric_limits<std::int64_t>::min();
         std::int32_t last_move = -1;
+        std::vector<std::int64_t> tabu_up, tabu_down;
+        std::int64_t last_small = -1;
         std::vector<double> x, cand_value;
         std::vector<std::int64_t> cand_base, cand_bonus;
         std::vector<std::uint8_t> refresh;

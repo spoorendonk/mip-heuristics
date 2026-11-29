@@ -19,6 +19,7 @@
 #include <array>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -223,22 +224,55 @@ struct Moves {
     std::int64_t argmax = 0;    // the scan's best
     std::int64_t ties = 0;      // argmax steps where another scanned candidate tied the best
     std::int64_t wrapped = 0;   // argmax scans that wrapped past the list's end
+    std::int64_t tabu = 0;      // positive candidates the direction tabu refused
+    std::int64_t small = 0;     // scanned candidates the small-move filter skipped
+    std::int64_t filtered = 0;  // scans the small-move filter left nothing
 };
+
+// A climber's move memory as the host replays it (`GridTabuStamps`): per
+// column the steps it last moved up and down, and its last small move.
+struct Memory {
+    std::vector<std::int64_t> up, down;
+    std::int64_t small = -1;
+    [[nodiscard]] gpu_fj::GridTabuStamps at(std::int32_t j) const {
+        return {up[static_cast<std::size_t>(j)], down[static_cast<std::size_t>(j)], small};
+    }
+};
+
+// Whether climber `climber` may move column `j` by `delta` at step `step`
+// under `how`: `GridTabuRule::admits` with the replay's memory, always
+// without `Options::tabu`.
+bool admits(const GridClimber::Options& o, const gpu_fj::GridModel::Arrays& a, const Memory& mem,
+            gpu_fj::GridTabu how, std::uint64_t seed, std::int32_t climber, std::uint64_t step,
+            std::int32_t j, double delta) {
+    return !o.tabu || o.tabu_rule().admits(how, seed, climber, static_cast<std::int64_t>(step),
+                                           delta, a.col_lower[j], a.col_upper[j], mem.at(j));
+}
 
 // The column climber `climber` moves at step `step` from state `st` (-1 for
 // none): the design note's selection (4.6) replayed from the same draws,
-// written independently of the kernels.  `sampled`: the scan's own pick,
-// which charges the sample, and `a` the admissible count.
-std::int32_t expected_move(Moves& seen, const GridClimber::Options& o, const GridClimber::State& st,
-                           std::uint64_t seed, std::int32_t climber, std::uint64_t step,
-                           bool& sampled, std::int32_t& a) {
+// written independently of the kernels; with the tabu, admission under the
+// direction tabu and the scan under the small-move filter.  `sampled`: the
+// scan's own pick, which charges the sample, and `a` the admissible count.
+std::int32_t expected_move(Moves& seen, const GridClimber::Options& o,
+                           const gpu_fj::GridModel::Arrays& m, const Memory& mem,
+                           const GridClimber::State& st, std::uint64_t seed, std::int32_t climber,
+                           std::uint64_t step, bool& sampled, std::int32_t& a) {
     sampled = false;
     using gpu_fj::GridDraw;
+    using gpu_fj::GridTabu;
     std::vector<std::int32_t> admissible;
-    for (std::size_t j = 0; j < st.cand_base.size(); ++j) {
-        if (st.cand_base[j] > 0) {
-            admissible.push_back(static_cast<std::int32_t>(j));
+    for (std::size_t c = 0; c < st.cand_base.size(); ++c) {
+        const auto j = static_cast<std::int32_t>(c);
+        if (st.cand_base[c] <= 0) {
+            continue;
         }
+        if (!admits(o, m, mem, GridTabu::kStrong, seed, climber, step, j,
+                    st.cand_value[c] - st.x[c])) {
+            ++seen.tabu;
+            continue;
+        }
+        admissible.push_back(j);
     }
     a = static_cast<std::int32_t>(admissible.size());
     if (a == 0) {
@@ -264,6 +298,11 @@ std::int32_t expected_move(Moves& seen, const GridClimber::Options& o, const Gri
     std::int32_t tied = 0;
     for (std::int64_t i = 0; i < scanned; ++i) {
         const std::int32_t j = admissible[(offset + i) % a];
+        if (!admits(o, m, mem, GridTabu::kScan, seed, climber, step, j,
+                    st.cand_value[j] - st.x[j])) {
+            ++seen.small;
+            continue;
+        }
         const auto score = [&](std::int32_t c) {
             return std::pair{st.cand_base[c], st.cand_bonus[c]};
         };
@@ -275,11 +314,15 @@ std::int32_t expected_move(Moves& seen, const GridClimber::Options& o, const Gri
             best = std::max(best, j);
         }
     }
+    sampled = true;
+    if (best < 0) {
+        ++seen.filtered;
+        return -1;
+    }
     ++seen.argmax;
     if (tied > 1) {
         ++seen.ties;
     }
-    sampled = true;
     return best;
 }
 
@@ -289,6 +332,7 @@ struct Minima {
     std::int64_t smooths = 0;
     std::int64_t escapes = 0;    // minima that took an escape move
     std::int64_t reversals = 0;  // escape candidates skipped as the last move's reversal
+    std::int64_t weak = 0;       // escape candidates the weak tabu skipped
     std::int64_t exits = 0;      // climbers finished past `minima_for_exit`
     std::int64_t feasible = 0;   // climbers finished at a feasible point
     std::int64_t skipped = 0;    // periodic recomputes a finished climber skipped
@@ -301,6 +345,7 @@ struct Replay {
     std::vector<std::int32_t> left, right;
     std::int32_t last_col = -1;
     std::int32_t last_dir = 0;
+    Memory mem;
     std::int32_t move = -1;
     std::uint64_t steps = 0;
     std::uint64_t effort = 0;
@@ -343,7 +388,8 @@ void replay_step(Moves& moves, Minima& minima, Replay& rep, const gpu_fj::GridMo
     const auto draw = [&](GridDraw w) { return gpu_fj::grid_draw(seed, climber, rep.steps, w); };
     bool sampled = false;
     std::int32_t admissible = 0;
-    std::int32_t j = expected_move(moves, o, st, seed, climber, rep.steps, sampled, admissible);
+    std::int32_t j =
+        expected_move(moves, o, a, rep.mem, st, seed, climber, rep.steps, sampled, admissible);
     double value = j >= 0 ? st.cand_value[j] : 0.0;
     if (sampled) {
         rep.effort += static_cast<std::uint64_t>(std::min(25, admissible));
@@ -385,7 +431,13 @@ void replay_step(Moves& moves, Minima& minima, Replay& rep, const gpu_fj::GridMo
                 if (delta == 0.0) {
                     continue;
                 }
-                if (c == rep.last_col && (delta > 0.0 ? 1 : -1) != rep.last_dir) {
+                if (o.tabu) {
+                    if (!admits(o, a, rep.mem, gpu_fj::GridTabu::kWeak, seed, climber, rep.steps, c,
+                                delta)) {
+                        ++minima.weak;
+                        continue;
+                    }
+                } else if (c == rep.last_col && (delta > 0.0 ? 1 : -1) != rep.last_dir) {
                     ++minima.reversals;
                     continue;
                 }
@@ -413,8 +465,14 @@ void replay_step(Moves& moves, Minima& minima, Replay& rep, const gpu_fj::GridMo
             const std::int32_t r = a.col_row[p];
             rep.effort += finite_sides(a, r) * (row_length(a, r) + 1);
         }
-        rep.last_dir = value > rep.x[j] ? 1 : -1;
+        const double delta = value - rep.x[j];
+        const auto at = static_cast<std::int64_t>(rep.steps);
+        rep.last_dir = delta > 0.0 ? 1 : -1;
         rep.last_col = j;
+        (delta > 0.0 ? rep.mem.up : rep.mem.down)[static_cast<std::size_t>(j)] = at;
+        if (o.tabu_rule().small(delta, a.col_lower[j], a.col_upper[j])) {
+            rep.mem.small = at;
+        }
         rep.x[j] = value;
     }
     rep.move = j;
@@ -487,6 +545,8 @@ TEST_CASE("gpu_fj: a seeded grid climber's state matches a host recomputation", 
 
 TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
     constexpr std::uint64_t kSteps = 40;
+    const bool tabu = GENERATE(false, true);
+    INFO("tabu " << tabu);
     Seen seen;
     Moves moves;
     Minima minima;
@@ -509,6 +569,10 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
             // And the minimum's two weight rules and its exit.
             options.weight_smoothing_probability = 0.3;
             options.minima_for_exit = 12;
+            // And the move memory: a threshold that makes a unit move on an
+            // integer column of range 2 or more small, so the filter runs.
+            options.tabu = tabu;
+            options.small_move_tabu_threshold = 0.6;
             const auto model =
                 build_model(d, options, related ? std::numeric_limits<std::uint64_t>::max() : 0);
             REQUIRE(model->has_related_table() == related);
@@ -533,6 +597,11 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
                 rep[k].right = rep[k].left;
                 rep[k].effort = seed_effort(a);
                 rep[k].min_violated = static_cast<std::int64_t>(before[k].violated.size());
+                rep[k].mem.up.assign(static_cast<std::size_t>(d.ncol), gpu_fj::kGridNever);
+                rep[k].mem.down = rep[k].mem.up;
+                REQUIRE(before[k].tabu_up == rep[k].mem.up);
+                REQUIRE(before[k].tabu_down == rep[k].mem.down);
+                REQUIRE(before[k].last_small == rep[k].mem.small);
             }
             for (std::uint64_t step = 0; step < kSteps; ++step) {
                 INFO("step " << step);
@@ -549,8 +618,11 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
                     REQUIRE(climber->read_state(k, st, error));
                     REQUIRE(st.last_move == r.move);
                     // A moved column takes its candidate's (or its escape's)
-                    // value exactly.
+                    // value exactly, and stamps its memory, tabu or not.
                     REQUIRE(st.x == r.x);
+                    REQUIRE(st.tabu_up == r.mem.up);
+                    REQUIRE(st.tabu_down == r.mem.down);
+                    REQUIRE(st.last_small == r.mem.small);
                     // Feasibility mode finishes at a feasible point, the
                     // minimum that passes the exit's included; the first
                     // since the seed beats the +inf target.
@@ -610,9 +682,21 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
     REQUIRE(minima.bumps > 0);
     REQUIRE(minima.smooths > 0);
     REQUIRE(minima.escapes > 0);
-    REQUIRE(minima.reversals > 0);
     REQUIRE(minima.exits > 0);
     REQUIRE(minima.skipped > 0);
+    // Each rule ran in its mode, and none in the other.
+    if (tabu) {
+        REQUIRE(moves.tabu > 0);
+        REQUIRE(moves.small > 0);
+        REQUIRE(moves.filtered > 0);
+        REQUIRE(minima.weak > 0);
+        REQUIRE(minima.reversals == 0);
+    } else {
+        REQUIRE(moves.tabu == 0);
+        REQUIRE(moves.small == 0);
+        REQUIRE(minima.weak == 0);
+        REQUIRE(minima.reversals > 0);
+    }
 }
 
 TEST_CASE("gpu_fj: a grid climber is refused when misused or when it does not fit", "[gpu]") {
@@ -658,6 +742,23 @@ TEST_CASE("gpu_fj: a grid climber is refused when misused or when it does not fi
         REQUIRE(GridClimber::create(*model, options, error) == nullptr);
         REQUIRE(error.starts_with("grid climber: lhs_refresh_period"));
     }
+    const std::vector<void (*)(GridClimber::Options&)> bad_tabu = {
+        [](GridClimber::Options& o) { o.tabu_tenure_min = -1; },
+        [](GridClimber::Options& o) { o.tabu_tenure_max = o.tabu_tenure_min - 1; },
+        [](GridClimber::Options& o) { o.small_move_tabu_tenure = -1; },
+        [](GridClimber::Options& o) { o.small_move_tabu_threshold = -1e-6; },
+        [](GridClimber::Options& o) {
+            o.small_move_tabu_threshold = std::numeric_limits<double>::quiet_NaN();
+        },
+    };
+    for (std::size_t i = 0; i < bad_tabu.size(); ++i) {
+        INFO("bad tabu option " << i);
+        GridClimber::Options options = feasibility();
+        bad_tabu[i](options);
+        error.clear();
+        REQUIRE(GridClimber::create(*model, options, error) == nullptr);
+        REQUIRE(error.starts_with("grid climber: tabu_tenure_min"));
+    }
 
     auto climber = GridClimber::create(*model, feasibility(), error);
     REQUIRE(climber != nullptr);
@@ -693,6 +794,9 @@ void require_same(const GridClimber::State& a, const GridClimber::State& b) {
     REQUIRE(a.violated == b.violated);
     REQUIRE(a.violated_pos == b.violated_pos);
     REQUIRE(a.violated_bit == b.violated_bit);
+    REQUIRE(a.tabu_up == b.tabu_up);
+    REQUIRE(a.tabu_down == b.tabu_down);
+    REQUIRE(a.last_small == b.last_small);
 }
 
 void require_same(const GridClimber::Stats& a, const GridClimber::Stats& b) {
@@ -753,6 +857,8 @@ std::uint64_t steps_of(const GridClimber& climber, std::int32_t k) {
 TEST_CASE("gpu_fj: a grid climber's seed reproduces bit for bit", "[gpu]") {
     constexpr std::uint64_t kChunk = 150;
     constexpr int kChunks = 4;
+    const bool tabu = GENERATE(false, true);
+    INFO("tabu " << tabu);
     for (const char* instance : gpu_test::kInstances) {
         INFO(instance);
         Highs highs;
@@ -763,6 +869,7 @@ TEST_CASE("gpu_fj: a grid climber's seed reproduces bit for bit", "[gpu]") {
         GridClimber::Options options = feasibility(2);
         options.weight_smoothing_probability = 0.05;
         options.lhs_refresh_period = 70;
+        options.tabu = tabu;
         const auto model = build_model(d, options);
         std::string error;
         auto climber = GridClimber::create(*model, options, error);
@@ -800,6 +907,74 @@ TEST_CASE("gpu_fj: a grid climber's seed reproduces bit for bit", "[gpu]") {
         }
         REQUIRE(stats.back().steps > 0);
     }
+}
+
+// With the tabu, a selected move never reverses a column's move within
+// that move's tenure, and an escape never reverses the step before's move:
+// read off the device's own state, step by step, on a climber that never
+// finishes.  Not vacuous: candidates are refused and moves do reverse.
+TEST_CASE("gpu_fj: a grid climber's tabu move is never taken within its tenure", "[gpu]") {
+    constexpr std::uint64_t kSteps = 300;
+    constexpr std::uint64_t kSeed = 7;
+    std::int64_t refused = 0;
+    std::int64_t reversed = 0;
+    std::int64_t escapes = 0;
+    for (const char* instance : gpu_test::kInstances) {
+        INFO(instance);
+        Highs highs;
+        gpu_test::read(highs, instance);
+        add_unsatisfiable_row(highs);
+        const Setup s(highs.getLp(), highs.getOptions().log_options);
+        const gpu_fj::GridHostModel host(s.problem);
+        const gpu_fj::GridModelData d = host.data();
+        GridClimber::Options options = never_finishing();
+        options.tabu = true;
+        const gpu_fj::GridTabuRule rule = options.tabu_rule();
+        const auto model = build_model(d, options);
+        std::string error;
+        auto climber = GridClimber::create(*model, options, error);
+        INFO(error);
+        REQUIRE(climber != nullptr);
+        REQUIRE(climber->seed(0, gpu_test::bound_start(d), kSeed, false, error));
+        GridClimber::State before;
+        REQUIRE(climber->read_state(0, before, error));
+        for (std::uint64_t step = 0; step < kSteps; ++step) {
+            INFO("step " << step);
+            const auto at = static_cast<std::int64_t>(step);
+            for (std::size_t j = 0; j < before.cand_base.size(); ++j) {
+                const double delta = before.cand_value[j] - before.x[j];
+                const std::int64_t last = delta < 0.0 ? before.tabu_up[j] : before.tabu_down[j];
+                if (before.cand_base[j] > 0 && last != gpu_fj::kGridNever &&
+                    at - last <= rule.tenure(kSeed, 0, last)) {
+                    ++refused;
+                }
+            }
+            GridClimber::Stats prior;
+            REQUIRE(climber->stats(0, prior, error));
+            REQUIRE(climber->run(1, error));
+            GridClimber::State st;
+            GridClimber::Stats now;
+            REQUIRE(climber->read_state(0, st, error));
+            REQUIRE(climber->stats(0, now, error));
+            REQUIRE(!now.finished);
+            if (const std::int32_t j = st.last_move; j >= 0) {
+                const double delta = st.x[j] - before.x[j];
+                REQUIRE(delta != 0.0);
+                const std::int64_t last = delta < 0.0 ? before.tabu_up[j] : before.tabu_down[j];
+                if (now.minima > prior.minima) {
+                    ++escapes;
+                    REQUIRE(at != last + 1);
+                } else if (last != gpu_fj::kGridNever) {
+                    ++reversed;
+                    REQUIRE(at - last > rule.tenure(kSeed, 0, last));
+                }
+            }
+            before = std::move(st);
+        }
+    }
+    REQUIRE(refused > 0);
+    REQUIRE(reversed > 0);
+    REQUIRE(escapes > 0);
 }
 
 // The incremental LHS, Kahan-compensated, drifts by no more than the

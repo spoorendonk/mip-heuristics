@@ -4027,6 +4027,24 @@ must move with them on a HiGHS bump.
   #315) in place of today's batch, once the race drives it (#311, #340). Its
   design note, memory formula, effort unit and threshold are on #315.
 
+### `tabu`, `tabu_tenure_min`, `tabu_tenure_max`, `small_move_tabu_threshold`, `small_move_tabu_tenure` — the grid climber's move memory
+
+- **File**: `src/gpu/grid_climber.h` (fields of `GridClimber::Options`, read through `GridTabuRule`)
+- **Default**: `tabu = false`; tenure `[3, 13)` steps; small move below
+  `1e-6` of the column's range; small-move tenure `4` steps — cuOpt's code
+  defaults (v26.08.00).
+- **Meaning**: with `tabu` (#403, off until a measurement turns it on) a
+  column that moved up is not moved down within that move's tenure, drawn
+  per move from `[tabu_tenure_min, tabu_tenure_max)` (`tabu_tenure_min`
+  when they are equal), nor the reverse; the scan skips a move smaller
+  than `small_move_tabu_threshold` of the column's range (truncated, at
+  least 1; an infinite range is never small) within
+  `small_move_tabu_tenure` steps of the climber's last small move; a local
+  minimum's escape forbids only reversing the step before's move (the weak
+  tabu). Off, admission is the score alone and the escape forbids reversing
+  the last applied move. `GridClimber::create` refuses a negative tenure or
+  threshold, or `tabu_tenure_max < tabu_tenure_min`.
+
 ### `kStepThreads` — threads per climber block
 
 - **File**: `src/gpu/climber.cu`

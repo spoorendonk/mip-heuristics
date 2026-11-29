@@ -19,7 +19,7 @@
 
 // The grid climber (parts 2b-i to 2b-iii of #318, #393-#395): each
 // climber's state, its `seed`, the full LHS recompute, the candidate
-// scoring, and the step without tabu: compact, select, at a local minimum
+// scoring, and the step: compact, select, at a local minimum
 // the weights and the escape move, apply, the best point, mark the related
 // columns (every column after a minimum), refresh them.  Technique after
 // cuOpt's GPU FJ (the design note on #315, sections 3-9); no code copied.
@@ -77,6 +77,18 @@
 //   - Smoothing is per row, as the design note has it (every satisfied
 //     row's two weights): upstream's FJ smooths per split constraint, so it
 //     also lowers the satisfied side of a violated equality or ranged row.
+//   - The move memory (#403, `Options::tabu`, `GridTabuRule`): a move's
+//     stamp is the step it is applied in, counted from the `seed`.  The
+//     direction tabu admits a reversal at step `s` of a move stamped `t`
+//     only when `s - t` passes the move's tenure, drawn again from `t`
+//     rather than stored (cuOpt keeps `t + tenure`); the weak tabu forbids
+//     only `s == t + 1`; the scan skips a small move while `s - last_small`
+//     is within `small_tenure`, `last_small = -1` after a `seed`, as cuOpt
+//     zeroes its stamp.  The compaction admits under the direction tabu, the
+//     scan filters small moves among those admitted, and with the tabu the
+//     escape's weak tabu replaces the last-move reversal rule.  The scan
+//     still charges `min(25, A)` when the small-move filter leaves it
+//     nothing.  The stamps are written whether or not the tabu reads them.
 
 namespace gpu_fj {
 
@@ -180,9 +192,11 @@ struct Tally {
     std::int32_t full_refresh;
     std::int32_t escape_row;
     // The last applied move's column (-1 for none) and direction (+1 up,
-    // -1 down): the one reversal the escape forbids.
+    // -1 down): the one reversal the escape forbids without `Options::tabu`.
     std::int32_t last_col;
     std::int32_t last_dir;
+    // The step of the last small move, -1 after a `seed` (`GridTabuStamps`).
+    std::int64_t last_small;
 };
 
 // A launch's control block, on the device: the steps it may take and the
@@ -244,6 +258,9 @@ struct Climbers {
     // The seed and the steps taken since it, which key the draws.
     std::uint64_t* seeds;
     std::uint64_t* steps;
+    // Per column, the steps it last moved up and down (`GridTabuStamps`).
+    std::int64_t* tabu_up;
+    std::int64_t* tabu_down;
     // The best feasible point since the seed, and the counters.
     double* best_x;
     Tally* tally;
@@ -271,7 +288,28 @@ struct Choice {
     double random_pick_probability;
     double smoothing_probability;
     std::int64_t minima_for_exit;
+    // `Options::tabu`, and the rule it reads; the stamps are kept either way.
+    bool tabu;
+    GridTabuRule rule;
 };
+
+// Climber `k`'s memory of column `j` (its column array's base `col`).
+__device__ GridTabuStamps stamps(const Climbers& c, std::int64_t k, std::int64_t col,
+                                 std::int32_t j) {
+    return {c.tabu_up[col + j], c.tabu_down[col + j], c.tally[k].last_small};
+}
+
+// Whether climber `k` may move column `j` by `delta` this step under `how`:
+// the one rule (`GridTabuRule::admits`), always true without the tabu.
+__device__ bool admitted(const GridModelView& m, const Climbers& c, const Choice& ch,
+                         std::int64_t k, std::int32_t j, double delta, GridTabu how) {
+    if (!ch.tabu) {
+        return true;
+    }
+    return ch.rule.admits(how, c.seeds[k], static_cast<std::int32_t>(k),
+                          static_cast<std::int64_t>(c.steps[k]), delta, m.col_lower[j],
+                          m.col_upper[j], stamps(c, k, k * c.col_stride, j));
+}
 
 // Which calls a kernel runs in: a `seed`'s or an import's (always), a
 // step's (not once the launch halted), or the periodic recompute at a
@@ -893,24 +931,29 @@ __global__ void __launch_bounds__(kThreads)
     }
 }
 
-// Admissible: a candidate whose base is positive (`kNoScore` is not), of an
+// Admissible: climber `k`'s candidate whose base is positive (`kNoScore` is
+// not) and, with the tabu, whose move the direction tabu admits, of an
 // unfinished climber, in a step that did not halt.  A finished climber's
 // step and a halted one read no admissible list, so neither scans one.
 struct Admissible {
-    const std::int64_t* base;
-    const Tally* tally;
-    const Control* control;
+    GridModelView m;
+    Climbers c;
+    Choice ch;
+    std::int64_t k;
     __device__ bool operator()(std::int32_t j) const {
-        return control->halt == 0 && tally->finished == 0 && base[j] > 0;
+        const std::int64_t col = (k * c.col_stride) + j;
+        return c.control->halt == 0 && c.tally[k].finished == 0 && c.cand_base[col] > 0 &&
+               admitted(m, c, ch, k, j, c.cand_value[col] - c.x[col], GridTabu::kStrong);
     }
 };
 
 using KeyReduce = cub::BlockReduce<Key, kThreads>;
 
 // Each block's best key over its share of the scan: `min(max_scanned, A)`
-// admissible columns, taken cyclically from the drawn offset.
+// admissible columns, taken cyclically from the drawn offset, a small move
+// skipped within the small-move tenure (with the tabu).
 __global__ void __launch_bounds__(kThreads)
-    select_block(Climbers c, std::int32_t first, Choice ch) {
+    select_block(GridModelView m, Climbers c, std::int32_t first, Choice ch) {
     __shared__ KeyReduce::TempStorage tmp;
     const std::int64_t k = first + blockIdx.y;
     if (halted(c)) {
@@ -928,6 +971,9 @@ __global__ void __launch_bounds__(kThreads)
              i < scanned; i += static_cast<std::int64_t>(gridDim.x) * kThreads) {
             const std::int64_t at = offset + i < a ? offset + i : offset + i - a;
             const std::int32_t j = list[at];
+            if (!admitted(m, c, ch, k, j, c.cand_value[col + j] - c.x[col + j], GridTabu::kScan)) {
+                continue;
+            }
             const Key key{c.cand_base[col + j], c.cand_bonus[col + j], j};
             if (greater(key, best)) {
                 best = key;
@@ -944,7 +990,9 @@ __global__ void __launch_bounds__(kThreads)
 // than `no_move_below` admissible) and the random pick, in the design
 // note's order (4.6), each overriding it.  Writes the step's move and
 // flags: no move is a local minimum; a finished climber does not step.
-// Charges the scan's sample when its own pick is taken.
+// Charges the scan's sample when its own pick is taken, also when the
+// small-move filter left it nothing, a minimum (cuOpt's scan then finds no
+// variable and its random pick alone can still move).
 __global__ void __launch_bounds__(kThreads)
     select_reduce(Climbers c, std::int32_t first, Choice ch) {
     __shared__ KeyReduce::TempStorage tmp;
@@ -1093,10 +1141,11 @@ __global__ void __launch_bounds__(kThreads)
 
 // The escape's candidates, a grid per climber: each column of the escape
 // row, a block per column at a time, takes its MTM value for that row,
-// scored over its column; the reversal of the last move is skipped.  Each
+// scored over its column; a reversal is skipped: with the tabu the weak
+// tabu's, of the step before's move, else of the last applied move.  Each
 // block's best key, its index the cell's place in the row.
 __global__ void __launch_bounds__(kThreads)
-    escape_block(GridModelView m, Climbers c, std::int32_t first) {
+    escape_block(GridModelView m, Climbers c, std::int32_t first, Choice ch) {
     __shared__ BlockReduce::TempStorage tmp;
     const std::int64_t k = first + blockIdx.y;
     const Tally& t = c.tally[k];
@@ -1118,7 +1167,9 @@ __global__ void __launch_bounds__(kThreads)
             const double v =
                 mtm_value(m, lhs[r], m.row_lower[r], m.row_upper[r], 1.0 / m.row_value[q], j, x[j]);
             const double delta = v - x[j];
-            if (delta == 0.0 || (j == t.last_col && (delta > 0.0 ? 1 : -1) != t.last_dir)) {
+            const bool reverses = ch.tabu ? !admitted(m, c, ch, k, j, delta, GridTabu::kWeak)
+                                          : j == t.last_col && (delta > 0.0 ? 1 : -1) != t.last_dir;
+            if (delta == 0.0 || reverses) {
                 continue;
             }
             const Score s = score_candidate(m, lhs, weight_left, weight_right, j, delta, tmp);
@@ -1175,8 +1226,10 @@ __global__ void __launch_bounds__(kThreads)
 // Empties the refresh list the last step's refresh read; then, unless the
 // climber is finished, counts the step, moved or not, and charges the move:
 // each of the column's rows' cells and its own entry, once per finite side.
+// A move stamps its step into the column's memory of its direction, and a
+// small one into the climber's, tabu or not.
 __global__ void __launch_bounds__(kThreads)
-    apply_move(GridModelView m, Climbers c, std::int32_t first) {
+    apply_move(GridModelView m, Climbers c, std::int32_t first, Choice ch) {
     __shared__ BlockScan::TempStorage tmp;
     __shared__ std::int32_t changed[kThreads];
     const std::int64_t k = first + blockIdx.x;
@@ -1260,9 +1313,15 @@ __global__ void __launch_bounds__(kThreads)
             __syncthreads();
         }
         if (threadIdx.x == 0) {
-            c.x[(k * c.col_stride) + j] = value;
+            const std::int64_t col = (k * c.col_stride) + j;
+            const auto step = static_cast<std::int64_t>(c.steps[k]);
+            c.x[col] = value;
             t.last_col = j;
             t.last_dir = delta > 0.0 ? 1 : -1;
+            (delta > 0.0 ? c.tabu_up : c.tabu_down)[col] = step;
+            if (ch.rule.small(delta, m.col_lower[j], m.col_upper[j])) {
+                t.last_small = step;
+            }
         }
     }
     if (threadIdx.x == 0) {
@@ -1380,7 +1439,17 @@ __global__ void reset_tally(Climbers c, std::int32_t k) {
     t.min_violated = c.violated_count[k];
     t.escape_row = -1;
     t.last_col = -1;
+    t.last_small = GridTabuStamps{}.small;
     c.tally[k] = t;
+}
+
+// Climber `k`'s column memory as a `seed` leaves it: no column ever moved.
+__global__ void reset_stamps(Climbers c, std::int32_t k, std::int32_t ncol) {
+    for (std::int64_t j = (static_cast<std::int64_t>(blockIdx.x) * blockDim.x) + threadIdx.x;
+         j < ncol; j += static_cast<std::int64_t>(gridDim.x) * blockDim.x) {
+        c.tabu_up[(k * c.col_stride) + j] = kGridNever;
+        c.tabu_down[(k * c.col_stride) + j] = kGridNever;
+    }
 }
 
 // A seed's effort, upstream's `init` on its model of one constraint per
@@ -1465,6 +1534,7 @@ struct GridClimber::Impl {
     DeviceBuffer<std::int32_t> refresh_list, refresh_count, admissible, admissible_count, move_col;
     DeviceBuffer<double> move_value;
     DeviceBuffer<std::uint64_t> seeds, steps;
+    DeviceBuffer<std::int64_t> tabu_up, tabu_down;
     DeviceBuffer<Key> keys;
     // `cub::DeviceSelect`'s scratch for one climber's compaction.
     DeviceBuffer<std::uint8_t> select_temp;
@@ -1539,6 +1609,17 @@ struct GridClimber::Impl {
     Impl(Impl&&) = delete;
     Impl& operator=(Impl&&) = delete;
 
+    [[nodiscard]] Choice choice() const {
+        return {options.max_scanned_candidates,
+                options.no_move_below,
+                options.no_move_probability,
+                options.random_pick_probability,
+                options.weight_smoothing_probability,
+                options.minima_for_exit,
+                options.tabu,
+                options.tabu_rule()};
+    }
+
     bool allocate(std::string& error) {
         const GridModelView& m = *model;
         const auto cl = static_cast<std::size_t>(options.climbers);
@@ -1561,14 +1642,16 @@ struct GridClimber::Impl {
             !violated_count.allocate(cl, what, error) || !admissible.allocate(cols, what, error) ||
             !admissible_count.allocate(cl, what, error) || !move_col.allocate(cl, what, error) ||
             !move_value.allocate(cl, what, error) || !seeds.allocate(cl, what, error) ||
-            !steps.allocate(cl, what, error) ||
+            !steps.allocate(cl, what, error) || !tabu_up.allocate(cols, what, error) ||
+            !tabu_down.allocate(cols, what, error) ||
             !keys.allocate(cl * static_cast<std::size_t>(kStepBlocks), what, error)) {
             return false;
         }
+        // The size query only: the predicate is never called.
         if (!ok(cub::DeviceSelect::If(nullptr, select_temp_bytes,
                                       thrust::counting_iterator<std::int32_t>(0), admissible.get(),
                                       admissible_count.get(), m.ncol,
-                                      Admissible{cand_base.get(), tally.get(), nullptr}),
+                                      Admissible{m, view, choice(), 0}),
                 "grid climber: cub::DeviceSelect::If", error) ||
             !select_temp.allocate(std::max<std::size_t>(select_temp_bytes, 1), what, error)) {
             return false;
@@ -1597,6 +1680,8 @@ struct GridClimber::Impl {
         view.move_value = move_value.get();
         view.seeds = seeds.get();
         view.steps = steps.get();
+        view.tabu_up = tabu_up.get();
+        view.tabu_down = tabu_down.get();
         view.refresh_period = options.lhs_refresh_period;
         if (options.load_balance && !allocate_balance(error)) {
             return false;
@@ -1818,31 +1903,29 @@ struct GridClimber::Impl {
         const GridModelView& m = *model;
         const std::int32_t cl = options.climbers;
         begin_step<<<1, 1, 0, stream>>>(view, listen);
+        const Choice ch = choice();
         // No columns: `seed` left every admissible count 0.  One compaction
         // per climber: fine at the few climbers of cuOpt's design; #327's
         // many-climber mode batches it.
         for (std::int32_t k = 0; k < cl && m.ncol > 0; ++k) {
             const std::int64_t col = k * view.col_stride;
             std::size_t bytes = select_temp_bytes;
-            if (!ok(cub::DeviceSelect::If(
-                        select_temp.get(), bytes, thrust::counting_iterator<std::int32_t>(0),
-                        view.admissible + col, view.admissible_count + k, m.ncol,
-                        Admissible{view.cand_base + col, view.tally + k, view.control}, stream),
+            if (!ok(cub::DeviceSelect::If(select_temp.get(), bytes,
+                                          thrust::counting_iterator<std::int32_t>(0),
+                                          view.admissible + col, view.admissible_count + k, m.ncol,
+                                          Admissible{m, view, ch, k}, stream),
                     "grid climber: cub::DeviceSelect::If", error)) {
                 return false;
             }
         }
-        const Choice ch{options.max_scanned_candidates,       options.no_move_below,
-                        options.no_move_probability,          options.random_pick_probability,
-                        options.weight_smoothing_probability, options.minima_for_exit};
-        select_block<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(view, 0, ch);
+        select_block<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0, ch);
         select_reduce<<<cl, kThreads, 0, stream>>>(view, 0, ch);
         // The minimum's kernels return at once for a climber not at one.
         minimum_weights<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0, ch);
         escape_row<<<cl, kThreads, 0, stream>>>(m, view, 0);
-        escape_block<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0);
+        escape_block<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0, ch);
         escape_reduce<<<cl, kThreads, 0, stream>>>(m, view, 0, ch);
-        apply_move<<<cl, kThreads, 0, stream>>>(m, view, 0);
+        apply_move<<<cl, kThreads, 0, stream>>>(m, view, 0, ch);
         check_best<<<cl, kThreads, 0, stream>>>(m, view, 0);
         mark_related<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0);
         // A fixed grid: the kernel strides over the listed columns, which
@@ -1973,6 +2056,13 @@ std::unique_ptr<GridClimber> GridClimber::create(const GridModel& model, const O
             "at least 1, minima_for_exit at least 0, and the probabilities in [0, 1]";
         return nullptr;
     }
+    if (options.tabu_tenure_min < 0 || options.tabu_tenure_max < options.tabu_tenure_min ||
+        options.small_move_tabu_tenure < 0 || !(options.small_move_tabu_threshold >= 0.0)) {
+        error =
+            "grid climber: tabu_tenure_min, small_move_tabu_tenure and small_move_tabu_threshold "
+            "must be at least 0, and tabu_tenure_max at least tabu_tenure_min";
+        return nullptr;
+    }
     const GridModelView& m = model.impl().view;
     Options one = options;
     one.climbers = 1;
@@ -2056,6 +2146,10 @@ bool GridClimber::seed(std::int32_t climber, std::span<const double> point, std:
     }
     // Upstream's `init` charge, `2 z` on its split model.
     reset_tally<<<1, 1, 0, s.stream>>>(s.view, climber);
+    if (m.ncol > 0) {
+        reset_stamps<<<grid_for((m.ncol + kThreads - 1) / kThreads), kThreads, 0, s.stream>>>(
+            s.view, climber, m.ncol);
+    }
     if (m.nrow > 0) {
         charge_seed<<<grid_for((m.nrow + kThreads - 1) / kThreads), kThreads, 0, s.stream>>>(
             m, s.view, climber);
@@ -2083,6 +2177,7 @@ bool GridClimber::read_state(std::int32_t climber, State& out, std::string& erro
     const std::int64_t k = climber;
     const Climbers& v = s.view;
     std::int32_t count = 0;
+    Tally tally{};
     std::vector<std::uint32_t> refresh;
     std::vector<std::uint32_t> vbits;
     const std::int64_t col = k * v.col_stride;
@@ -2091,6 +2186,8 @@ bool GridClimber::read_state(std::int32_t climber, State& out, std::string& erro
         !s.copy_out(out.cand_value, v.cand_value + col, m.ncol, error) ||
         !s.copy_out(out.cand_base, v.cand_base + col, m.ncol, error) ||
         !s.copy_out(out.cand_bonus, v.cand_bonus + col, m.ncol, error) ||
+        !s.copy_out(out.tabu_up, v.tabu_up + col, m.ncol, error) ||
+        !s.copy_out(out.tabu_down, v.tabu_down + col, m.ncol, error) ||
         !s.copy_out(refresh, v.refresh + (k * v.col_words), (m.ncol + kWarp - 1) / kWarp, error) ||
         !s.copy_out(out.lhs, v.lhs + row, m.nrow, error) ||
         !s.copy_out(out.lhs_comp, v.lhs_comp + row, m.nrow, error) ||
@@ -2105,9 +2202,12 @@ bool GridClimber::read_state(std::int32_t climber, State& out, std::string& erro
         !ok(cudaMemcpyAsync(&out.last_move, v.move_col + k, sizeof(out.last_move),
                             cudaMemcpyDeviceToHost, s.stream),
             "grid climber: read_state", error) ||
+        !ok(cudaMemcpyAsync(&tally, v.tally + k, sizeof(tally), cudaMemcpyDeviceToHost, s.stream),
+            "grid climber: read_state", error) ||
         !ok(cudaStreamSynchronize(s.stream), "grid climber: read_state", error)) {
         return false;
     }
+    out.last_small = tally.last_small;
     if (!s.copy_out(out.violated, v.violated + row, count, error) ||
         !ok(cudaStreamSynchronize(s.stream), "grid climber: read_state", error)) {
         return false;
