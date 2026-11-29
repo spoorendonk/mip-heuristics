@@ -282,13 +282,18 @@ AttemptResult ScyllaWorker::run_cuopt_fj(std::vector<double>& x_hat, size_t budg
     trace.effort_base = trace_.at(base_.total_effort);
     const auto seed = static_cast<uint32_t>(rng_());
     // The objective cut (#413): FJ's cutoff row at this round's level, so a
-    // point FJ reports, and offers, meets the cut.  FJ's cutoff carries the
-    // offset and the level does not; `+inf` without a cut, as before.  FJ's
+    // point FJ reports, and offers, meets the cut.  FJ takes a row as met
+    // within `feastol`, which near a zero objective is wider than the cut's
+    // margin and would admit the incumbent's own value, so the row sits
+    // `feastol` below the level: what FJ accepts is at most the level.  FJ's
+    // cutoff carries the offset and the level does not; `+inf` without a
+    // cut, as before.  The level is the one the round read before its solve,
+    // so a peer's improvement since reaches FJ next round.  FJ's
     // model has its cutoff row from construction or never, so the model is
     // built once more when the cut first becomes finite, a recorded reading:
     // the best only falls, so the cut stays finite after that and every
     // later run moves the row's bound in place.
-    const double cutoff = cut_level_ + problem_.offset;
+    const double cutoff = cut_level_ - problem_.feastol + problem_.offset;
     if (fj_ && fj_->has_finite_cutoff() == std::isfinite(cutoff)) {
         fj_->reset(x_hat, seed, budget, std::numeric_limits<size_t>::max(), trace, cutoff);
     } else {

@@ -1261,14 +1261,24 @@ TEST_CASE("cuOpt pump: the pump's FJ meets the objective cut", "[scylla][cuopt][
         // Below every feasible point: FJ reports and offers none.
         worker->set_cut_level_for_test(0.5);
         std::vector<double> x_hat = infeasible;
+        const size_t built = FjWorker::models_built();
         const AttemptResult below = worker->run_cuopt_failed_rounding_fj(x_hat, due, kNoCap);
+        CHECK(FjWorker::models_built() == built + 1);
         CHECK(below.effort > 0);
         CHECK_FALSE(below.found_improvement);
         CHECK(x_hat == infeasible);
         CHECK(sink.accepted() == 0);
-        // Above it: the same FJ, its row moved, finds and offers one.
+        // Just below the feasible value, by less than FJ's `feastol`: FJ
+        // would take `c.x = 1` as meeting the row were it at the level.
+        worker->set_cut_level_for_test(1.0 - pump::cuopt::kCutAbsoluteMargin);
+        REQUIRE(pump::cuopt::kCutAbsoluteMargin < problem.feastol);
+        static_cast<void>(worker->run_cuopt_failed_rounding_fj(x_hat, due, kNoCap));
+        CHECK(x_hat == infeasible);
+        CHECK(sink.accepted() == 0);
+        // Above it: the same FJ, its row moved in place, finds and offers one.
         worker->set_cut_level_for_test(1.5);
         const AttemptResult above = worker->run_cuopt_failed_rounding_fj(x_hat, due, kNoCap);
+        CHECK(FjWorker::models_built() == built + 1);
         CHECK(above.found_improvement);
         CHECK(x_hat[0] + x_hat[1] == 1.0);
         CHECK(sink.accepted() == 1);
@@ -1284,9 +1294,12 @@ TEST_CASE("cuOpt pump: the pump's FJ meets the objective cut", "[scylla][cuopt][
         CHECK(x_hat[0] + x_hat[1] == 1.0);
         // Under a cut no point meets, FJ from the same start finds none: the
         // cut reached a worker whose FJ was built without a cutoff row.
+        // FJ's model is built once more, now with the row.
         worker->set_cut_level_for_test(0.5);
         x_hat = infeasible;
+        const size_t built = FjWorker::models_built();
         const AttemptResult under = worker->run_cuopt_failed_rounding_fj(x_hat, due, kNoCap);
+        CHECK(FjWorker::models_built() == built + 1);
         CHECK(under.effort > 0);
         CHECK(x_hat == infeasible);
         CHECK(sink.accepted() == 1);
