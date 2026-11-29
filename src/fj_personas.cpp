@@ -72,9 +72,14 @@
 //   unit-commitment start (lane 6, #397) or the p-median start (#396; it
 //   follows the network start, #383); like every lane, lanes 2 and 4 are
 //   seeded above `kPersonaNnzLimit`.
-// - No `cap_integer_domains` / `clamp_start_magnitude` (cuOpt's ±1e7 on
-//   integer domains and on every start), so a lock step can send a column
-//   to a far finite bound (#379).
+// - cuOpt's integer cap and start clamp (`cap_integer_domains`,
+//   `clamp_start_magnitude`, #379) hold a start the lane table builds
+//   (`apply_persona`); a lane that keeps its point, a seeded lane with no
+//   network start and lane 0 start as FJ does, unclamped, where cuOpt clamps
+//   every lane's start.  Only a propagating lane's workers search the capped
+//   domains, the others the model's bounds, and no worker holds its moves to
+//   `kStartMagnitudeLimit`, as cuOpt's climber does on every lane
+//   (`search/update.hpp`): FJ's own search is outside the lane starts.
 
 void StartBudget::poll() {
     next_poll_ = effort_ + kStartPollEffort;
@@ -1728,22 +1733,78 @@ void apply_construction_steps(FjPersona persona, const ProblemView& problem,
     }
 }
 
-}  // namespace
-
-bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
-                   const RowStructure& structure, uint32_t seed, std::vector<double>& start,
-                   StartBudget& budget, LaneDomains* domains, FjNetworkBasis* basis,
-                   bool check_feasible) {
-    if (domains != nullptr) {
-        *domains = LaneDomains{.lower = *problem.col_lower, .upper = *problem.col_upper};
+// `[lower, upper]` cut to `[-limit, limit]`, or nothing when that is empty.
+std::optional<std::pair<double, double>> cut_domain(double lower, double upper, double limit) {
+    const double lo = std::max(lower, -limit);
+    const double hi = std::min(upper, limit);
+    if (lo > hi) {
+        return std::nullopt;
     }
-    // The zero charge polls the deadline before anything is touched.
-    if ((persona == FjPersona::kSeeded && !network && domains == nullptr) || budget.charge(0)) {
+    return std::pair{lo, hi};
+}
+
+// cuOpt's `cap_integer_domains`: whether an integer column of `problem` has
+// a domain `cut_domain` narrows to `kIntegerDomainLimit`; if so, `capped`
+// holds the model's bounds with every such domain narrowed.  One read of
+// the columns, two more when one is.
+bool cap_integer_domains(const ProblemView& problem, LaneDomains& capped, StartBudget& budget) {
+    // An integer column's cut domain, when the cut narrows it.
+    const auto narrowed = [&](HighsInt col) -> std::optional<std::pair<double, double>> {
+        if (!is_integer(*problem.integrality, col)) {
+            return std::nullopt;
+        }
+        const double lower = (*problem.col_lower)[col];
+        const double upper = (*problem.col_upper)[col];
+        const auto cut = cut_domain(lower, upper, kIntegerDomainLimit);
+        if (!cut || (cut->first == lower && cut->second == upper)) {
+            return std::nullopt;
+        }
+        return cut;
+    };
+    const auto ncol = static_cast<size_t>(problem.ncol);
+    budget.charge(ncol);
+    HighsInt first = 0;
+    while (first < problem.ncol && !narrowed(first)) {
+        ++first;
+    }
+    if (first == problem.ncol) {
         return false;
     }
+    capped.lower = *problem.col_lower;
+    capped.upper = *problem.col_upper;
+    for (HighsInt col = first; col < problem.ncol; ++col) {
+        if (const auto cut = narrowed(col)) {
+            capped.lower[col] = cut->first;
+            capped.upper[col] = cut->second;
+        }
+    }
+    budget.charge(2 * ncol);
+    return true;
+}
+
+// cuOpt's `clamp_start_magnitude`: every column of the full point `x` into
+// its domain in `problem` cut to `kStartMagnitudeLimit`, unless that is
+// empty.
+void clamp_start_magnitude(const ProblemView& problem, std::vector<double>& x,
+                           StartBudget& budget) {
+    for (HighsInt col = 0; col < problem.ncol; ++col) {
+        const auto cut =
+            cut_domain((*problem.col_lower)[col], (*problem.col_upper)[col], kStartMagnitudeLimit);
+        if (cut) {
+            x[col] = std::clamp(x[col], cut->first, cut->second);
+        }
+    }
+    budget.charge(static_cast<size_t>(problem.ncol));
+}
+
+// `apply_persona`'s steps once the model's domains are capped (`base`).
+bool apply_persona_steps(FjPersona persona, bool network, const ProblemView& base,
+                         const RowStructure& structure, uint32_t seed, std::vector<double>& start,
+                         StartBudget& budget, LaneDomains* domains, FjNetworkBasis* basis,
+                         bool check_feasible) {
     // A propagating lane builds its start even when seeded, to clamp it.
     if (persona != FjPersona::kSeeded || domains != nullptr) {
-        apply_construction_steps(persona, problem, structure, seed, start, budget);
+        apply_construction_steps(persona, base, structure, seed, start, budget);
     }
     // cuOpt's lane worker, after the portfolio's starts and lane 8's
     // precedence start: bound propagation, the start clamped into the
@@ -1751,14 +1812,14 @@ bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
     // start is on the model's: an odd lane never propagates).
     std::optional<ProblemView> lane;
     if (domains != nullptr) {
-        bound_propagation(problem, *domains, budget);
-        for (HighsInt col = 0; col < problem.ncol; ++col) {
+        bound_propagation(base, *domains, budget);
+        for (HighsInt col = 0; col < base.ncol; ++col) {
             start[col] = std::clamp(start[col], domains->lower[col], domains->upper[col]);
         }
-        budget.charge(static_cast<size_t>(problem.ncol));
-        lane = with_domains(problem, *domains);
+        budget.charge(static_cast<size_t>(base.ncol));
+        lane = with_domains(base, *domains);
     }
-    const ProblemView& searched = lane ? *lane : problem;
+    const ProblemView& searched = lane ? *lane : base;
     // cuOpt's lane 6 runs its unit-commitment start, then lane 5 its
     // p-median start, before the network start; a start after a kept point
     // has to beat it (`try_commit_start`).
@@ -1799,4 +1860,36 @@ bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
                within_domains(searched, start, budget);
     }
     return false;
+}
+
+}  // namespace
+
+bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
+                   const RowStructure& structure, uint32_t seed, std::vector<double>& start,
+                   StartBudget& budget, LaneDomains* domains, FjNetworkBasis* basis,
+                   bool check_feasible) {
+    if (domains != nullptr) {
+        *domains = LaneDomains{.lower = *problem.col_lower, .upper = *problem.col_upper};
+    }
+    // The zero charge polls the deadline before anything is touched.
+    if ((persona == FjPersona::kSeeded && !network && domains == nullptr) || budget.charge(0)) {
+        return false;
+    }
+    // cuOpt caps the domains ahead of everything that reads one: bound
+    // propagation, the starts, and a propagating lane's search.
+    LaneDomains capped;
+    const bool cap = cap_integer_domains(problem, capped, budget);
+    if (cap && domains != nullptr) {
+        domains->lower = capped.lower;
+        domains->upper = capped.upper;
+    }
+    const ProblemView base = cap ? with_domains(problem, capped) : problem;
+    const bool feasible = apply_persona_steps(persona, network, base, structure, seed, start,
+                                              budget, domains, basis, check_feasible);
+    // A seeded lane whose network start kept nothing has no start to clamp.
+    if (start.size() == static_cast<size_t>(problem.ncol)) {
+        clamp_start_magnitude(domains != nullptr ? with_domains(base, *domains) : base, start,
+                              budget);
+    }
+    return feasible;
 }

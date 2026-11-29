@@ -1840,6 +1840,62 @@ TEST_CASE("personas: a propagating lane's start is clamped into its domains",
     CHECK(plain.empty());
 }
 
+TEST_CASE("personas: a lane start caps integer domains and clamps its magnitude (#379)",
+          "[core][fj_personas]") {
+    // i0 integer and c1 continuous on [0, 1e9], in no row: no locks, so the
+    // lock-weighted step sends both up.  i2 integer on [2e7, 3e7], whose
+    // capped range is empty, keeps its bounds.  b3 is up-locked by its row.
+    static_assert(kIntegerDomainLimit == 1e7 && kStartMagnitudeLimit == 1e7);
+    using V = HighsVarType;
+    const HighsLp lp = [] {
+        HighsLp m = model({V::kInteger, V::kContinuous, V::kInteger, V::kInteger},
+                          {1e9, 1e9, 3e7, 1}, {{-kHighsInf, 1, {{3, 1}}}});
+        m.col_lower_[2] = 2e7;
+        return m;
+    }();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    // The step alone reads the model's bounds: the far bound.
+    std::vector<double> raw(4, 0.0);
+    StartBudget raw_budget(s.exec);
+    REQUIRE(lock_weighted_start(s.problem, raw, raw_budget));
+    CHECK(raw == std::vector<double>{1e9, 1e9, 3e7, 0});
+    // Lane 1's completion reads i0 capped at 1e7, and its start ends with
+    // c1 clamped there too; i2's range past the limit is left alone.
+    REQUIRE(lane_persona(structure, s.problem.nnz, 1) == FjPersona::kCompletion);
+    std::vector<double> start;
+    StartBudget budget(s.exec);
+    apply_lane_start(1, FjPersona::kCompletion, s.problem, structure, 0, start, budget);
+    CHECK(start == std::vector<double>{1e7, 1e7, 3e7, 0});
+    // The model's bounds are untouched.
+    CHECK(*s.problem.col_upper == std::vector<double>{1e9, 1e9, 3e7, 1});
+}
+
+TEST_CASE("personas: a propagating lane searches and propagates the capped domains (#379)",
+          "[core][fj_personas]") {
+    // i0 integer on [0, inf), c1 continuous on [0, inf), `c1 - i0 <= 0`:
+    // uncapped, the row has no finite minimum activity and is inert; with
+    // i0 capped at 1e7 it bounds c1 by 1e7.
+    using V = HighsVarType;
+    const HighsLp lp = model({V::kInteger, V::kContinuous}, {kHighsInf, kHighsInf},
+                             {{-kHighsInf, 0, {{1, 1}, {0, -1}}}});
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const LaneDomains uncapped = propagated(s);
+    CHECK(uncapped.upper == std::vector<double>{kHighsInf, kHighsInf});
+    const RowStructure structure = detect_structure(s.problem);
+    std::vector<double> start;
+    StartBudget budget(s.exec);
+    LaneDomains d;
+    apply_lane_start(14, FjPersona::kSeeded, s.problem, structure, 0, start, budget, &d);
+    CHECK(d.lower == std::vector<double>{0, 0});
+    CHECK(d.upper == std::vector<double>{1e7, 1e7});
+    // The cap is not counted as propagation's.
+    CHECK(d.tightened == 1);
+    CHECK(start == std::vector<double>{0, 0});
+}
+
 TEST_CASE("personas: fj::run propagates only the lanes' slots, and only with the option",
           "[core][fj_personas]") {
     // `implied`, minimising `c2 - i0 - i1`, whose one optimum (0, 2, 5) is in

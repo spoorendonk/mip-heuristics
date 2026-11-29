@@ -2827,7 +2827,12 @@ when a slot has a persona lane (or, with `mip_heuristic_fj_exchange`, an
 exchange lane), and comes out of the dispatch's total; each persona start —
 its passes over the rows, O(passes · nnz log width), gated by
 `kPersonaNnzLimit` — is added to its slot's first attempt and taken off
-that worker's own budget (`StartBudget`). A long-lived slot plans its lane,
+that worker's own budget (`StartBudget`). Every step of a lane start, bound
+propagation included, reads the integer domains capped at
+`kIntegerDomainLimit` (cuOpt's `cap_integer_domains`), and the start ends
+with every column clamped to `kStartMagnitudeLimit` (cuOpt's
+`clamp_start_magnitude`, #379), so no step sends a column to a far finite
+bound. A long-lived slot plans its lane,
 builds its first worker and books both in its first attempt. **Reading
 taken**: a long-lived slot resumed after a root restart starts as its lane
 again in the new presolved space, seeding rule included, as the chain's FJ
@@ -2849,10 +2854,12 @@ the deadline cuts keeps its input, where cuOpt's clock cut of the anchor
 repair keeps a partial repair that helps. Above `kPersonaNnzLimit` every
 lane is seeded, where cuOpt gates only its lock, covering and exact-k
 steps by size and still runs its anchor repair, ordinal midpoint and
-precedence start. No
-`cap_integer_domains` or `clamp_start_magnitude` (cuOpt's ±1e7 on integer
-domains and on every start), so a lock step can send a column to a far
-finite bound (#379). The precedence start stops at `kPrecedenceEffortCap`
+precedence start. The integer cap and the start clamp (#379) hold a start
+the lane table builds; a lane that keeps its point, a seeded lane with no
+network start and lane 0 start unclamped, where cuOpt clamps every lane's
+start. Only a propagating lane's workers search the capped domains, and no
+worker holds its moves to `kStartMagnitudeLimit`, as cuOpt's climber does
+on every lane: FJ's own search is outside the lane starts. The precedence start stops at `kPrecedenceEffortCap`
 units of its own charge, read at every row, where cuOpt reads a 0.05 s
 clock every 512 rows; its gate reads `detect_structure`'s row count, and a
 model with no rows, which cuOpt's gate passes, stays seeded on lane 8.
@@ -2877,10 +2884,7 @@ own; and no binary index is rebuilt after it, as cuOpt's is, since
 its two readers after it read the propagated domains themselves: the
 unit-commitment start, which needs cuOpt's rebuilt count, counts binaries
 on the lane's domains (`count_binaries`), and the equality substitution
-classifies binaries from them. With no
-`cap_integer_domains` (#379), a row with an unbounded integer column has
-an infinite activity and stays inert, where cuOpt's capped ±1e7 domain
-lets it propagate.
+classifies binaries from them.
 
 ### `mip_heuristic_fj_personas` — FJ's lane table
 
@@ -2923,6 +2927,25 @@ lets it propagate.
 - **Default**: `8'000'000`
 - **Meaning**: cuOpt's `start_nnz_limit`: above it every slot is seeded and
   none exchanges (#218), and the detection pass does not run.
+
+### `kIntegerDomainLimit`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1e7`
+- **Meaning**: cuOpt's `integer_domain_limit` (`cap_integer_domains`,
+  #379): a lane start's steps, bound propagation included, read every
+  integer column's domain cut to `±1e7`, unless that range is empty (a
+  domain wholly past it keeps its bounds); a propagating lane's workers
+  search the capped domains. The model's bounds are untouched.
+
+### `kStartMagnitudeLimit`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1e7`
+- **Meaning**: cuOpt's `start_magnitude_limit` (`clamp_start_magnitude`,
+  #379): a start the lane table builds ends with every column, continuous
+  ones too, clamped into its lane domain cut to `±1e7`, unless that range
+  is empty.
 
 ### `kCoveringPasses`
 

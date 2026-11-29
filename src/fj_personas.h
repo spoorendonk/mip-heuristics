@@ -119,6 +119,16 @@ enum class FjPersona : uint8_t {
 
 // cuOpt's `start_nnz_limit`: no start persona on a larger model.
 inline constexpr size_t kPersonaNnzLimit = 8'000'000;
+// cuOpt's `integer_domain_limit` (`cap_integer_domains`, #379): every step of
+// a lane start, bound propagation included, reads an integer column's domain
+// cut to `[-kIntegerDomainLimit, kIntegerDomainLimit]`, unless that range is
+// empty; a propagating lane's workers search it too.
+inline constexpr double kIntegerDomainLimit = 1e7;
+// cuOpt's `start_magnitude_limit` (`clamp_start_magnitude`, #379): a lane
+// start ends with every column, continuous ones too, clamped into its domain
+// cut to `[-kStartMagnitudeLimit, kStartMagnitudeLimit]`, unless that range
+// is empty.
+inline constexpr double kStartMagnitudeLimit = 1e7;
 // cuOpt's `max_passes` of its covering start.
 inline constexpr int kCoveringPasses = 2;
 // cuOpt's `anchor_repair_violated_share`: the anchor repair runs only when
@@ -693,8 +703,13 @@ void bound_propagation(const ProblemView& problem, LaneDomains& domains, StartBu
 // ambiguous-lock and ordinal-midpoint steps overwrite the start
 // unconditionally, as cuOpt's do.  `seed` is the slot's (its first
 // worker's), read by the ambiguous-lock, network and affine steps only.
+// Every step reads the model's bounds with its integer domains capped at
+// `kIntegerDomainLimit` (cuOpt's `cap_integer_domains`), and a built start
+// ends clamped to `kStartMagnitudeLimit` (cuOpt's `clamp_start_magnitude`),
+// after the feasibility below is decided, as cuOpt's clamp follows its
+// `feasible_found`.
 // With `domains` (a slot that `lane_propagates`), they are set to the
-// model's bounds and, after the persona's steps, propagated
+// capped bounds and, after the persona's steps, propagated
 // (`bound_propagation`), the start clamped into them, and the network and
 // affine steps run on them: cuOpt's `cpufj_solve` order, precedence start,
 // bound propagation, network start, affine start.  A seeded persona then
