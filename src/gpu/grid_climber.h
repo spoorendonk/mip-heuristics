@@ -14,11 +14,12 @@
 //
 // **Partly built (#318's parts, #393-#395).**  Feasibility mode only:
 // `create` refuses `objective = true` with `kGridNoObjective`.  `seed`
-// builds a climber's state (LHS, violated set, every candidate) and
-// `read_state` copies it back for tests; `launch`, `read_best`, `stats` and
-// the weights' export and import fail with `kGridNotYet` until #394 and
-// #395.  No run reaches it yet: `mip_heuristic_fj_gpu_grid` is registered
-// but read by nothing.
+// builds a climber's state (LHS, violated set, every candidate), `run`
+// takes blocking steps (select, apply, the related refresh; no tabu, no
+// local minimum handling yet) and `read_state` copies the state back for
+// tests; `launch`, `read_best`, `stats` and the weights' export and import
+// fail with `kGridNotYet`.  No run reaches it yet:
+// `mip_heuristic_fj_gpu_grid` is registered but read by nothing.
 //
 // What the race provides (#311, #340):
 //   - **The fit, decided first.**  `device_bytes` before the model's upload,
@@ -68,7 +69,46 @@ class GridModel;
 inline constexpr const char* kGridNoObjective =
     "grid climber: only feasibility mode (objective = false) is implemented";
 // The error of a member whose kernels have not landed.
-inline constexpr const char* kGridNotYet = "grid climber: not implemented yet (#394, #395)";
+inline constexpr const char* kGridNotYet = "grid climber: not implemented yet (#318)";
+
+// The climber's random draws are counter-based: a step's draw is a pure
+// function of (seed, climber, step, which draw), so it does not depend on
+// the order the device runs anything in (the design note on #315, section
+// 8), and a host test replays it.  Each is a splitmix64 mix of the key.
+// constexpr host code, which the device calls through
+// `--expt-relaxed-constexpr`.
+enum class GridDraw : std::uint64_t {
+    kOffset,       // where a selection's scan of the admissible list starts
+    kNoMove,       // a small admissible set's chance of no move
+    kRandomPick,   // the chance of a random admissible candidate
+    kRandomIndex,  // which one
+};
+
+[[nodiscard]] constexpr std::uint64_t grid_mix(std::uint64_t z) {
+    z += 0x9e3779b97f4a7c15ULL;
+    z = (z ^ (z >> 30U)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27U)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31U);
+}
+
+[[nodiscard]] constexpr std::uint64_t grid_draw(std::uint64_t seed, std::int32_t climber,
+                                                std::uint64_t step, GridDraw draw) {
+    std::uint64_t h = grid_mix(seed);
+    h = grid_mix(h ^ static_cast<std::uint32_t>(climber));
+    h = grid_mix(h ^ step);
+    return grid_mix(h ^ static_cast<std::uint64_t>(draw));
+}
+
+// A draw as a double in [0, 1), from its top 53 bits.
+[[nodiscard]] constexpr double grid_uniform(std::uint64_t h) {
+    constexpr double kUnit = 1.0 / static_cast<double>(std::uint64_t{1} << 53U);
+    return static_cast<double>(h >> 11U) * kUnit;
+}
+
+// A draw as an index in [0, n), n > 0, from its top 32 bits.
+[[nodiscard]] constexpr std::int32_t grid_below(std::uint64_t h, std::int32_t n) {
+    return static_cast<std::int32_t>(((h >> 32U) * static_cast<std::uint32_t>(n)) >> 32U);
+}
 
 class GridClimber {
 public:
@@ -90,6 +130,10 @@ public:
         // The chance a selection takes a uniformly random admissible
         // candidate instead of the best.
         double random_pick_probability = 0.04;
+        // With fewer than `no_move_below` admissible candidates, the chance
+        // a step takes no move, drawn before the random pick.
+        double no_move_probability = 0.02;
+        std::int32_t no_move_below = 20;
         // A move's tabu tenure is drawn from `[min, max)` steps.
         std::int32_t tabu_tenure_min = 3;
         std::int32_t tabu_tenure_max = 13;
@@ -186,6 +230,12 @@ public:
     // is already running, a climber has had no `seed`, or on a CUDA failure.
     [[nodiscard]] bool launch(std::uint64_t max_steps, std::string& error);
 
+    // For tests: every climber takes `steps` steps, and the call returns
+    // once they are done.  Each `lhs_refresh_period`-th step of a climber
+    // since its `seed` is followed by its full LHS recompute.  False, with
+    // `error` set, when a climber has had no `seed`, or on a CUDA failure.
+    [[nodiscard]] bool run(std::uint64_t steps, std::string& error);
+
     enum class Poll : std::uint8_t {
         kRunning,  // the launch is still on the device
         kDone,     // its steps are taken, a stop was seen, or every
@@ -262,9 +312,11 @@ public:
     // score (`kNoMove` in both parts without one), and whether it waits for
     // a refresh; per row the LHS (`lhs - lhs_comp` is the compensated sum),
     // the weights, and the violated set as its list, each row's position
-    // in it (-1 when satisfied) and its bit.  Not while a launch runs.
+    // in it (-1 when satisfied) and its bit; the last step's moved column
+    // (-1 for no move, and after a `seed`).  Not while a launch runs.
     struct State {
         static constexpr std::int64_t kNoMove = std::numeric_limits<std::int64_t>::min();
+        std::int32_t last_move = -1;
         std::vector<double> x, cand_delta;
         std::vector<std::int64_t> cand_base, cand_bonus;
         std::vector<std::uint8_t> refresh;

@@ -3770,6 +3770,18 @@ must move with them on a HiGHS bump.
   device. What is left past it bounds the related table. Read by nothing
   outside tests yet.
 
+### `kStepBlocks` — blocks per climber in a grid step's grid-wide kernels
+
+- **File**: `src/gpu/grid_climber.cu`
+- **Default**: `64`
+- **Meaning**: the grid climber's selection scan (`select_block`) and its
+  related-column marking (`mark_related`) each run this many blocks of 256
+  threads per climber, grid-striding over the scanned admissible columns or
+  the moved column's related cells; `select_reduce` then reduces the
+  blocks' best keys in one block, so it is at most 256. Moves no result:
+  the argmax ties to the larger column, a total order any reduction finds.
+  A starting point for #322's load balancing.
+
 ### `kGridRelatedSliceCells` — gathered cells per slice of the grid table build
 
 - **File**: `src/gpu/grid_model.h`

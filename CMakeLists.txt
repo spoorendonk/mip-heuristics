@@ -287,8 +287,10 @@ if(MIP_HEURISTICS_CUDA)
         CUDA_ARCHITECTURES "${MIP_HEURISTICS_CUDA_ARCHITECTURES}"
         CUDA_STANDARD 20
         CUDA_STANDARD_REQUIRED ON)
+    # `--expt-relaxed-constexpr` lets a kernel call the grid climber's
+    # constexpr draws (`grid_climber.h`), which a host test replays.
     target_compile_options(mip_heuristics_gpu PRIVATE
-        --fmad=false --Werror=all-warnings
+        --fmad=false --Werror=all-warnings --expt-relaxed-constexpr
         -Xcompiler=-Wall,-Wextra,-Werror,-ffp-contract=off)
     target_sources(highs PRIVATE $<TARGET_OBJECTS:mip_heuristics_gpu>)
     # The core has no device code, yet CMake device-links it against its
