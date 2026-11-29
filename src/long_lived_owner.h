@@ -69,7 +69,7 @@ struct LongLivedSlotSpec {
 // slots run on top of `threads`, never out of it, so B&B's search does not
 // change with their number; at HiGHS's default `threads`, one per physical
 // core, they take the SMT siblings where there are any, and on a machine
-// without SMT every slot oversubscribes.  No slot never does, nor does a
+// without SMT every slot oversubscribes.  False with no slots, and with a
 // `hardware` of 0, what `std::thread::hardware_concurrency` returns when it
 // cannot tell.
 [[nodiscard]] constexpr bool long_lived_oversubscribes(int threads, size_t slots,
@@ -188,8 +188,8 @@ public:
     // belongs to the epoch it is built in.  Does nothing when `specs` is
     // empty, the owner is stopped (until `resume`), the slots already run,
     // or the deadline has passed.  Solving thread, once the presolve chain
-    // has returned or after a restart's `resume`.
-    void start_slots(std::span<const LongLivedSlotSpec> specs);
+    // has returned or after a restart's `resume`.  Whether it started them.
+    [[nodiscard]] bool start_slots(std::span<const LongLivedSlotSpec> specs);
 
     // Book every slot's effort, one `[Heur] phase=longlived` line each, and
     // drop the slots.  `stopped_by` is `deadline` when the time limit came
@@ -259,8 +259,9 @@ public:
 
     // The hardware threads this process may run on, which
     // `long_lived_oversubscribes` weighs the slots against: the CPU
-    // affinity set on Linux, which `taskset`, a container's CPU limit or a
-    // capped local CI narrows and `hardware_concurrency` does not see;
+    // affinity set on Linux, which `taskset`, a container's cpuset or a
+    // capped local CI narrows and `hardware_concurrency` does not see (a
+    // CPU quota, as `docker --cpus` sets, does not narrow it);
     // `hardware_concurrency` elsewhere.  Solving thread.
     [[nodiscard]] unsigned hardware_threads() const { return hardware_threads_; }
     // Test only, from the start hook: the count to weigh against instead,

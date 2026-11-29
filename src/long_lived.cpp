@@ -185,9 +185,9 @@ void LongLivedOwner::start(std::function<void(LongLivedOwner&)> body) {
     });
 }
 
-void LongLivedOwner::start_slots(std::span<const LongLivedSlotSpec> specs) {
+bool LongLivedOwner::start_slots(std::span<const LongLivedSlotSpec> specs) {
     if (specs.empty() || stop_requested() || deadline_.expired() || view_.has_value()) {
-        return;
+        return false;
     }
     const ProblemView& view = view_.emplace(make_problem(mipsolver_, csc_));
     // The stop flag on the deadline too, for the sub-algorithms that poll a
@@ -211,6 +211,7 @@ void LongLivedOwner::start_slots(std::span<const LongLivedSlotSpec> specs) {
             slot->end_s = timer->read();
         });
     }
+    return true;
 }
 
 void LongLivedOwner::charge_slots(SlotStop why) {
@@ -430,17 +431,19 @@ void start_long_lived(HighsMipSolver& mipsolver) {
     }
     const std::vector<LongLivedSlotSpec> specs =
         long_lived_slot_specs(options, mipsolver.mipdata_->ARindex_.size());
+    if (!owner->start_slots(specs)) {
+        return;
+    }
     // Once per solve: a resume after a restart starts the same slots again.
     const int threads = highs::parallel::num_threads();
     const unsigned hardware = owner->hardware_threads();
     if (mipsolver.mipdata_->numRestarts == 0 &&
         long_lived_oversubscribes(threads, specs.size(), hardware)) {
         highsLogUser(options.log_options, HighsLogType::kWarning,
-                     "Long-lived mode: %zu slot threads beside %d scheduler threads exceed the "
-                     "%u hardware threads\n",
-                     specs.size(), threads, hardware);
+                     "Long-lived mode: %d scheduler threads and %zu slot thread(s) exceed the %u "
+                     "hardware threads this process may use\n",
+                     threads, specs.size(), hardware);
     }
-    owner->start_slots(specs);
 }
 
 void restart_long_lived(HighsMipSolver& mipsolver) {

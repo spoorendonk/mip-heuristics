@@ -57,7 +57,8 @@ linked from each entry.
   RINS/RENS sub-MIPs run no presolve chain, as
   `mip_heuristic_skip_submip_chain` would make them (#337). The slots run
   on top of `threads`, not out of it, and a solve whose `threads` plus
-  slots exceed the hardware thread count warns once (#335). A default run
+  slots exceed the hardware threads the process may use (its CPU affinity
+  set on Linux) warns once (#335). A default run
   is unchanged: `0` starts none.
 - **`mip_heuristic_fj_gpu`** (bool, default `false`; #265, #282, #283): in a
   `MIP_HEURISTICS_CUDA` build, an option-on run races a batch of GPU

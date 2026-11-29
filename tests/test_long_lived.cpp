@@ -777,6 +777,12 @@ TEST_CASE("long-lived slots: one warning when they oversubscribe, none otherwise
                          Case{.on = true, .threads = 2, .hardware = 2, .warnings = 1}}) {
         INFO("on = " << c.on << ", K = " << c.threads << ", hardware = " << c.hardware);
         HookGuard guard([&](HighsMipSolver& /*mipsolver*/, LongLivedOwner& o) {
+            // The owner's own count first: a 0 would silence the warning
+            // everywhere.
+            CHECK(o.hardware_threads() > 0);
+            if (std::thread::hardware_concurrency() > 0) {
+                CHECK(o.hardware_threads() <= std::thread::hardware_concurrency());
+            }
             o.set_hardware_threads(c.hardware);
         });
         const auto lines = solve_capturing_log("flugpl.mps", [&](Highs& h) {
