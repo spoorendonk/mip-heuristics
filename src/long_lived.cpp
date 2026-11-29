@@ -8,6 +8,7 @@
 #include "lp_data/HConst.h"
 #include "mip/HighsMipSolver.h"
 #include "mip/HighsMipSolverData.h"
+#include "parallel/HighsParallel.h"
 
 #include <algorithm>
 #include <cassert>
@@ -16,7 +17,9 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace heuristics {
 
@@ -398,7 +401,19 @@ void start_long_lived(HighsMipSolver& mipsolver) {
     if (owner == nullptr || options.mip_heuristic_long_lived_threads <= 0) {
         return;
     }
-    owner->start_slots(long_lived_slot_specs(options, mipsolver.mipdata_->ARindex_.size()));
+    const std::vector<LongLivedSlotSpec> specs =
+        long_lived_slot_specs(options, mipsolver.mipdata_->ARindex_.size());
+    // Once per solve: a resume after a restart starts the same slots again.
+    const int threads = highs::parallel::num_threads();
+    const unsigned hardware = std::thread::hardware_concurrency();
+    if (mipsolver.mipdata_->numRestarts == 0 &&
+        long_lived_oversubscribes(threads, specs.size(), hardware)) {
+        highsLogUser(options.log_options, HighsLogType::kWarning,
+                     "Long-lived mode: %zu slot threads beside %d scheduler threads exceed the "
+                     "%u hardware threads\n",
+                     specs.size(), threads, hardware);
+    }
+    owner->start_slots(specs);
 }
 
 void restart_long_lived(HighsMipSolver& mipsolver) {

@@ -64,6 +64,19 @@ struct LongLivedSlotSpec {
 [[nodiscard]] std::vector<LongLivedSlotSpec> long_lived_slot_specs(const HighsOptions& options,
                                                                    size_t nnz);
 
+// Whether `slots` long-lived threads beside the scheduler's `threads`
+// workers ask for more threads than the machine's `hardware` (#335).  The
+// slots run on top of `threads`, never out of it, so B&B's search does not
+// change with their number; at HiGHS's default `threads`, one per physical
+// core, they take the SMT siblings where there are any, and on a machine
+// without SMT every slot oversubscribes.  A `hardware` of 0, what
+// `std::thread::hardware_concurrency` returns when it cannot tell, never
+// does.
+[[nodiscard]] constexpr bool long_lived_oversubscribes(int threads, size_t slots,
+                                                       unsigned hardware) {
+    return hardware != 0 && static_cast<size_t>(threads) + slots > hardware;
+}
+
 // Why the slots were stopped, for their `[Heur] stopped_by`.
 enum class SlotStop : uint8_t { kRestart, kEnd };
 

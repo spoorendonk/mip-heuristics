@@ -1528,7 +1528,7 @@ a whole PDLP solve (measured 0.25x rather than 0.10x on p0548 at N=6).
 
 The anchor is a choice, not a constraint: the deviation is smallest at
 the low worker counts the test suite actually runs at (1–2 on CI,
-`(hardware_concurrency()+1)/2` locally), and erring high is the cheap
+one per physical core locally), and erring high is the cheap
 direction once patience is absolute (#111) — an over-large
 budget is truncated by a gate that fires, an under-large one is a hard
 cap nothing recovers. Treat all four as the starting point of a

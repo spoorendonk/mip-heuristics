@@ -80,7 +80,7 @@ TEST_CASE("attribution: LocalMIP-only run is credited with M", "[attribution]") 
 // and on gt2 the strategy that lands a solution is only instantiated from
 // the third worker on: a Scylla-only run emits `G` at >= 3 workers
 // and none at all below that.  HiGHS derives its default worker count from
-// the machine (`(hardware_concurrency() + 1) / 2`), so asserting `G`
+// the machine (one per physical core), so asserting `G`
 // unconditionally would pass on a developer box and fail on a 2-vCPU CI
 // runner.  Pinning `threads` is not an option either — the task executor
 // is a process-global singleton, so a pinned value makes `run()` fail

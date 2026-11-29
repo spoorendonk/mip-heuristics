@@ -726,6 +726,66 @@ TEST_CASE("long-lived slots: they start only when both options ask for them", "[
     }
 }
 
+TEST_CASE("long-lived slots: dealt round-robin in chain order, FJ first", "[long-lived]") {
+    // All four slot heuristics on (ruin and recombine ship at 0); FPR and
+    // Scylla have no slot entry point, so they take none.
+    Highs h;
+    h.setOptionValue("output_flag", false);
+    require_option(h, "mip_heuristic_ruin_effort", 1.0);
+    require_option(h, "mip_heuristic_recombine_effort", 1.0);
+    require_option(h, "mip_heuristic_long_lived", true);
+    const std::vector<std::string> order = {"fj", "local_mip", "ruin", "recombine"};
+    for (int k = 1; k <= 5; ++k) {
+        INFO("K = " << k);
+        require_option(h, "mip_heuristic_long_lived_threads", k);
+        const auto specs = heuristics::long_lived_slot_specs(h.getOptions(), 100);
+        REQUIRE(std::cmp_equal(specs.size(), k));
+        for (size_t i = 0; i < specs.size(); ++i) {
+            CHECK(std::string(specs[i].name) == order[i % order.size()]);
+            CHECK(std::cmp_equal(specs[i].worker, i / order.size()));
+        }
+    }
+}
+
+TEST_CASE("long-lived slots: they oversubscribe past the hardware thread count", "[long-lived]") {
+    using heuristics::long_lived_oversubscribes;
+    // The 8-core Mac without SMT: HiGHS's default `threads` is every core.
+    STATIC_REQUIRE_FALSE(long_lived_oversubscribes(8, 0, 8));
+    STATIC_REQUIRE(long_lived_oversubscribes(8, 1, 8));
+    // A 16-thread SMT box at its default 8: the siblings hold 8 slots.
+    STATIC_REQUIRE_FALSE(long_lived_oversubscribes(8, 8, 16));
+    STATIC_REQUIRE(long_lived_oversubscribes(8, 9, 16));
+    // An unknown hardware count never warns.
+    STATIC_REQUIRE_FALSE(long_lived_oversubscribes(64, 64, 0));
+}
+
+TEST_CASE("long-lived slots: one warning when they oversubscribe, none otherwise", "[long-lived]") {
+    // `slots_on` pins one scheduler thread, so K = hardware is one too many.
+    const unsigned hardware = std::thread::hardware_concurrency();
+    const auto warnings = [](const std::vector<std::string>& lines) {
+        return std::ranges::count_if(
+            lines, [](const std::string& l) { return l.contains("Long-lived mode: "); });
+    };
+    struct Case {
+        bool on;
+        int threads;
+    };
+    for (const Case c : {Case{.on = true, .threads = 0},
+                         Case{.on = false, .threads = static_cast<int>(hardware) + 1}}) {
+        const auto lines = solve_capturing_log("flugpl.mps", [&](Highs& h) {
+            slots_on(h, c.threads);
+            require_option(h, "mip_heuristic_long_lived", c.on);
+        });
+        CHECK(warnings(lines) == 0);
+    }
+    if (hardware == 0) {
+        SKIP("hardware_concurrency is unknown here");
+    }
+    const auto lines = solve_capturing_log(
+        "flugpl.mps", [&](Highs& h) { slots_on(h, static_cast<int>(hardware)); });
+    CHECK(warnings(lines) == 1);
+}
+
 TEST_CASE("long-lived slots: one line per thread, booked at the end of the solve", "[long-lived]") {
     // Slots start from the owner, which only the main MIP has ("an owner
     // exists only with the option on, once per solve"); a sub-MIP logs
