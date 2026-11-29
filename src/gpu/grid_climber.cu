@@ -84,12 +84,13 @@ constexpr int kWarps = kThreads / kWarp;
 constexpr std::int64_t kPad = 32;
 constexpr std::int64_t kNoScore = GridClimber::State::kNoMove;
 // Blocks per climber in a step's grid-wide kernels (the selection's scan,
-// the related marking): each grid-strides over its range.
+// the related marking, a minimum's weights and its escape's scoring): each
+// grid-strides over its range.
 constexpr int kStepBlocks = 64;
 // Blocks per climber in a step's candidate refresh, a column per block at
 // a time.
 constexpr int kRefreshBlocks = 1024;
-static_assert(kStepBlocks <= kThreads, "select_reduce takes one key per thread");
+static_assert(kStepBlocks <= kThreads, "select_reduce and escape_reduce take one key per thread");
 
 std::int64_t padded(std::int64_t count) {
     return (count + kPad - 1) / kPad * kPad;
@@ -267,8 +268,11 @@ __device__ Score side_score(double old_excess, double new_excess, std::int64_t w
 // sums its stride with Kahan compensation, then the lanes' pairs combine
 // down a fixed shuffle tree with an exact two-sum, so the result is the
 // same on every run.  `lhs - lhs_comp` is the compensated sum.
-__global__ void recompute_lhs(GridModelView m, Climbers c, std::int32_t first) {
+__global__ void recompute_lhs(GridModelView m, Climbers c, std::int32_t first, bool periodic) {
     const std::int64_t k = first + blockIdx.y;
+    if (periodic && c.tally[k].finished != 0) {
+        return;
+    }
     const double* x = c.x + (k * c.col_stride);
     const auto lane = static_cast<std::int32_t>(threadIdx.x % kWarp);
     const std::int64_t warps = static_cast<std::int64_t>(gridDim.x) * kWarps;
@@ -305,9 +309,12 @@ using BlockScan = cub::BlockScan<std::int32_t, kThreads>;
 
 // The violated set from the LHS, a block per climber: the list in row
 // order, each row's position in it (-1 when satisfied), and the bitmap.
-__global__ void rebuild_violated(GridModelView m, Climbers c, std::int32_t first) {
+__global__ void rebuild_violated(GridModelView m, Climbers c, std::int32_t first, bool periodic) {
     __shared__ BlockScan::TempStorage tmp;
     const std::int64_t k = first + blockIdx.x;
+    if (periodic && c.tally[k].finished != 0) {
+        return;
+    }
     const double* lhs = c.lhs + (k * c.row_stride);
     std::int32_t* list = c.violated + (k * c.row_stride);
     std::int32_t* pos = c.violated_pos + (k * c.row_stride);
@@ -366,7 +373,10 @@ __device__ void flag_all(Climbers& c, std::int64_t k, std::int32_t ncol, std::in
     }
 }
 
-__global__ void mark_all(Climbers c, std::int32_t k, std::int32_t ncol) {
+__global__ void mark_all(Climbers c, std::int32_t k, std::int32_t ncol, bool periodic) {
+    if (periodic && c.tally[k].finished != 0) {
+        return;
+    }
     flag_all(c, k, ncol, (static_cast<std::int64_t>(blockIdx.x) * blockDim.x) + threadIdx.x,
              static_cast<std::int64_t>(gridDim.x) * blockDim.x);
 }
@@ -683,9 +693,10 @@ __global__ void __launch_bounds__(kThreads)
         const double* lhs = c.lhs + (k * c.row_stride);
         const std::int32_t* weight_left = c.weight_left + (k * c.row_stride);
         const std::int32_t* weight_right = c.weight_right + (k * c.row_stride);
-        const std::int32_t begin = m.row_start[r];
-        for (std::int32_t q = begin + static_cast<std::int32_t>(blockIdx.x); q < m.row_start[r + 1];
-             q += static_cast<std::int32_t>(gridDim.x)) {
+        // 64-bit, so a block's step past a row ending near `INT32_MAX` cells
+        // does not wrap.
+        const std::int64_t begin = m.row_start[r];
+        for (std::int64_t q = begin + blockIdx.x; q < m.row_start[r + 1]; q += gridDim.x) {
             const std::int32_t j = m.row_index[q];
             const double v =
                 mtm_value(m, lhs[r], m.row_lower[r], m.row_upper[r], 1.0 / m.row_value[q], j, x[j]);
@@ -694,7 +705,7 @@ __global__ void __launch_bounds__(kThreads)
                 continue;
             }
             const Score s = score_candidate(m, lhs, weight_left, weight_right, j, delta, tmp);
-            const Key key{s.base, s.bonus, q - begin};
+            const Key key{s.base, s.bonus, static_cast<std::int32_t>(q - begin)};
             if (threadIdx.x == 0 && greater(key, best)) {
                 best = key;
             }
@@ -777,11 +788,11 @@ __global__ void __launch_bounds__(kThreads)
                                              (m.row_lower[r] > -INFINITY ? 1ULL : 0ULL);
             cells += sides * (row_length(m, r) + 1ULL);
             const double y = fma(m.col_value[p], delta, -comp[r]);
-            const double t = lhs[r] + y;
-            comp[r] = (t - lhs[r]) - y;
-            lhs[r] = t;
+            const double sum = lhs[r] + y;
+            comp[r] = (sum - lhs[r]) - y;
+            lhs[r] = sum;
             const unsigned mask = 1U << static_cast<unsigned>(r % kWarp);
-            if (violated_side(t, m.row_lower[r], m.row_upper[r], m.violation_tol)) {
+            if (violated_side(sum, m.row_lower[r], m.row_upper[r], m.violation_tol)) {
                 atomicOr(&bits[r / kWarp], mask);
             } else {
                 atomicAnd(&bits[r / kWarp], ~mask);
@@ -1054,13 +1065,15 @@ struct GridClimber::Impl {
     }
 
     // Climber `k`'s LHS and violated set from its point, and every one of
-    // its candidates.
-    bool recompute(std::int32_t k, std::string& error) {
+    // its candidates.  `periodic`: `run`'s, which a finished climber skips
+    // on the device (its last step left the refresh list empty, so the
+    // refresh is a no-op), as its step does.
+    bool recompute(std::int32_t k, bool periodic, std::string& error) {
         const GridModelView& m = *model;
         if (m.nrow > 0) {
             recompute_lhs<<<dim3(grid_for((m.nrow + kWarps - 1) / kWarps), 1), kThreads, 0,
-                            stream>>>(m, view, k);
-            rebuild_violated<<<1, kThreads, 0, stream>>>(m, view, k);
+                            stream>>>(m, view, k, periodic);
+            rebuild_violated<<<1, kThreads, 0, stream>>>(m, view, k, periodic);
         } else {
             if (!ok(cudaMemsetAsync(view.violated_count + k, 0, sizeof(std::int32_t), stream),
                     "grid climber: recompute", error)) {
@@ -1069,7 +1082,7 @@ struct GridClimber::Impl {
         }
         if (m.ncol > 0) {
             mark_all<<<grid_for((view.col_words + kThreads - 1) / kThreads), kThreads, 0, stream>>>(
-                view, k, m.ncol);
+                view, k, m.ncol, periodic);
             refresh_candidates<<<dim3(grid_for(m.ncol), 1), kThreads, 0, stream>>>(m, view, k);
         }
         return ok(cudaGetLastError(), "grid climber: recompute", error);
@@ -1120,12 +1133,12 @@ struct GridClimber::Impl {
     }
 
     template <typename T>
-    bool copy_out(std::vector<T>& out, const T* device, std::int64_t count,
-                  std::string& error) const {
+    bool copy_out(std::vector<T>& out, const T* device, std::int64_t count, std::string& error,
+                  const char* what = "grid climber: read_state") const {
         out.resize(static_cast<std::size_t>(count));
         return count == 0 || ok(cudaMemcpyAsync(out.data(), device, out.size() * sizeof(T),
                                                 cudaMemcpyDeviceToHost, stream),
-                                "grid climber: read_state", error);
+                                what, error);
     }
 };
 
@@ -1228,7 +1241,7 @@ bool GridClimber::seed(std::int32_t climber, std::span<const double> point, std:
         return false;
     }
     s.host_steps[k] = 0;
-    if (!s.recompute(climber, error)) {
+    if (!s.recompute(climber, false, error)) {
         return false;
     }
     // Upstream's `init` charge, `2 z`.
@@ -1322,7 +1335,7 @@ bool GridClimber::run(std::uint64_t steps, std::string& error) {
             for (std::int32_t k = 0; k < s.options.climbers; ++k) {
                 std::uint64_t& taken = s.host_steps[static_cast<std::size_t>(k)];
                 ++taken;
-                if (taken % period == 0 && !s.recompute(k, error)) {
+                if (taken % period == 0 && !s.recompute(k, true, error)) {
                     return false;
                 }
             }
@@ -1354,7 +1367,7 @@ bool GridClimber::read_best(std::int32_t climber, std::vector<double>& x,
     }
     const Impl& s = *impl_;
     return s.copy_out(x, s.view.best_x + (std::int64_t{climber} * s.view.col_stride), s.model->ncol,
-                      error) &&
+                      error, "grid climber: read_best") &&
            ok(cudaStreamSynchronize(s.stream), "grid climber: read_best", error);
 }
 

@@ -237,10 +237,9 @@ public:
     // For tests: every climber takes `steps` steps, and the call returns
     // once they are done; a finished climber takes none.  Each
     // `lhs_refresh_period`-th step of a climber since its `seed` is followed
-    // by its full LHS recompute.  It takes `set_target_objective`'s value as
-    // `launch` would.  False, with `error` set, when a climber has had no
-    // `seed`, or on a CUDA failure, which leaves every climber needing a new
-    // `seed`.
+    // by its full LHS recompute, unless the climber is finished by then.  It takes
+    // `set_target_objective`'s value as `launch` would.  False, with `error` set, when a climber
+    // has had no `seed`, or on a CUDA failure, which leaves every climber needing a new `seed`.
     [[nodiscard]] bool run(std::uint64_t steps, std::string& error);
 
     enum class Poll : std::uint8_t {
@@ -290,8 +289,10 @@ public:
         // point included: an infeasible run's quality (#325).  The max
         // before the first `seed`, so it never reads as feasible.
         std::int64_t min_violated_rows = std::numeric_limits<std::int64_t>::max();
-        // Past `minima_for_exit` minima without an improvement: every later
-        // launch skips it until its next `seed`.  False after a `seed`.
+        // At its first feasible point (feasibility mode), whether or not
+        // that point was an improvement, or past `minima_for_exit` minima
+        // without one: every later step skips it, the periodic LHS
+        // recompute included, until its next `seed`.  False after a `seed`.
         bool finished = false;
     };
     // Climber `climber`'s counters, as of the end of the last launch, or as

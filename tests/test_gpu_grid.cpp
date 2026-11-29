@@ -288,6 +288,7 @@ struct Minima {
     std::int64_t reversals = 0;  // escape candidates skipped as the last move's reversal
     std::int64_t exits = 0;      // climbers finished past `minima_for_exit`
     std::int64_t feasible = 0;   // climbers finished at a feasible point
+    std::int64_t skipped = 0;    // periodic recomputes a finished climber skipped
 };
 
 // One climber as the host replays it: its point and weights, and the
@@ -535,10 +536,21 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
                     // A moved column takes its candidate's (or its escape's)
                     // value exactly.
                     REQUIRE(st.x == r.x);
-                    // The device counts host-side steps for the recompute,
-                    // a finished climber's included.
-                    const bool recomputed =
+                    // Feasibility mode finishes at a feasible point, the
+                    // minimum that passes the exit's included; the first
+                    // since the seed beats the +inf target.
+                    if (active[k] && st.violated.empty()) {
+                        r.finished = true;
+                        r.since = 0;
+                        ++minima.feasible;
+                    }
+                    // A climber finished by now skips the recompute.
+                    const bool period =
                         (step + 1) % static_cast<std::uint64_t>(options.lhs_refresh_period) == 0;
+                    const bool recomputed = period && !r.finished;
+                    if (period && r.finished) {
+                        ++minima.skipped;
+                    }
                     std::vector<long double>& mv = moved[k];
                     if (recomputed) {
                         std::ranges::fill(mv, 0.0L);
@@ -549,15 +561,8 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
                         }
                     }
                     require_state(seen, a, d, st, r.left, r.right, recomputed, mv);
-                    // Feasibility mode finishes at a feasible point; the
-                    // first since the seed beats the +inf target.
                     GridClimber::Stats stats;
                     REQUIRE(climber->stats(k, stats, error));
-                    if (!r.finished && st.violated.empty()) {
-                        r.finished = true;
-                        r.since = 0;
-                        ++minima.feasible;
-                    }
                     if (active[k]) {
                         r.min_violated = std::min<std::int64_t>(
                             r.min_violated, static_cast<std::int64_t>(st.violated.size()));
@@ -592,6 +597,7 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
     REQUIRE(minima.escapes > 0);
     REQUIRE(minima.reversals > 0);
     REQUIRE(minima.exits > 0);
+    REQUIRE(minima.skipped > 0);
 }
 
 TEST_CASE("gpu_fj: a grid climber is refused when misused or when it does not fit", "[gpu]") {
