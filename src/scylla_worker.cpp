@@ -293,13 +293,36 @@ AttemptResult ScyllaWorker::run_cuopt_fj(std::vector<double>& x_hat, size_t budg
         x_hat = fj_->best_found();
     }
     if (result.found_improvement) {
-        base_.reset_staleness();
-        if (improvement_gen_ != nullptr) {
-            improvement_gen_->fetch_add(1, std::memory_order_relaxed);
-        }
-        restart_cuopt_descent();
+        note_improvement();
     }
     return result;
+}
+
+void ScyllaWorker::note_improvement() {
+    base_.reset_staleness();
+    if (improvement_gen_ != nullptr) {
+        improvement_gen_->fetch_add(1, std::memory_order_relaxed);
+    }
+    restart_cuopt_descent();
+    if (cut_level_ < kHighsInf) {
+        ++cut_improvements_;
+    }
+}
+
+double ScyllaWorker::objective_cut_level() {
+    if (!pdlp_.has_objective_cut()) {
+        return kHighsInf;
+    }
+    // cuOpt's `save_solution_and_add_cutting_plane`: the best less
+    // `max(|0.001 best|, OBJECTIVE_EPSILON)`.  The pool's best carries the
+    // view's offset and the row does not.
+    const double best = sink_.best_objective();
+    if (!std::isfinite(best)) {
+        return kHighsInf;
+    }
+    const double margin =
+        std::max(std::abs(pump::cuopt::kCutRelativeMargin * best), pump::cuopt::kCutAbsoluteMargin);
+    return best - margin - problem_.offset;
 }
 
 // cuOpt's order within a descent (`run_single_fp_descent`, `restart_fp`):
@@ -479,6 +502,17 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
         // aux distances), not from the last LP point.
         const std::vector<double>& warm_primal =
             cuopt_ ? cuopt_warm_primal_ : warm_start_col_value_;
+        // The objective cut (#412), read once a round: `+inf` before the
+        // first incumbent or with the option off.  At or below a level a
+        // solve on this LP proved infeasible, no point can improve, so the
+        // chain stops before solving; a rebuilt worker stops the same way,
+        // at no effort, which is what retires its slot.
+        cut_level_ = objective_cut_level();
+        if (cut_level_ <= pdlp_.cut_infeasible_at()) {
+            base_.finished = true;
+            break;
+        }
+        const ContestedPdlp::RowBounds rows{aux_row_lower_, cut_level_};
         if (must_force_fresh) {
             // Blocking path: either no one is solving (we take the
             // mutex immediately) or we wait behind one worker.  This
@@ -487,7 +521,7 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
             // "live on a stale snapshot that never matches my objective"
             // regime.
             auto solve_res = pdlp_.solve(modified_cost_, warm_primal, warm_start_row_dual_,
-                                         warm_start_valid_, epsilon_, aux_row_lower_);
+                                         warm_start_valid_, epsilon_, rows);
             if (absorb_fresh_solve(solve_res, iters_this_round, x_bar_ptr)) {
                 break;
             }
@@ -504,7 +538,7 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
         } else {
             auto try_res =
                 pdlp_.try_solve_or_snapshot(modified_cost_, warm_primal, warm_start_row_dual_,
-                                            warm_start_valid_, epsilon_, aux_row_lower_);
+                                            warm_start_valid_, epsilon_, rows);
             if (try_res.fresh) {
                 if (absorb_fresh_solve(try_res.solve, iters_this_round, x_bar_ptr)) {
                     break;
@@ -640,12 +674,8 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
                 // attempt (the PDLP solve and any preceding rounding).
                 if (sink_.offer(obj, x_bar, trace_, trace_.at(base_.total_effort))
                         .improved_incumbent) {
-                    base_.reset_staleness();
-                    if (improvement_gen_ != nullptr) {
-                        improvement_gen_->fetch_add(1, std::memory_order_relaxed);
-                    }
+                    note_improvement();
                     attempt.found_improvement = true;
-                    restart_cuopt_descent();
                 }
                 continue;
             }
@@ -678,12 +708,8 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
             sink_.offer(rounded.objective, rounded.solution, trace_, trace_.at(base_.total_effort))
                 .improved_incumbent;
         if (rounding_improved) {
-            base_.reset_staleness();
-            if (improvement_gen_ != nullptr) {
-                improvement_gen_->fetch_add(1, std::memory_order_relaxed);
-            }
+            note_improvement();
             attempt.found_improvement = true;
-            restart_cuopt_descent();
         }
 
         // Degenerate guard only (issue #155).  A *failed* rounding now

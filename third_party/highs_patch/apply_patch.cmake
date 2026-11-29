@@ -314,7 +314,11 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # Version 69 adds `mip_heuristic_scylla_pdlp_per_worker` (#410): a bool
 # record, default false, giving each Scylla worker a PDLP of its own on CPU
 # PDLP builds.
-set(PATCH_VERSION "69")
+#
+# Version 70 adds `mip_heuristic_scylla_objective_cut` (#412): a bool
+# record, default false, adding cuOpt's objective cut row to Scylla's
+# projection LP once an incumbent exists.
+set(PATCH_VERSION "70")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -683,6 +687,7 @@ set(_patch_options
     "mip_heuristic_fj_exchange:bool:false:-:Give the FeasibilityJump workers on cuOpt's exchange lanes (slots 1, 7, 11 and 15 mod 16, long-lived ones included) cuOpt's cardinality exchange, a compound move that sets one member of a uniform binary equality row from 1 to 0 and another from 0 to 1 so the row's count is kept"
     "mip_heuristic_scylla_cuopt_pump:bool:false:-:Run the Scylla presolve heuristic's pump as cuOpt's: an L1 distance projection blended with the objective, its weight reset on each improvement, a PDLP tolerance set by how integral the last LP point is, a warm start from the rounding, and fix-and-propagate with repair on every chain. Needs mip_heuristic_scylla_effort above 0"
     "mip_heuristic_scylla_pdlp_per_worker:bool:false:-:Give each Scylla presolve worker a PDLP of its own, so no worker waits for another's LP solve or rounds a peer's last LP point, at one copy of the LP per worker. A build with the GPU PDLP ignores it and keeps one shared instance. Needs mip_heuristic_scylla_effort above 0"
+    "mip_heuristic_scylla_objective_cut:bool:false:-:Keep the Scylla presolve heuristic's pump going after the first incumbent, as cuOpt does: its projection LP takes the row objective <= best - max(0.1% of |best|, 1e-7), moved down as the incumbent improves, and a pump whose LP is infeasible under the cut stops. Needs mip_heuristic_scylla_effort above 0"
     "mip_heuristic_fj_gpu:bool:false:-:Race GPU FeasibilityJump climbers against the CPU FeasibilityJump presolve workers. Needs a MIP_HEURISTICS_CUDA build. Any other build warns and runs FeasibilityJump on the CPU only"
     "mip_heuristic_fj_gpu_grid:bool:false:-:Not yet functional and read by nothing: setting it changes no run. Reserved to make mip_heuristic_fj_gpu race one cuOpt-style grid climber, which scores many candidate moves in parallel per step, in place of today's batch of GPU climbers"
     "mip_heuristic_early_fj_effort:double:0.0:${kEffortMax}:Effort budget multiplier for FeasibilityJump on the original model while presolve runs, one worker on a thread of its own, as a multiple of the original model's nnz<<10. It stops when presolve returns, and its best solution becomes the MIP start, kept in original space as the answer unless the solve finds better. The default 0 disables it"

@@ -29,6 +29,9 @@ struct Setup {
     std::vector<std::vector<HighsInt>> var_orders;
     // `mip_heuristic_scylla_cuopt_pump`, read by value.
     bool cuopt = false;
+    // `mip_heuristic_scylla_objective_cut` (#412), read by value: each LP
+    // copy carries the cut row, and every worker stepping on one moves it.
+    bool objective_cut = false;
 };
 
 // Build `num_pdlps` LP copies, each capped at `pdlp_iter_cap` PDLP

@@ -7,6 +7,14 @@ linked from each entry.
 
 ### Added
 
+- **`mip_heuristic_scylla_objective_cut`** (bool, default `false`; #412,
+  part of #338): Scylla's pump keeps going after the first incumbent, as
+  cuOpt's does. Its projection LP carries the row
+  `obj <= best - max(0.1% of |best|, 1e-7)`, relaxed until an incumbent
+  exists and moved down as the incumbent improves. A chain whose LP is
+  proven infeasible under the cut stops. `log_dev_level=3` logs each level
+  and a summary as `[ScyllaCut]` lines. A default run is unchanged.
+
 - **`mip_heuristic_scylla_pdlp_per_worker`** (bool, default `false`; #410,
   part of #338): in a CPU PDLP build, each Scylla worker gets a PDLP of its
   own instead of sharing one behind a mutex, so no worker rounds a peer's

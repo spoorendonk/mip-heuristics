@@ -61,7 +61,7 @@ protected:
                              const std::vector<double>& /*warm_start_col_value*/,
                              const std::vector<double>& /*warm_start_row_dual*/,
                              bool /*warm_start_valid*/, double /*epsilon*/, double time_limit,
-                             std::span<const double> /*aux_row_lower*/) override {
+                             const RowBounds& /*rows*/) override {
         {
             std::scoped_lock lock(limits_mtx);
             time_limits.push_back(time_limit);

@@ -349,6 +349,11 @@ inline constexpr double kFjEscapeSeconds = 3.0;
 // reaches FJ's minimum attempt (`kFjCallbackEffort`; this run is not held to
 // its budget, #309).
 inline constexpr double kFailedRoundingFjRatio = 0.2;
+// The objective cut's margin below the incumbent (#412): cuOpt's
+// `save_solution_and_add_cutting_plane` cuts at `best - max(|0.001 best|,
+// OBJECTIVE_EPSILON)`, OBJECTIVE_EPSILON being 1e-7.
+inline constexpr double kCutRelativeMargin = 1e-3;
+inline constexpr double kCutAbsoluteMargin = 1e-7;
 
 inline bool assignment_check_due(double alpha) {
     return (alpha / kAlphaDecay) - alpha < kAssignmentCheckStep;

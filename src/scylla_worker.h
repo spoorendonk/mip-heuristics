@@ -145,6 +145,11 @@ public:
     // solve (held the mutex) vs rounded against a stale snapshot.
     [[nodiscard]] uint64_t fresh_solves() const { return fresh_solves_; }
     [[nodiscard]] uint64_t stale_rounds() const { return stale_rounds_; }
+    // The objective cut (#412): offers that improved the incumbent while
+    // this worker's cut was finite, and the level its last round passed
+    // (`+inf`: no cut).  Dispatching-thread-only, like the two above.
+    [[nodiscard]] uint64_t cut_improvements() const { return cut_improvements_; }
+    [[nodiscard]] double cut_level_for_test() const { return cut_level_; }
     // Test hook (#155): the cycling half of Algorithm 1.1 line 14 has to
     // see a *failed* rounding too -- Sect. 2.3's fix-and-propagate
     // "always produces an integer-feasible, but not necessarily
@@ -220,6 +225,17 @@ private:
     // offer that improved the incumbent: alpha back to `kAlphaInit` and the
     // distance window cleared.
     void restart_cuopt_descent();
+
+    // An offer that improved the incumbent: reset the staleness gate, bump
+    // the improvement generation, restart the cuOpt descent, and count it
+    // against the objective cut when one is in effect.
+    void note_improvement();
+
+    // The objective cut's level for the next solve (#412), in the LP's
+    // costs (no offset): cuOpt's `best - max(|kCutRelativeMargin best|,
+    // kCutAbsoluteMargin)` over the sink's best, `+inf` before an incumbent
+    // or without the cut row.
+    double objective_cut_level();
 
     // cuOpt's `run_fj_cycle_escape` (#297): FJ from `x_hat`, which becomes
     // the feasible point FJ found, if any; at most `cap` effort plus FJ's
@@ -297,6 +313,8 @@ private:
     // Counters exposed for tests / observability.
     uint64_t fresh_solves_ = 0;
     uint64_t stale_rounds_ = 0;
+    double cut_level_ = kHighsInf;
+    uint64_t cut_improvements_ = 0;
 
     // The initialiser `pump::kEpsilonInit` lives in pump_common.h, which
     // this header deliberately does not include (cpp.md: minimise includes

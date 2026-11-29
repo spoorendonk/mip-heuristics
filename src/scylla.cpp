@@ -96,6 +96,45 @@ void log_overlap_ratio(const HighsLogOptions& log_options,
                 ratio, pdlps);
 }
 
+// The objective cut's record (#412), on the dispatching thread with every
+// worker joined: one line per level each LP copy took, in order, then a
+// summary.  `improvements` counts the offers that improved the incumbent
+// while a worker's cut was finite (`extra_improvements` from retired
+// workers); `infeasible_at` is the highest level a copy proved infeasible.
+void log_objective_cut(const HighsLogOptions& log_options, const Setup& setup,
+                       const std::vector<std::unique_ptr<ScyllaWorker>>& workers,
+                       std::uint64_t extra_improvements) {
+    if (!setup.objective_cut) {
+        return;
+    }
+    size_t moves = 0;
+    double infeasible_at = -kHighsInf;
+    for (size_t i = 0; i < setup.pdlps.size(); ++i) {
+        const ContestedPdlp& pdlp = *setup.pdlps[i];
+        for (const double level : pdlp.cut_moves()) {
+            highsLogDev(log_options, HighsLogType::kVerbose, "[ScyllaCut] pdlp=%zu level=%.10g\n",
+                        i, level);
+        }
+        moves += pdlp.cut_moves().size();
+        infeasible_at = std::max(infeasible_at, pdlp.cut_infeasible_at());
+    }
+    std::uint64_t improvements = extra_improvements;
+    for (const auto& w : workers) {
+        if (w) {
+            improvements += w->cut_improvements();
+        }
+    }
+    if (infeasible_at > -kHighsInf) {
+        highsLogDev(log_options, HighsLogType::kVerbose,
+                    "[ScyllaCut] moves=%zu improvements=%llu infeasible_at=%.10g\n", moves,
+                    static_cast<unsigned long long>(improvements), infeasible_at);
+    } else {
+        highsLogDev(log_options, HighsLogType::kVerbose,
+                    "[ScyllaCut] moves=%zu improvements=%llu infeasible_at=none\n", moves,
+                    static_cast<unsigned long long>(improvements));
+    }
+}
+
 // The PDLP iterations `effort` buys at `iters x nnz`, saturated at
 // `HighsInt`'s range and floored at `kMinPdlpIterCap`.
 HighsInt iter_cap_for(size_t effort, size_t nnz_lp) {
@@ -122,6 +161,7 @@ std::expected<Setup, DispatchOutcome> build_setup(HighsMipSolver& mipsolver,
                                                   HighsInt pdlp_iter_cap, int num_pdlps) {
     Setup setup;
     setup.cuopt = mipsolver.options_mip_->mip_heuristic_scylla_cuopt_pump;
+    setup.objective_cut = mipsolver.options_mip_->mip_heuristic_scylla_objective_cut;
     // Built here, on the dispatching thread, as the shared instance always
     // was: the LP copy reads `model_` and `mipdata`.  Each instance builds
     // its own copy, so the setup is N times the shared one's, uncharged as
@@ -137,8 +177,8 @@ std::expected<Setup, DispatchOutcome> build_setup(HighsMipSolver& mipsolver,
         if (i > 0 && exec.past_deadline()) {
             return std::unexpected(DispatchOutcome::abandoned());
         }
-        setup.pdlps.push_back(
-            std::make_unique<ContestedPdlp>(mipsolver, pdlp_iter_cap, setup.cuopt));
+        setup.pdlps.push_back(std::make_unique<ContestedPdlp>(mipsolver, pdlp_iter_cap, setup.cuopt,
+                                                              setup.objective_cut));
         // A plain zero, not an abandoned setup: an LP copy failed to build,
         // which is a Scylla-specific declination and not the clock cutting a
         // dispatch short.  Only the deadline bails report one (issue #119).
@@ -314,6 +354,7 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
     // which may run on different task threads.
     std::atomic<std::uint64_t> retired_fresh{0};
     std::atomic<std::uint64_t> retired_stale{0};
+    std::atomic<std::uint64_t> retired_cut_improvements{0};
 
     const DispatchOutcome outcome = run_opportunistic_loop(
         exec, budget,
@@ -327,6 +368,8 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
                 // the rebuild drops its destructor on the floor.
                 retired_fresh.fetch_add(worker->fresh_solves(), std::memory_order_relaxed);
                 retired_stale.fetch_add(worker->stale_rounds(), std::memory_order_relaxed);
+                retired_cut_improvements.fetch_add(worker->cut_improvements(),
+                                                   std::memory_order_relaxed);
                 // Same harvest for the trace: the outgoing worker's charge
                 // becomes the replacement's `effort_base`, so this slot's
                 // `[HeurSol] effort_at` keeps rising across the rebuild
@@ -360,6 +403,8 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
     log_overlap_ratio(mipsolver.options_mip_->log_options, workers,
                       retired_fresh.load(std::memory_order_relaxed),
                       retired_stale.load(std::memory_order_relaxed), num_pdlps);
+    log_objective_cut(mipsolver.options_mip_->log_options, setup, workers,
+                      retired_cut_improvements.load(std::memory_order_relaxed));
     return outcome;
 }
 

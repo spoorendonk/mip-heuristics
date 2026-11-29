@@ -1137,6 +1137,39 @@ Three things to carry forward.
 
 ---
 
+### `kCutRelativeMargin`, `kCutAbsoluteMargin` — the objective cut's margin
+
+- **File**: `src/pump_common.h` (namespace `pump::cuopt`)
+- **Default**: `1e-3` and `1e-7`
+- **Meaning**: Only with `mip_heuristic_scylla_objective_cut` (#412). Once
+  an incumbent exists, the projection LP's cut row is
+  `obj <= best - max(|kCutRelativeMargin * best|, kCutAbsoluteMargin)`, as
+  cuOpt's `save_solution_and_add_cutting_plane` sets it (its
+  `OBJECTIVE_EPSILON` is 1e-7). A larger relative margin asks each pump for
+  a bigger improvement and proves the cut infeasible sooner.
+- **Suggested range**: relative 1e-4–1e-2; absolute at the objective's
+  feasibility tolerance.
+
+---
+
+### `mip_heuristic_scylla_objective_cut` — cuOpt's objective cut in the pump
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `false`. Not measured yet.
+- **Meaning**: Read by `scylla::build_setup`, so it does nothing unless
+  `mip_heuristic_scylla_effort` is above zero. On, each `ContestedPdlp` is
+  built with one more row, `sum c_j x_j`, over the columns with a cost
+  (none for a model without one), relaxed until the pool has an
+  incumbent. Each pump round then reads the pool's best and solves under
+  the cut at `kCutRelativeMargin`/`kCutAbsoluteMargin` below it; an
+  instance keeps the lowest level it was given. A solve proven infeasible
+  under a cut stops its chain, and a chain whose next cut is at or below a
+  proven-infeasible level stops before solving, so a rebuilt worker
+  retires its slot. It claims nothing to HiGHS. Off, the LP and the draws
+  are today's.
+
+---
+
 ### `kCycleWindow` — cycling detection history depth
 
 - **File**: `src/pump_common.h`
@@ -4441,7 +4474,8 @@ The custom patch-added options, all registered in `apply_patch.cmake`:
 - FJ's switches: `mip_heuristic_fj_personas`, `mip_heuristic_fj_lp_persona`
   (read by `fpr_lp`), `mip_heuristic_fj_exchange`, `mip_heuristic_fj_gpu`,
   `mip_heuristic_fj_gpu_grid` (not yet functional);
-- `mip_heuristic_scylla_cuopt_pump` and `mip_heuristic_scylla_pdlp_per_worker`;
+- `mip_heuristic_scylla_cuopt_pump`, `mip_heuristic_scylla_pdlp_per_worker`
+  and `mip_heuristic_scylla_objective_cut`;
 - `mip_heuristic_presolve_only` and `mip_heuristic_skip_submip_chain`.
 
 Every one defaults to what a default run did before it existed, except the

@@ -6,6 +6,7 @@
 #include "mip/HighsMipSolverData.h"
 #include "pump_common.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -46,7 +47,8 @@ void set_option_or_die(Highs& highs, const char* name, T value) {
 
 }  // namespace
 
-ContestedPdlp::ContestedPdlp(HighsMipSolver& mipsolver, HighsInt pdlp_iter_cap, bool aux_distance)
+ContestedPdlp::ContestedPdlp(HighsMipSolver& mipsolver, HighsInt pdlp_iter_cap, bool aux_distance,
+                             bool objective_cut)
     : deadline_(deadline_of(mipsolver)) {
     const auto* model = mipsolver.model_;
     auto* mipdata = mipsolver.mipdata_.get();
@@ -58,13 +60,18 @@ ContestedPdlp::ContestedPdlp(HighsMipSolver& mipsolver, HighsInt pdlp_iter_cap, 
     }
 
     auto lp = pump::build_lp_relaxation(*model, *mipdata);
+    const size_t nnz_model = nnz_lp_;
     if (aux_distance) {
-        const size_t nnz_model = nnz_lp_;
         append_aux_distance(lp, *model);
+    }
+    if (objective_cut) {
+        append_objective_cut(lp, *model);
+    }
+    if (nnz_lp_ != nnz_model) {
         // The caller sizes the cap against the model's nonzeros (scylla's
         // `compute_pdlp_iter_cap`), while each iteration is charged at
-        // `nnz_lp_`, aux nonzeros included: scale it so a capped solve
-        // still costs what the caller budgeted for (#290 review).
+        // `nnz_lp_`, aux and cut nonzeros included: scale it so a capped
+        // solve still costs what the caller budgeted for (#290 review).
         pdlp_iter_cap =
             static_cast<HighsInt>(static_cast<double>(pdlp_iter_cap) *
                                   static_cast<double>(nnz_model) / static_cast<double>(nnz_lp_));
@@ -207,6 +214,31 @@ void ContestedPdlp::append_aux_distance(HighsLp& lp, const HighsLp& model) {
     nnz_lp_ += 4 * static_cast<size_t>(naux);
 }
 
+void ContestedPdlp::append_objective_cut(HighsLp& lp, const HighsLp& model) {
+    // cuOpt's row is over the columns with an objective coefficient, in the
+    // model's (minimisation) costs, as `ProblemView::col_cost` holds them;
+    // aux columns cost nothing and stay out.  A model with no cost gets no
+    // row: every point has the one objective, so there is nothing to cut.
+    auto& a = lp.a_matrix_;
+    const size_t row_start = a.index_.size();
+    for (HighsInt j = 0; j < ncol_; ++j) {
+        if (model.col_cost_[j] != 0.0) {
+            a.index_.push_back(j);
+            a.value_.push_back(model.col_cost_[j]);
+        }
+    }
+    if (a.index_.size() == row_start) {
+        return;
+    }
+    a.start_.push_back(static_cast<HighsInt>(a.index_.size()));
+    lp.row_lower_.push_back(-kHighsInf);
+    lp.row_upper_.push_back(kHighsInf);
+    cut_row_ = lp.num_row_;
+    ++lp.num_row_;
+    a.num_row_ = lp.num_row_;
+    nnz_lp_ += a.index_.size() - row_start;
+}
+
 ContestedPdlp::ContestedPdlp(ForTesting /*unused*/, Deadline deadline) : deadline_(deadline) {
     // Minimal init for unit tests: the subclass overrides `solve_locked`
     // so we never touch `highs_`.  ncol/nrow/nnz stay 0 by default;
@@ -218,21 +250,24 @@ ContestedPdlp::ContestedPdlp(ForTesting /*unused*/, Deadline deadline) : deadlin
 ContestedPdlp::SolveResult ContestedPdlp::solve_locked(
     const std::vector<double>& modified_cost, const std::vector<double>& warm_start_col_value,
     const std::vector<double>& warm_start_row_dual, bool warm_start_valid, double epsilon,
-    double time_limit, std::span<const double> aux_row_lower) {
+    double time_limit, const RowBounds& rows) {
     SolveResult result;
 
     const auto naux = static_cast<HighsInt>(aux_cols_.size());
     const HighsInt lp_ncol = ncol_ + naux;
-    const HighsInt lp_nrow = nrow_ + (2 * naux);
+    const HighsInt lp_nrow = nrow_ + (2 * naux) + (has_objective_cut() ? 1 : 0);
     assert(std::cmp_equal(modified_cost.size(), lp_ncol));
     highs_.changeColsCost(0, lp_ncol - 1, modified_cost.data());
     if (naux > 0) {
         // Every solve sets the aux rows: the instance is shared, so a peer's
         // last projection must not leak into this one.
-        assert(aux_row_lower.empty() || std::cmp_equal(aux_row_lower.size(), 2 * naux));
+        assert(rows.aux_lower.empty() || std::cmp_equal(rows.aux_lower.size(), 2 * naux));
         const double* lower =
-            aux_row_lower.empty() ? aux_row_relaxed_.data() : aux_row_lower.data();
-        highs_.changeRowsBounds(nrow_, lp_nrow - 1, lower, aux_row_upper_.data());
+            rows.aux_lower.empty() ? aux_row_relaxed_.data() : rows.aux_lower.data();
+        highs_.changeRowsBounds(nrow_, nrow_ + (2 * naux) - 1, lower, aux_row_upper_.data());
+    }
+    if (has_objective_cut()) {
+        highs_.changeRowBounds(cut_row_, -kHighsInf, rows.cut_upper);
     }
 
     // The pump's epsilon schedule drives *all three* of cuPDLP-C's
@@ -553,7 +588,7 @@ HighsPresolveStatus ContestedPdlp::presolve_status_for_test() const {
 ContestedPdlp::SolveResult ContestedPdlp::run_locked_with_accounting(
     const std::vector<double>& modified_cost, const std::vector<double>& warm_start_col_value,
     const std::vector<double>& warm_start_row_dual, bool warm_start_valid, double epsilon,
-    std::span<const double> aux_row_lower) {
+    const RowBounds& rows) {
     // The solve's time limit, read here rather than by the caller (#117).
     // `solve()` blocks on `mu_` for as long as a peer's whole solve takes,
     // and a limit computed before that wait is stale by exactly it — the
@@ -604,8 +639,28 @@ ContestedPdlp::SolveResult ContestedPdlp::run_locked_with_accounting(
         std::abort();
     }
 
+    // The objective cut (#412) only ever moves down: a caller whose read of
+    // the best predates a peer's improvement keeps the lower level in effect,
+    // so a shared instance's level, and its log, are monotone.
+    RowBounds in_effect = rows;
+    if (has_objective_cut()) {
+        if (rows.cut_upper < cut_level_) {
+            cut_level_ = rows.cut_upper;
+            cut_moves_.push_back(cut_level_);
+        }
+        in_effect.cut_upper = cut_level_;
+    }
     auto result = solve_locked(modified_cost, warm_start_col_value, warm_start_row_dual,
-                               warm_start_valid, epsilon, time_limit, aux_row_lower);
+                               warm_start_valid, epsilon, time_limit, in_effect);
+    // An infeasible LP under a finite cut proves no point reaches the level
+    // (#412).  The highest proven level is kept: the level only falls, so
+    // a later proof, at a lower level, says less.  Under `mu_`, so the
+    // load-then-store needs no compare-exchange.
+    if (result.model_status == HighsModelStatus::kInfeasible && cut_level_ < kHighsInf) {
+        cut_infeasible_at_.store(
+            std::max(cut_infeasible_at_.load(std::memory_order_relaxed), cut_level_),
+            std::memory_order_release);
+    }
     // The aux columns are this class's own: callers, snapshots and `x_bar`
     // see the model columns.  Cut here rather than in `solve_locked`, so a
     // test override of that can still read the aux values.
@@ -672,7 +727,7 @@ ContestedPdlp::SolveResult ContestedPdlp::solve(const std::vector<double>& modif
                                                 const std::vector<double>& warm_start_col_value,
                                                 const std::vector<double>& warm_start_row_dual,
                                                 bool warm_start_valid, double epsilon,
-                                                std::span<const double> aux_row_lower) {
+                                                const RowBounds& rows) {
     SolveResult result;
     if (!initialized_) {
         return result;
@@ -682,13 +737,13 @@ ContestedPdlp::SolveResult ContestedPdlp::solve(const std::vector<double>& modif
 
     std::scoped_lock lock(mu_);
     return run_locked_with_accounting(modified_cost, warm_start_col_value, warm_start_row_dual,
-                                      warm_start_valid, epsilon, aux_row_lower);
+                                      warm_start_valid, epsilon, rows);
 }
 
 ContestedPdlp::TrySolveResult ContestedPdlp::try_solve_or_snapshot(
     const std::vector<double>& modified_cost, const std::vector<double>& warm_start_col_value,
     const std::vector<double>& warm_start_row_dual, bool warm_start_valid, double epsilon,
-    std::span<const double> aux_row_lower) {
+    const RowBounds& rows) {
     TrySolveResult out;
     if (!initialized_) {
         out.stale_snapshot = latest_snapshot();
@@ -708,7 +763,7 @@ ContestedPdlp::TrySolveResult ContestedPdlp::try_solve_or_snapshot(
     }
 
     out.solve = run_locked_with_accounting(modified_cost, warm_start_col_value, warm_start_row_dual,
-                                           warm_start_valid, epsilon, aux_row_lower);
+                                           warm_start_valid, epsilon, rows);
     out.fresh = true;
     return out;
 }

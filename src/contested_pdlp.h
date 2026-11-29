@@ -53,9 +53,22 @@ inline constexpr HighsInt kMinPdlpIterCap = 100;
 // `mipsolver.mipdata_->AR*` at construction time via
 // `pump::build_lp_relaxation`.  The LP rows / constraint matrix are
 // frozen for the lifetime of the instance — only column costs (and, with
-// aux columns, the aux rows' lower bounds) change on each `solve()`.  Safe for presolve-time use
+// aux columns, the aux rows' lower bounds, and with the objective cut, its
+// row's upper bound) change on each `solve()`.  Safe for presolve-time use
 // (HiGHS internals are immutable there); NOT safe for B&B-dive use where node bounds mutate between
 // calls.
+//
+// The row bounds one solve sets on top of the frozen LP: `aux_lower`, the
+// `2 naux` aux row lowers (empty: every aux row relaxed), and `cut_upper`,
+// the objective cut's level (#412; `+inf`: no cut).  Both are written on
+// every solve, as the instance may be shared.  At namespace scope, as
+// `ContestedPdlp::RowBounds`, so a member's `= {}` default can use its
+// initializer.
+struct PdlpRowBounds {
+    std::span<const double> aux_lower;
+    double cut_upper = kHighsInf;
+};
+
 class ContestedPdlp {
 public:
     struct SolveResult {
@@ -98,6 +111,8 @@ public:
         std::shared_ptr<const Snapshot> stale_snapshot;
     };
 
+    using RowBounds = PdlpRowBounds;
+
     // Builds the shared PDLP Highs instance from the presolved MIP
     // relaxation.  `initialized()==false` when the instance has no
     // rows / no nonzeros; callers should short-circuit.
@@ -108,14 +123,23 @@ public:
     // infinite bound), cost 0, and two rows per aux column,
     // `d_k - x_j >= lo_{2k}` and `d_k + x_j >= lo_{2k+1}`, built relaxed
     // (`-inf`).  A solve then takes `ncol + naux` costs and, through
-    // `aux_row_lower`, the `2 naux` row lowers; its `col_value` comes back
+    // `RowBounds::aux_lower`, the `2 naux` row lowers; its `col_value` comes back
     // truncated to the `ncol` model columns, so snapshots and `x_bar` keep
     // their length, and its `row_dual` covers every row.  With it off (or
     // no column needing one) the LP is exactly the relaxation.
     // `pdlp_iter_cap` is sized against the model's nonzeros; with aux
-    // columns it is scaled by `nnz model / nnz_lp()`, so a capped solve
+    // columns or the cut row it is scaled by `nnz model / nnz_lp()`, so a capped solve
     // costs the same effort.
-    ContestedPdlp(HighsMipSolver& mipsolver, HighsInt pdlp_iter_cap, bool aux_distance = false);
+    //
+    // `objective_cut` (#412, `mip_heuristic_scylla_objective_cut`) appends
+    // cuOpt's objective cut (`add_cutting_plane_at_objective`, NVIDIA/cuopt
+    // f3fe1a5): one row `sum c_j x_j <= +inf` over the model columns with a
+    // cost, after any aux rows, whose upper bound a solve then moves
+    // (`RowBounds::cut_upper`).  The row is there from construction, so the
+    // LP's shape, and with it a warm start's `row_dual`, never changes: a
+    // new cut replaces the old one, as cuOpt's does.
+    ContestedPdlp(HighsMipSolver& mipsolver, HighsInt pdlp_iter_cap, bool aux_distance = false,
+                  bool objective_cut = false);
 
     virtual ~ContestedPdlp() = default;
 
@@ -128,6 +152,17 @@ public:
     // Model column of each auxiliary column, in aux order (empty unless
     // built with `aux_distance`).
     const std::vector<HighsInt>& aux_cols() const { return aux_cols_; }
+    // Whether the LP carries the objective cut row (#412).
+    bool has_objective_cut() const { return cut_row_ >= 0; }
+    // The highest cut level a solve has proven infeasible, `-inf` before
+    // any.  No point has an objective at or below it, so a cut there need
+    // not be solved again: a pump reading it stops instead.  It is no
+    // optimality claim and reaches nothing outside the pump.
+    double cut_infeasible_at() const { return cut_infeasible_at_.load(std::memory_order_acquire); }
+    // The cut's levels in the order they took effect: a level takes effect
+    // only below every earlier one, so this is strictly decreasing.
+    // Dispatching-thread only, with every worker joined.
+    const std::vector<double>& cut_moves() const { return cut_moves_; }
 
     // Solve PDLP with the caller's objective and warm-start.  The mutex
     // is held for the full changeColsCost + setSolution + run +
@@ -159,7 +194,7 @@ public:
     SolveResult solve(const std::vector<double>& modified_cost,
                       const std::vector<double>& warm_start_col_value,
                       const std::vector<double>& warm_start_row_dual, bool warm_start_valid,
-                      double epsilon, std::span<const double> aux_row_lower = {});
+                      double epsilon, const RowBounds& rows = {});
 
     // Non-blocking variant: `try_lock` the PDLP mutex.
     //
@@ -176,7 +211,7 @@ public:
                                          const std::vector<double>& warm_start_col_value,
                                          const std::vector<double>& warm_start_row_dual,
                                          bool warm_start_valid, double epsilon,
-                                         std::span<const double> aux_row_lower = {});
+                                         const RowBounds& rows = {});
 
     // Latest completed Snapshot (shared ownership) or null if no solve
     // has completed yet.  Read via `std::atomic<std::shared_ptr<>>`
@@ -275,12 +310,14 @@ protected:
     // (either `solve()` or `try_solve_or_snapshot()`) already holds
     // `mu_` when this runs, and `time_limit` is the time left on the
     // deadline as of *inside* the lock, not as of the call (#117).
-    // `aux_row_lower` is empty (every aux row relaxed) or `2 naux` long.
+    // `rows.aux_lower` is empty (every aux row relaxed) or `2 naux` long;
+    // `rows.cut_upper` is the cut level in effect, already the lowest one
+    // passed so far (`run_locked_with_accounting`).
     virtual SolveResult solve_locked(const std::vector<double>& modified_cost,
                                      const std::vector<double>& warm_start_col_value,
                                      const std::vector<double>& warm_start_row_dual,
                                      bool warm_start_valid, double epsilon, double time_limit,
-                                     std::span<const double> aux_row_lower);
+                                     const RowBounds& rows);
 
     // Constructor for the test double: does not build the Highs LP.
     // `initialized()` is forced to true so tests can drive the lock /
@@ -314,7 +351,7 @@ private:
                                            const std::vector<double>& warm_start_col_value,
                                            const std::vector<double>& warm_start_row_dual,
                                            bool warm_start_valid, double epsilon,
-                                           std::span<const double> aux_row_lower = {});
+                                           const RowBounds& rows);
 
     // Publish the result of a just-completed solve as the latest
     // Snapshot.  Only called while `mu_` is held, so publications are
@@ -325,6 +362,9 @@ private:
     // The constructor's `aux_distance` half: fills `aux_cols_` and appends
     // their columns and rows to `lp`.
     void append_aux_distance(HighsLp& lp, const HighsLp& model);
+    // The constructor's `objective_cut` half: sets `cut_row_` and appends
+    // the relaxed row to `lp`.
+    void append_objective_cut(HighsLp& lp, const HighsLp& model);
 
     std::mutex mu_;
     Highs highs_;
@@ -341,6 +381,12 @@ private:
     // relaxed row bounds and the uppers `changeRowsBounds` needs.
     std::vector<double> aux_row_relaxed_;
     std::vector<double> aux_row_upper_;
+    // The objective cut row's index, `-1` without one (#412), and its level
+    // in effect, `+inf` until the first finite cut.  Written under `mu_`.
+    HighsInt cut_row_ = -1;
+    double cut_level_ = kHighsInf;
+    std::vector<double> cut_moves_;
+    std::atomic<double> cut_infeasible_at_{-kHighsInf};
 
     // Atomic shared_ptr slot.  Written only by the mutex holder,
     // concurrent with lock-free stale readers.  Using the C++20

@@ -366,9 +366,11 @@ constexpr size_t kNoCap = std::numeric_limits<size_t>::max();
 // = +-0.1 into every binary column, so solve #2's cost differs from solve
 // #1's in every entry the moment line 15 runs at all.  `rhs = 2` makes it
 // feasible (one of the two at 1), for the cycle escape's test (#297).
-void build_parity_pump_mip(Highs& highs, double rhs) {
-    highs.addVar(0.0, 1.0);
-    highs.addVar(0.0, 1.0);
+// `cost` on both columns gives the objective cut's tests (#412) a model
+// where every LP point, and so every feasible one, costs `rhs / 2 * cost`.
+void build_parity_pump_mip(Highs& highs, double rhs, double cost) {
+    highs.addCol(cost, 0.0, 1.0, 0, nullptr, nullptr);
+    highs.addCol(cost, 0.0, 1.0, 0, nullptr, nullptr);
     highs.changeColIntegrality(0, HighsVarType::kInteger);
     highs.changeColIntegrality(1, HighsVarType::kInteger);
     const auto idx = std::to_array<HighsInt>({0, 1});
@@ -380,8 +382,8 @@ void build_parity_pump_mip(Highs& highs, double rhs) {
 // no bundled instance is guaranteed to be integer-infeasible, and this
 // case needs one.
 std::unique_ptr<HighsMipSolver> bare_mipsolver_on_parity(Highs& highs, HighsCallback& cb,
-                                                         double rhs = 1.0) {
-    build_parity_pump_mip(highs, rhs);
+                                                         double rhs = 1.0, double cost = 0.0) {
+    build_parity_pump_mip(highs, rhs, cost);
     // `Highs::addRow` leaves the matrix row-wise; round-trip through
     // `passModel`, whose master overload calls `ensureColwise()`.
     REQUIRE(highs.passModel(highs.getLp()) == HighsStatus::kOk);
@@ -435,14 +437,13 @@ protected:
     SolveResult solve_locked(const std::vector<double>& modified_cost,
                              const std::vector<double>& warm_start_col_value,
                              const std::vector<double>& warm_start_row_dual, bool warm_start_valid,
-                             double epsilon, double time_limit,
-                             std::span<const double> aux_row_lower) override {
+                             double epsilon, double time_limit, const RowBounds& rows) override {
         calls.push_back({modified_cost, warm_start_col_value, warm_start_valid});
         if (stop_on != nullptr && calls.size() == stop_after) {
             stop_on->store(true);
         }
         return ContestedPdlp::solve_locked(modified_cost, warm_start_col_value, warm_start_row_dual,
-                                           warm_start_valid, epsilon, time_limit, aux_row_lower);
+                                           warm_start_valid, epsilon, time_limit, rows);
     }
 };
 
@@ -779,11 +780,10 @@ protected:
     SolveResult solve_locked(const std::vector<double>& modified_cost,
                              const std::vector<double>& warm_start_col_value,
                              const std::vector<double>& warm_start_row_dual, bool warm_start_valid,
-                             double epsilon, double time_limit,
-                             std::span<const double> aux_row_lower) override {
+                             double epsilon, double time_limit, const RowBounds& rows) override {
         auto result =
             ContestedPdlp::solve_locked(modified_cost, warm_start_col_value, warm_start_row_dual,
-                                        warm_start_valid, epsilon, time_limit, aux_row_lower);
+                                        warm_start_valid, epsilon, time_limit, rows);
         last_full_primal = result.col_value;
         return result;
     }
@@ -904,7 +904,7 @@ TEST_CASE("cuOpt projection: the aux LP's distance is the L1 distance at an opti
     std::vector<double> rows;
     pump::cuopt::build_projection(model->col_cost_, x_hat, model->integrality_, model->col_lower_,
                                   model->col_upper_, aux, /*alpha=*/0.0, 1e-6, cost, rows);
-    auto proj = pdlp.solve(cost, {}, {}, false, 1e-8, rows);
+    auto proj = pdlp.solve(cost, {}, {}, false, 1e-8, {rows});
     REQUIRE(proj.value_valid);
     REQUIRE(proj.col_value.size() == static_cast<size_t>(ncol));  // aux cut off
     REQUIRE(pdlp.last_full_primal.size() == ncol + aux.size());
@@ -1379,6 +1379,232 @@ TEST_CASE("cuOpt projection: workers sharing the LP finish a dispatch", "[scylla
     Highs highs;
     highs.setOptionValue("output_flag", false);
     highs.setOptionValue("mip_heuristic_scylla_cuopt_pump", true);
+    HighsCallback cb(&highs);
+    auto mipsolver = build_bare_mipsolver(highs, cb, "bell5.mps");
+    CscMatrix csc;
+    const ProblemView problem = make_problem(*mipsolver, csc);
+    ExecutionContext exec = make_exec(*mipsolver);
+    IncumbentSink sink(*mipsolver, kSolutionSourceHeuristic);
+    constexpr size_t kBudget = size_t{1} << 22;
+    const DispatchOutcome out = scylla::run(
+        *mipsolver, problem, make_budget(kBudget, exec.num_workers, kBudget), exec, sink);
+    CHECK(out.effort > 0);
+}
+
+// The objective cut (#412): cuOpt's `obj <= best - max(|0.001 best|, 1e-7)`
+// as one row of the projection LP, built relaxed and moved by each solve.
+namespace {
+
+// Records the cut level each solve ran under.  `infeasible_below` stands in
+// for PDLP's infeasibility detection on the parity model, where every LP
+// point costs the same: a cut below it is answered `kInfeasible` without a
+// solve, so the chain's stop does not hang on whether cuPDLP-C detects it
+// within the cap.
+class CutPdlp : public ContestedPdlp {
+public:
+    CutPdlp(HighsMipSolver& mipsolver, bool aux_distance = false)
+        : ContestedPdlp(mipsolver, /*pdlp_iter_cap=*/100000, aux_distance,
+                        /*objective_cut=*/true) {}
+    std::vector<double> cut_levels;
+    double infeasible_below = -kHighsInf;
+
+protected:
+    SolveResult solve_locked(const std::vector<double>& modified_cost,
+                             const std::vector<double>& warm_start_col_value,
+                             const std::vector<double>& warm_start_row_dual, bool warm_start_valid,
+                             double epsilon, double time_limit, const RowBounds& rows) override {
+        cut_levels.push_back(rows.cut_upper);
+        if (rows.cut_upper < infeasible_below) {
+            SolveResult r;
+            r.status = HighsStatus::kOk;
+            r.model_status = HighsModelStatus::kInfeasible;
+            return r;
+        }
+        return ContestedPdlp::solve_locked(modified_cost, warm_start_col_value, warm_start_row_dual,
+                                           warm_start_valid, epsilon, time_limit, rows);
+    }
+};
+
+std::vector<std::vector<HighsInt>> dispatch_var_orders(HighsMipSolver& mipsolver) {
+    std::vector<std::vector<HighsInt>> var_orders;
+    var_orders.reserve(kNumFprConfigs);
+    Rng order_rng(11);
+    for (int i = 0; i < kNumFprConfigs; ++i) {
+        var_orders.push_back(
+            compute_var_order(mipsolver, kFprConfigs[i].strat.var_strategy, order_rng, nullptr));
+    }
+    return var_orders;
+}
+
+}  // namespace
+
+TEST_CASE("Objective cut: one row, relaxed until a level, moved down only", "[scylla][cut]") {
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    // x0 + x1 = 1 at cost 1 each: every LP point costs 1.
+    auto mipsolver = bare_mipsolver_on_parity(highs, cb, /*rhs=*/2.0, /*cost=*/1.0);
+    CutPdlp pdlp(*mipsolver);
+    REQUIRE(pdlp.initialized());
+    REQUIRE(pdlp.has_objective_cut());
+    const std::vector<double>& cost = mipsolver->model_->col_cost_;
+    const size_t lp_rows = static_cast<size_t>(mipsolver->model_->num_row_) + 1;
+
+    // No level: the row is there (its dual included) and relaxed.
+    auto relaxed = pdlp.solve(cost, {}, {}, false, 1e-8);
+    REQUIRE(relaxed.value_valid);
+    CHECK(relaxed.row_dual.size() == lp_rows);
+    CHECK(pdlp.cut_levels.back() == kHighsInf);
+    CHECK(pdlp.cut_moves().empty());
+
+    // A level above the optimum: warm-started from the relaxed solve, whose
+    // `row_dual` still fits, and the LP keeps its shape.
+    auto cut = pdlp.solve(cost, relaxed.col_value, relaxed.row_dual, true, 1e-8, {{}, 1.5});
+    REQUIRE(cut.value_valid);
+    CHECK(cut.model_status == HighsModelStatus::kOptimal);
+    CHECK(cut.row_dual.size() == lp_rows);
+    CHECK(pdlp.cut_levels.back() == 1.5);
+
+    // A caller with an older, higher level runs under the lower one; a lower
+    // level replaces it.
+    static_cast<void>(pdlp.solve(cost, cut.col_value, cut.row_dual, true, 1e-8, {{}, 3.0}));
+    CHECK(pdlp.cut_levels.back() == 1.5);
+    auto lower = pdlp.solve(cost, cut.col_value, cut.row_dual, true, 1e-8, {{}, 1.2});
+    CHECK(lower.model_status == HighsModelStatus::kOptimal);
+    CHECK(lower.row_dual.size() == lp_rows);
+    CHECK(pdlp.cut_moves() == std::vector<double>{1.5, 1.2});
+    CHECK(pdlp.cut_infeasible_at() == -kHighsInf);
+
+    // An infeasible solve under a finite cut records its level.
+    pdlp.infeasible_below = 1.0;
+    auto infeasible = pdlp.solve(cost, {}, {}, false, 1e-8, {{}, 0.5});
+    CHECK(infeasible.model_status == HighsModelStatus::kInfeasible);
+    CHECK(pdlp.cut_infeasible_at() == 0.5);
+}
+
+TEST_CASE("Objective cut: no row without a cost, and beside the aux rows", "[scylla][cut]") {
+    highs::parallel::initialize_scheduler();
+    {
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        HighsCallback cb(&highs);
+        auto mipsolver = bare_mipsolver_on_parity(highs, cb, /*rhs=*/2.0, /*cost=*/0.0);
+        CutPdlp pdlp(*mipsolver);
+        REQUIRE(pdlp.initialized());
+        CHECK_FALSE(pdlp.has_objective_cut());
+    }
+    // The cuOpt variant: the cut row follows the `2 naux` aux rows.
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    auto mipsolver = build_bare_mipsolver(highs, cb, "flugpl.mps");
+    CutPdlp pdlp(*mipsolver, /*aux_distance=*/true);
+    REQUIRE(pdlp.initialized());
+    REQUIRE(pdlp.has_objective_cut());
+    const auto naux = pdlp.aux_cols().size();
+    REQUIRE(naux > 0);
+    std::vector<double> c0 = mipsolver->model_->col_cost_;
+    c0.resize(c0.size() + naux, 0.0);
+    auto relaxed = pdlp.solve(c0, {}, {}, false, 1e-8);
+    REQUIRE(relaxed.value_valid);
+    CHECK(relaxed.row_dual.size() ==
+          static_cast<size_t>(mipsolver->model_->num_row_) + (2 * naux) + 1);
+    CHECK(relaxed.col_value.size() == static_cast<size_t>(mipsolver->model_->num_col_));
+}
+
+TEST_CASE(
+    "Objective cut: the pump sets it from the sink, moves it, and stops under an "
+    "infeasible one",
+    "[scylla][cut][pump]") {
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    auto mipsolver = bare_mipsolver_on_parity(highs, cb, /*rhs=*/2.0, /*cost=*/1.0);
+    CscMatrix csc;
+    const ProblemView problem = make_problem(*mipsolver, csc);
+    REQUIRE(problem.offset == 0.0);
+    ExecutionContext exec = make_exec(*mipsolver);
+    const auto var_orders = dispatch_var_orders(*mipsolver);
+    CutPdlp pdlp(*mipsolver);
+    REQUIRE(pdlp.has_objective_cut());
+    // Every LP point costs 1, so any cut below 1 is infeasible.
+    pdlp.infeasible_below = 1.0;
+
+    // A plain sink seeded with a worse incumbent than the pump will find: the
+    // pool takes the point as given.
+    SolutionSink sink(mipsolver->model_->integrality_, kSolutionSourceHeuristic);
+    REQUIRE(sink.offer(5.0, {1.0, 1.0}, WorkerTrace{0, 0}, 0).improved_incumbent);
+
+    constexpr size_t kBudget = size_t{1} << 20;
+    const auto make_worker = [&](uint32_t seed) {
+        return std::make_unique<ScyllaWorker>(
+            /*cuopt=*/false, problem, exec, pdlp, sink, var_orders, kBudget,
+            /*stale_budget=*/std::numeric_limits<size_t>::max(), seed, /*worker_idx=*/0,
+            /*pdlp_sharers=*/1, WorkerTrace{0, 0});
+    };
+    auto worker = make_worker(7);
+    for (int i = 0; i < 8 && !worker->finished(); ++i) {
+        static_cast<void>(worker->run_attempt(kBudget));
+    }
+
+    // The first solve runs under the seeded best's cut, the pump finds the
+    // cost-1 point under it, and the next solve's cut is cuOpt's level below
+    // that, which this LP cannot meet: the chain stops there.
+    REQUIRE(pdlp.cut_levels.size() >= 2);
+    CHECK(pdlp.cut_levels.front() == Catch::Approx(5.0 - 0.005));
+    CHECK(pdlp.cut_levels.back() == Catch::Approx(1.0 - 0.001));
+    CHECK(pdlp.cut_moves().size() == 2);
+    CHECK(pdlp.cut_infeasible_at() == Catch::Approx(1.0 - 0.001));
+    CHECK(sink.best_objective() == Catch::Approx(1.0));
+    CHECK(worker->cut_improvements() == 1);
+    CHECK(worker->finished());
+
+    // A rebuilt worker on the same LP reads the same best, whose cut is
+    // already proven infeasible: it stops at no effort and without a solve,
+    // which is what retires the slot.
+    const size_t solves = pdlp.cut_levels.size();
+    auto rebuilt = make_worker(8);
+    const AttemptResult again = rebuilt->run_attempt(kBudget);
+    CHECK(again.effort == 0);
+    CHECK(rebuilt->finished());
+    CHECK(pdlp.cut_levels.size() == solves);
+}
+
+TEST_CASE("Objective cut: before an incumbent the row stays relaxed", "[scylla][cut][pump]") {
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    // Integer-infeasible, so no incumbent ever arrives.
+    auto mipsolver = bare_mipsolver_on_parity(highs, cb, /*rhs=*/1.0, /*cost=*/1.0);
+    CscMatrix csc;
+    const ProblemView problem = make_problem(*mipsolver, csc);
+    ExecutionContext exec = make_exec(*mipsolver);
+    const auto var_orders = dispatch_var_orders(*mipsolver);
+    CutPdlp pdlp(*mipsolver);
+    REQUIRE(pdlp.has_objective_cut());
+    SolutionSink sink(mipsolver->model_->integrality_, kSolutionSourceHeuristic);
+    constexpr size_t kBudget = size_t{1} << 20;
+    ScyllaWorker worker(/*cuopt=*/false, problem, exec, pdlp, sink, var_orders, kBudget,
+                        /*stale_budget=*/std::numeric_limits<size_t>::max(), /*seed=*/7,
+                        /*worker_idx=*/0, /*pdlp_sharers=*/1, WorkerTrace{0, 0});
+    static_cast<void>(worker.run_attempt(kBudget));
+    REQUIRE(pdlp.cut_levels.size() >= 2);
+    CHECK(std::ranges::all_of(pdlp.cut_levels, [](double l) { return l == kHighsInf; }));
+    CHECK(pdlp.cut_moves().empty());
+    CHECK(worker.cut_level_for_test() == kHighsInf);
+}
+
+// The option end to end, on the cuOpt variant with several workers: reads
+// it, builds the row on each copy, and finishes the dispatch.
+TEST_CASE("Objective cut: a dispatch with the option on finishes", "[scylla][cut][cuopt]") {
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    highs.setOptionValue("mip_heuristic_scylla_cuopt_pump", true);
+    highs.setOptionValue("mip_heuristic_scylla_objective_cut", true);
     HighsCallback cb(&highs);
     auto mipsolver = build_bare_mipsolver(highs, cb, "bell5.mps");
     CscMatrix csc;
