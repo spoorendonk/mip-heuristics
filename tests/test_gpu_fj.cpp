@@ -179,19 +179,6 @@ TEST_CASE("gpu_fj: an empty row gives no constraint, as upstream stores none", "
     REQUIRE(m.row_con_start[2] == 2);
 }
 
-// #409: setting the device flags on a context already live in the process
-// succeeds (the runtime overwrites them), so a second `create_context`
-// does too, and leaves no error for the next call to report.
-TEST_CASE("gpu_fj: create_context succeeds on a context that is already live", "[gpu_fj]") {
-    std::string error;
-    REQUIRE(gpu_fj::create_context(error));
-    REQUIRE(error.empty());
-    REQUIRE(gpu_fj::create_context(error));
-    REQUIRE(error.empty());
-    REQUIRE(gpu_fj::default_climbers(error) > 0);
-    REQUIRE(error.empty());
-}
-
 // #317: the grid climber's fit is the design note's formula on #315, the
 // model once and each climber on top, before any upload; a size no model
 // can have never fits.
@@ -447,6 +434,19 @@ gpu_fj::Climber::State device_state(const gpu_fj::GpuFjModel& m, std::span<const
 }
 
 }  // namespace
+
+// #409: setting the device flags on a context already live in the process
+// succeeds (the runtime overwrites them), so a second `create_context`
+// does too, and leaves no error for the next call to report.
+TEST_CASE("gpu_fj: create_context succeeds on a context that is already live", "[gpu]") {
+    std::string error;
+    REQUIRE(gpu_fj::create_context(error));
+    REQUIRE(error.empty());
+    REQUIRE(gpu_fj::create_context(error));
+    REQUIRE(error.empty());
+    REQUIRE(gpu_fj::default_climbers(error) > 0);
+    REQUIRE(error.empty());
+}
 
 TEST_CASE("gpu_fj: a climber's init state is upstream FJ's", "[gpu]") {
     std::string error;
