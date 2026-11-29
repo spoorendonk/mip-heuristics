@@ -2265,10 +2265,14 @@ TEST_CASE("substitution: a rejected lift drops the reduction only if the slot fo
         FjWorker::reject_lift_for_test(rejected);
         // Slot 8: its lane runs no affine or network start, so its start is
         // never feasible ahead of the substitution.
-        REQUIRE(fj::run_until_stopped(s.problem, budget, s.exec, 8, no_source, sink) > 0);
+        const size_t effort = fj::run_until_stopped(s.problem, budget, s.exec, 8, no_source, sink);
+        // Disarmed before a failed `REQUIRE` could leave it armed for the
+        // tests after this one.
+        const size_t unspent = FjWorker::reject_lift_for_test(0);
+        REQUIRE(effort > 0);
         // The refused lift happened.
-        CHECK(FjWorker::reject_lift_for_test(0) == 0);
-        REQUIRE(log.starts.size() >= 2);
+        CHECK(unspent == 0);
+        REQUIRE_FALSE(log.starts.empty());
         CHECK(log.uppers.front().size() == 2);
     };
     // The first find refused: nothing was offered, so the slot goes on in
@@ -2279,6 +2283,7 @@ TEST_CASE("substitution: a rejected lift drops the reduction only if the slot fo
         StartLog log;
         SolutionSink sink(*s.problem.integrality, 0);
         run(1, log, sink);
+        REQUIRE(log.starts.size() >= 2);
         for (size_t i = 1; i < log.starts.size(); ++i) {
             CHECK(log.uppers[i].size() == 3);
         }
@@ -2288,10 +2293,26 @@ TEST_CASE("substitution: a rejected lift drops the reduction only if the slot fo
     }
     // The second refused, after a lifted find was offered: the slot stays in
     // the reduced model.
-    budget.fj_stall_ends_run = false;
+    {
+        budget.fj_stall_ends_run = false;
+        StartLog log;
+        SolutionSink sink(*s.problem.integrality, 0);
+        run(2, log, sink);
+        CHECK(log.starts.size() >= 2);
+        for (const std::vector<double>& upper : log.uppers) {
+            CHECK(upper.size() == 2);
+        }
+    }
+    // A run that ends on a stall ends at that refused lift, as cuOpt's lane
+    // returns after a lifted find, rather than rebuilding.  A worker
+    // patience of many attempts keeps the first worker going past its first
+    // find to its second.
+    budget.fj_stall_ends_run = true;
+    budget.worker_stale = size_t{1} << 16;
     StartLog log;
     SolutionSink sink(*s.problem.integrality, 0);
     run(2, log, sink);
+    CHECK(log.starts.size() == 1);
     for (const std::vector<double>& upper : log.uppers) {
         CHECK(upper.size() == 2);
     }

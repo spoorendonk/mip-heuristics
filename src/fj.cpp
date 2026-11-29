@@ -264,14 +264,22 @@ StartCharge lane_first_start(FjState& state, const ProblemView& problem,
 // cuOpt falls back to the lane's own search only when nothing was found,
 // `!rejected_lift || c.feasible_found`).  Such a slot goes on in its own
 // model, on a fresh worker; one that has lifted a find stays reduced.
-// Records the outgoing worker's lifted find on the slot.
-bool drops_reduction(FjState& state) {
+bool leaves_reduction(const FjState& state) {
     if (!state.lane || !state.lane->reduction || !state.worker) {
         return false;
     }
-    LaneView& lane = *state.lane;
-    lane.lifted_find = lane.lifted_find || state.worker->lifted_find();
-    return state.worker->lift_rejected() && !lane.lifted_find;
+    return state.worker->lift_rejected() && !state.lane->lifted_find &&
+           !state.worker->lifted_find();
+}
+
+// `leaves_reduction`, recording the outgoing worker's lifted find on the
+// slot first.
+bool drops_reduction(FjState& state) {
+    const bool drop = leaves_reduction(state);
+    if (state.lane && state.lane->reduction && state.worker) {
+        state.lane->lifted_find = state.lane->lifted_find || state.worker->lifted_find();
+    }
+    return drop;
 }
 
 // Put a fresh worker in the slot, replacing a finished one.  A lane start's
@@ -472,10 +480,12 @@ size_t run_until_stopped(const ProblemView& problem, const HeuristicBudget& budg
                 state.pending.effort += lanes.effort;
             }
             // A retired worker ends the run: zero effort retires the slot.
-            // One whose lift was rejected is rebuilt instead (#387): the
-            // slot goes on, as cuOpt's lane falls back to its own search.
-            if (budget.fj_stall_ends_run && state.worker->finished() &&
-                !state.worker->lift_rejected()) {
+            // One whose rejected lift drops the slot's reduction is rebuilt
+            // instead (#387): the slot goes on in its own model, as cuOpt's
+            // lane falls back to its own search when the reduced one found
+            // nothing.  After a lifted find a rejected lift ends the run, as
+            // cuOpt's `try_equality_substituted_solve` returns then.
+            if (budget.fj_stall_ends_run && state.worker->finished() && !leaves_reduction(state)) {
                 return {};
             }
             auto rebuild = [&] {

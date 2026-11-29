@@ -655,13 +655,15 @@ void bound_propagation(const ProblemView& problem, LaneDomains& domains, StartBu
 // returns `start` as it came.  A kept tree fills `basis`, when given
 // (#384).  True when the start is feasible as cuOpt's `feasible_found`
 // would have it: the p-median start kept its point (#396), the network
-// start kept its tree, or the affine start kept
-// a point with no violated row within the domains (#387).  Reads the view
-// only; safe on any thread.
+// start kept its tree, or the affine start kept a point with no violated
+// row within the domains (#387).  The affine point is checked, at its
+// cost, only with `check_feasible` (a slot that `lane_substitutes`, the one
+// caller that reads it); without, it reports false.  Reads the view only;
+// safe on any thread.
 bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
                    const RowStructure& structure, uint32_t seed, std::vector<double>& start,
                    StartBudget& budget, LaneDomains* domains = nullptr,
-                   FjNetworkBasis* basis = nullptr);
+                   FjNetworkBasis* basis = nullptr, bool check_feasible = false);
 
 // The first start of lane-table slot `slot`, from `start`, the point its
 // slot resolved (empty: none).  `lane_ignores_point` decides: a slot that
@@ -671,7 +673,8 @@ bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
 // `basis` when given, and with `domains` for a slot that `lane_propagates`
 // (which ignores a point).
 // Rebuilds never call this (cuOpt's lanes never return to their start).
-// Returns `apply_persona`'s feasibility, false when it did not run.
+// Returns `apply_persona`'s feasibility, checked for a slot that
+// `lane_substitutes`, false when it did not run.
 bool apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
                       const RowStructure& structure, uint32_t seed, std::vector<double>& start,
                       StartBudget& budget, LaneDomains* domains = nullptr,

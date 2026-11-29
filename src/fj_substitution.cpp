@@ -235,9 +235,10 @@ bool merge_row(const std::vector<Term>& old, const EqualitySubstitution& sub, do
     return true;
 }
 
-// Every other row `sub.column` is in, rewritten; none when a rewritten side
-// or entry leaves the finite range or `kSubstitutionMaxCoef`, the fill
-// limit is passed, or the budget runs out.  `next_nnz` comes back as the
+// Every other row `sub.column` is in, rewritten; none when a rewritten
+// entry leaves the finite range or `kSubstitutionMaxCoef`, a rewritten
+// finite side leaves the finite range (cuOpt caps no side), the fill limit
+// is passed, or the budget runs out.  `next_nnz` comes back as the
 // rows' nonzeros after the rewrite.
 std::optional<std::vector<StagedRow>> Reducer::stage(HighsInt r, const EqualitySubstitution& sub,
                                                      int64_t& next_nnz) {
@@ -376,7 +377,22 @@ std::unique_ptr<EqualityReduction> Reducer::assemble() const {
     auto out = std::make_unique<EqualityReduction>();
     out->substitutions = substitutions_;
     std::vector<HighsInt> mapping(static_cast<size_t>(p_.ncol), -1);
+    // Each substitution eliminated one column.
+    const size_t ncol = static_cast<size_t>(p_.ncol) - substitutions_.size();
+    const auto nrow = static_cast<size_t>(p_.nrow);
+    const auto nnz = static_cast<size_t>(std::max<int64_t>(0, nnz_));
     std::vector<uint8_t> binary;
+    binary.reserve(ncol);
+    out->retained.reserve(ncol);
+    out->col_lower.reserve(ncol);
+    out->col_upper.reserve(ncol);
+    out->col_cost.reserve(ncol);
+    out->integrality.reserve(ncol);
+    out->ar_start.reserve(nrow + 1);
+    out->ar_index.reserve(nnz);
+    out->ar_value.reserve(nnz);
+    out->row_lower.reserve(nrow);
+    out->row_upper.reserve(nrow);
     for (HighsInt v = 0; v < p_.ncol; ++v) {
         if (eliminated_[v] != 0) {
             continue;

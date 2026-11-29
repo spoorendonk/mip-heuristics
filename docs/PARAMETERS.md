@@ -2716,7 +2716,8 @@ all-integer row and its side, so every lifted value stays integral; of the
 admissible columns, the one whose rewrite touches the fewest entries. Every
 other row holding it is rewritten, and the equality is kept as a row
 bounding the rest by the pivot's domain. A pivot is rejected when a
-rewritten entry or side is not finite or past `kSubstitutionMaxCoef`, or
+rewritten entry is not finite or past `kSubstitutionMaxCoef`, a rewritten
+side is not finite (cuOpt caps no side's magnitude), or
 the rows would pass the fill limit (`kSubstitutionFill`, or
 `kSubstitutionChainFill` on a cumulative-chain scheduling model). When a
 column was eliminated, the reduced model is propagated again (cuOpt's child

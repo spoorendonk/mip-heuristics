@@ -1,5 +1,6 @@
 #include "fj_personas.h"
 
+#include "fj_substitution.h"
 #include "heuristic_common.h"
 #include "heuristic_context.h"
 #include "structure.h"
@@ -1614,7 +1615,8 @@ bool apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem
     }
     const bool network = lane_runs_network(slot) && problem.nnz <= kPersonaNnzLimit &&
                          network_start_applies(structure);
-    return apply_persona(persona, network, problem, structure, seed, start, budget, domains, basis);
+    return apply_persona(persona, network, problem, structure, seed, start, budget, domains, basis,
+                         lane_substitutes(slot));
 }
 
 bool lp_rounded_start(const ProblemView& problem, std::span<const double> lp_x, Rng& rng,
@@ -1723,7 +1725,8 @@ void apply_construction_steps(FjPersona persona, const ProblemView& problem,
 
 bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
                    const RowStructure& structure, uint32_t seed, std::vector<double>& start,
-                   StartBudget& budget, LaneDomains* domains, FjNetworkBasis* basis) {
+                   StartBudget& budget, LaneDomains* domains, FjNetworkBasis* basis,
+                   bool check_feasible) {
     if (domains != nullptr) {
         *domains = LaneDomains{.lower = *problem.col_lower, .upper = *problem.col_upper};
     }
@@ -1777,8 +1780,9 @@ bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
         Rng rng = affine_rng(seed);
         // The affine start sets `feasible_found` only on a point with no
         // violated row within the domains, which a kept result need not be.
-        // An expired budget's count is partial, so it proves nothing.
-        return affine_equality_start(searched, rng, start, budget) &&
+        // An expired budget's count is partial, so it proves nothing.  Only
+        // a caller that reads it pays for the check.
+        return affine_equality_start(searched, rng, start, budget) && check_feasible &&
                count_violated_rows(searched, start, budget) == 0 && !budget.expired() &&
                within_domains(searched, start, budget);
     }

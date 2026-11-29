@@ -93,8 +93,9 @@ size_t substitution_effort_cap(const StartBudget& budget);
 // all-integer row and its side, so every lifted value stays integral — by
 // rewriting every other row it is in, the equality kept as a row bounding
 // the rest by the pivot's domain.  A pivot is rejected when a rewritten
-// entry or side is not finite or past `kSubstitutionMaxCoef`, or the rows
-// would exceed the fill limit.  Charged one unit per entry read or merged,
+// entry is not finite or past `kSubstitutionMaxCoef`, a rewritten side is
+// not finite (sides have no magnitude cap, as cuOpt's have none), or the
+// rows would exceed the fill limit.  Charged one unit per entry read or merged,
 // to `substitution_effort_cap` or the deadline, which stops it keeping the
 // pivots it made, as cuOpt's does.  Null when nothing was eliminated, an
 // emptied row is infeasible, a cost leaves the finite range, or nothing is

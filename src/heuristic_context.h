@@ -670,7 +670,9 @@ inline HeuristicBudget make_budget(size_t total, size_t num_workers, size_t stal
 //     has no worker to rebuild, so it reads no `worker_stale`.
 //   - for FJ under `budget.fj_stall_ends_run`, the worker retiring: its
 //     `effortSinceLastImprovement` crossing `budget.worker_stale`, or its
-//     spending `budget.per_worker`, ends the run instead of a rebuild;
+//     spending `budget.per_worker`, ends the run instead of a rebuild,
+//     except a substituted slot's worker whose rejected lift drops the
+//     slot's reduction (#387), which is rebuilt in the slot's own model;
 //   - for LocalMIP under `budget.local_mip_stall_ends_run`, likewise its
 //     worker retiring, with its patience counter also restarted by every
 //     10% cut in its violated rows.
