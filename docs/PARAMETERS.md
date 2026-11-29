@@ -2814,7 +2814,8 @@ of the slot, rebuilds included, searches it. The slot's first start re-runs
 the lane's on-worker starts on the reduced model (#392;
 `apply_reduced_lane_start`, as cuOpt's child copies the lane's policy into
 `cpufj_solve`), over the reduced model's own `detect_structure` (one unit
-per nonzero, skipped above `kPersonaNnzLimit`), in cuOpt's order: lane 8's
+per nonzero, skipped above `kPersonaNnzLimit` or once the start budget has
+seen the deadline pass), in cuOpt's order: lane 8's
 precedence start where `precedence_start_applies` on the reduced rows, then
 the propagation, then the network start on lanes 4 and 12 and the affine
 start on lane 4, each gated on the reduced model, all charged to the slot's

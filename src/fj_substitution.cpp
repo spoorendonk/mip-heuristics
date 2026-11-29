@@ -7,10 +7,9 @@
 //   (`substitution_effort_cap`), not cuOpt's clock.
 // - The reduced model is searched by the slot's workers, rebuilt ones too,
 //   where cuOpt's child climber is one search; a rebuilt worker's pool
-//   point is projected onto it (`project_start`).
-// - The reduced model's own on-worker starts (#392; cuOpt's child copies
-//   the lane's start flags) run on the slot's first worker only, as the
-//   lane's own starts do (`apply_reduced_lane_start`).
+//   point is projected onto it (`project_start`) and runs none of the
+//   lane's starts, which the first worker re-runs on the reduced model as
+//   cuOpt's child does (#392, `apply_reduced_lane_start`).
 
 #include "fj_substitution.h"
 

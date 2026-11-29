@@ -1959,8 +1959,9 @@ void apply_reduced_lane_start(size_t slot, const ProblemView& reduced, uint32_t 
                               std::vector<double>& start, StartBudget& budget,
                               LaneDomains& domains) {
     const size_t lane = lane_of(slot);
-    // The structure pass, as `fj::run`'s: within `kPersonaNnzLimit`, unless
-    // the start budget has seen the deadline pass, one unit per nonzero.
+    // The structure pass, one unit per nonzero, within `kPersonaNnzLimit` as
+    // `fj::run`'s, unless the start budget's last poll saw the deadline pass
+    // (`fj::run` polls the clock itself; the pass is bounded either way).
     const bool structured = reduced.nnz <= kPersonaNnzLimit && !budget.expired();
     RowStructure structure;
     if (structured) {
