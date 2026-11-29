@@ -213,35 +213,40 @@ public:
     }
 
     // Hands every held find to `on_accept`, in the order the pool took
-    // them.  With `wait` false a call returns at once while another releases;
-    // with it true it waits for that one.  On a thread with a HiGHS executor.
-    void release(bool wait) {
-        std::unique_lock release_lock(release_mutex_, std::defer_lock);
-        if (wait) {
-            release_lock.lock();
-        } else if (!release_lock.try_lock()) {
+    // them; returns at once while another call releases.  On a thread with
+    // a HiGHS executor.  A flag, not a mutex: a worker that picked up
+    // another slot's attempt inside `trySolution` would otherwise try to
+    // lock a mutex it holds.  A throw drops the rest of its batch, already
+    // counted in `accepted()`; it ends the dispatch anyway.
+    void release() {
+        if (releasing_flag_.exchange(true, std::memory_order_acquire)) {
             return;
         }
-        // Cleared first, so a release a throw cut short is not swapped back.
-        releasing_.clear();
-        {
-            const std::scoped_lock lock(held_mutex_);
-            releasing_.swap(held_);
+        try {
+            // Cleared first, so a batch a throw cut short is not swapped back.
+            releasing_.clear();
+            {
+                const std::scoped_lock lock(held_mutex_);
+                releasing_.swap(held_);
+            }
+            for (const SolutionSink::Held& find : releasing_) {
+                sink_.release(find);
+            }
+        } catch (...) {
+            releasing_flag_.store(false, std::memory_order_release);
+            throw;
         }
-        for (const SolutionSink::Held& find : releasing_) {
-            sink_.release(find);
-        }
+        releasing_flag_.store(false, std::memory_order_release);
     }
 
 private:
     SolutionSink& sink_;
-    // Serialises `release`, so finds go out in order; held first, then
-    // `held_mutex_`, never the other way.
-    std::mutex release_mutex_;
+    // Set while a call releases, so finds go out in order.
+    std::atomic<bool> releasing_flag_{false};
     std::mutex held_mutex_;
     std::vector<SolutionSink::Held> fresh_;      // the GPU thread's own
     std::vector<SolutionSink::Held> held_;       // guarded by `held_mutex_`
-    std::vector<SolutionSink::Held> releasing_;  // guarded by `release_mutex_`
+    std::vector<SolutionSink::Held> releasing_;  // guarded by `releasing_flag_`
 };
 
 struct Climb {
@@ -464,7 +469,7 @@ DispatchOutcome race(const ProblemView& problem, const HeuristicBudget& budget,
     // Asked on a CPU worker after its attempt, which has an executor: the
     // GPU's finds go to HiGHS from there.
     const std::function<bool()> found_elsewhere = [&gpu_found, &finds] {
-        finds.release(false);
+        finds.release();
         return gpu_found.exchange(false, std::memory_order_relaxed);
     };
     // Nothing the GPU thread throws ends the solve: like a CUDA error, it
@@ -492,10 +497,12 @@ DispatchOutcome race(const ProblemView& problem, const HeuristicBudget& budget,
     }
     stop.store(true, std::memory_order_relaxed);
     thread.join();
-    finds.release(true);
+    // Warned first, so a release that throws cannot swallow the warning.
     if (!climb.error.empty()) {
         warn_gpu_failure(exec.log_options, climb.raced, climb.error);
     }
+    // Every CPU worker has returned, so no other release is running.
+    finds.release();
     // Charged by the dispatcher, on this thread, with the CPU workers'.
     outcome.effort += climb.effort;
     outcome.gpu_steps = gpu_steps;
