@@ -127,7 +127,8 @@ public:
         std::int32_t climbers = 1;
         // `S`, the steps one CUDA graph replay takes.  A stop is seen at
         // the next step; the rest of its replay, and of the one queued
-        // behind it, only return (`request_stop`).
+        // behind it, are halted steps, each still a compaction pass over
+        // the columns (`request_stop`), so S sizes a stop's latency.
         std::int32_t steps_per_replay = 50;
         // Steps between two full LHS recomputations, which also rebuild
         // the violated set and clear the incremental drift.
@@ -255,7 +256,8 @@ public:
         kRunning,  // the launch is still on the device
         kDone,     // its steps are taken, a stop was seen, or every
                    // climber finished; the climber is idle
-        kFailed,   // a CUDA failure, in `error`; the climber is unusable
+        kFailed,   // a CUDA failure, in `error`: reported once, every
+                   // climber needs a new `seed`, and later polls say kDone
     };
     // Whether the last launch has ended.  Never blocks: it queries the
     // replays' events and enqueues the launch's next replays while it
@@ -266,10 +268,12 @@ public:
     // once.  A launch in flight takes at most about one more step: each
     // step's first kernel reads the flag from mapped host memory, which a
     // write reaches after the bus's latency, and halts the launch.  The
-    // rest of that replay and the one queued behind it run as no-ops, no
-    // later replay is enqueued, and `poll` reports kDone once they are
-    // done.  Every later launch is a no-op, for the rest of this climber's
-    // life (the race builds a new one after a restart); `run` ignores it.
+    // rest of that replay and the one queued behind it are halted steps,
+    // whose kernels return at once but whose compactions still pass over
+    // every climber's columns; no later replay is enqueued, and `poll`
+    // reports kDone once they are done, within two replays' time.  Every later launch is a no-op,
+    // for the rest of this climber's life (the race builds a new one after a restart); `run`
+    // ignores it.
     void request_stop();
 
     // Climber `climber`'s best feasible point since its `seed`, `ncol`

@@ -4006,8 +4006,9 @@ must move with them on a HiGHS bump.
   an event, and `poll` tops the stream up as they complete: one running
   and one queued, so the device does not idle between two polls. It bounds
   what a stop waits on: the rest of the replay the stop lands in and the
-  queued one, both no-ops past the step that reads it, and the race's
-  stop latency grows by a replay per extra slot. Moves no result: a launch
+  queued one, halted steps past the step that reads it (each still a
+  compaction pass over the columns), and the race's stop latency grows by
+  a replay per extra slot. Moves no result: a launch
   takes the steps `run` takes, bit for bit.
 
 ### `kGridRelatedSliceCells` — gathered cells per slice of the grid table build

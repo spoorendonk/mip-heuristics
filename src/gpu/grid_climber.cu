@@ -2,6 +2,7 @@
 #include "grid_internal.cuh"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -1053,7 +1054,10 @@ __global__ void charge_seed(GridModelView m, Climbers c, std::int32_t k) {
 // `request_stop`'s flag reads set; else counts the step as begun.  A host
 // write to the mapped flag reaches a device read after the bus's write
 // latency (microseconds); nothing orders it against the step, and nothing
-// needs to: a stop seen one step later costs one step.
+// needs to: a stop seen one step later costs one step.  A halted step is
+// not free: every kernel returns at once, but each climber's compaction
+// (`cub::DeviceSelect`, which a graph cannot skip on device state) still
+// passes over its columns, its predicate refusing each.
 __global__ void begin_step(Climbers c, bool listen) {
     Control& ctl = *c.control;
     if (ctl.halt != 0 || ctl.taken >= ctl.budget || (listen && *c.stop != 0)) {
@@ -1398,8 +1402,10 @@ struct GridClimber::Impl {
                                                                               Gate::kStep);
         // The periodic recompute, launched every step and skipped on the
         // device unless due: grids capped at `kRefreshBlocks`, since every
-        // kernel strides and most steps only return.  With no rows the
-        // violated count stays the 0 a `seed` set.
+        // kernel strides and most steps only return.  The graph cannot
+        // leave them out (a climber's phase is its own), so every step pays
+        // four launches that only return; #322 prices that against the
+        // step.  With no rows the violated count stays the 0 a `seed` set.
         if (m.nrow > 0) {
             recompute_lhs<<<dim3(std::min(grid_for((m.nrow + kWarps - 1) / kWarps), kRefreshBlocks),
                                  cl),
@@ -1419,7 +1425,10 @@ struct GridClimber::Impl {
     // this thread's capture mode only, so another thread's CUDA calls (a
     // CPU worker's PDLP) are not refused meanwhile.  Kernel arguments are
     // baked in: everything a step reads that changes between launches is in
-    // device memory (`Control`).
+    // device memory (`Control`).  The graph holds about
+    // `steps_per_replay x (climbers + 16)` nodes, outside `create`'s fit
+    // check: a graph too large to instantiate fails the first `launch`,
+    // which #327's many-climber mode avoids by batching the compaction.
     bool capture(std::string& error) {
         const char* what = "grid climber: graph capture";
         if (!ok(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), what, error)) {
@@ -1437,8 +1446,13 @@ struct GridClimber::Impl {
             }
             return false;
         }
+        if (!ok(cudaGraphInstantiate(&exec, g, 0), what, error)) {
+            cudaGraphDestroy(g);
+            exec = nullptr;
+            return false;
+        }
         graph = g;
-        return ok(cudaGraphInstantiate(&exec, graph, 0), what, error);
+        return true;
     }
 
     // Enqueues replays, each followed by its report and its event, until

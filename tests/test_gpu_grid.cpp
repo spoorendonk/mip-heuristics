@@ -934,7 +934,8 @@ TEST_CASE("gpu_fj: a grid climber's launch takes the steps run takes, bit for bi
 
 // On a climber that never finishes, a launch takes exactly its budget, a
 // stop ends a launch of no practical budget within the two replays in
-// flight, and every later launch is a no-op; `run` ignores the stop.
+// flight (the next case shows the device's part), and every later launch
+// is a no-op; `run` ignores the stop.
 // Everything but `poll` is refused while a launch runs.
 TEST_CASE("gpu_fj: a grid climber's launch takes its budget and ends on a stop", "[gpu]") {
     Highs highs;
@@ -1011,13 +1012,46 @@ TEST_CASE("gpu_fj: a grid climber's launch takes its budget and ends on a stop",
     require_state(seen, a, d, st, st.weight_left, st.weight_right, false);
 }
 
+// The device reads the stop: a stop the host alone saw would let both
+// replays `launch` enqueued run in full, exactly 2 S steps on a climber
+// that never finishes.  With S large (a replay takes about 0.1 s on
+// gesa2), a stop requested as `launch` returns halts the device part way:
+// the bound is one-sided, as only a stall of the host thread for the
+// replays' whole length could push the count up to it.
+TEST_CASE("gpu_fj: a grid climber's stop halts the device part way through a replay", "[gpu]") {
+    Highs highs;
+    gpu_test::read(highs, "gesa2.mps");
+    add_unsatisfiable_row(highs);
+    const Setup s(highs.getLp(), highs.getOptions().log_options);
+    const gpu_fj::GridHostModel host(s.problem);
+    const gpu_fj::GridModelData d = host.data();
+    GridClimber::Options options = never_finishing();
+    options.steps_per_replay = 2000;
+    const auto per = static_cast<std::uint64_t>(options.steps_per_replay);
+    const auto model = build_model(d, options);
+    std::string error;
+    auto climber = GridClimber::create(*model, options, error);
+    INFO(error);
+    REQUIRE(climber != nullptr);
+    REQUIRE(climber->seed(0, gpu_test::interior_start(d), 3, false, error));
+    REQUIRE(climber->launch(std::numeric_limits<std::uint64_t>::max(), error));
+    climber->request_stop();
+    REQUIRE(finish(*climber, error) == GridClimber::Poll::kDone);
+    const std::uint64_t stopped = steps_of(*climber, 0);
+    INFO("steps " << stopped);
+    REQUIRE(stopped < 2 * per);
+}
+
 // A model past every grid the step caps at `kRefreshBlocks` (1024) blocks
 // of 256 threads: more columns than those threads, for the periodic
 // refresh, more rows than their warps, for the periodic recompute, and
 // more nonzeros than either.  Row r covers every column j with
 // j % kRows == r, and one more row no binary satisfies keeps the climber
 // unfinished, so a launch takes its whole budget; the step that ends it
-// is a periodic recompute, after which every candidate must match.
+// is a periodic recompute, after which every candidate must match.  On 0/1
+// coefficients the incremental LHS is exact, so this checks the capped
+// periodic refresh and the step count; a row the capped recompute skipped
+// would not show.
 TEST_CASE("gpu_fj: a grid climber's launch steps a model past its capped grids", "[gpu]") {
     constexpr std::int32_t kRows = 9000;
     constexpr std::int32_t kCols = 30 * kRows;
