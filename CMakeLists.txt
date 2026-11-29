@@ -274,6 +274,8 @@ if(MIP_HEURISTICS_CUDA)
         src/gpu/device_internal.cuh
         src/gpu/device_model.cu
         src/gpu/device_model.h
+        src/gpu/grid_climber.cu
+        src/gpu/grid_climber.h
     )
     set_target_properties(mip_heuristics_gpu PROPERTIES
         CUDA_ARCHITECTURES "${MIP_HEURISTICS_CUDA_ARCHITECTURES}"

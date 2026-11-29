@@ -16,6 +16,7 @@
 #include "fj_worker.h"
 #include "gpu/climber.h"
 #include "gpu/device_model.h"
+#include "gpu/grid_climber.h"
 #include "parallel/HighsParallel.h"
 
 #include <algorithm>
@@ -1037,6 +1038,16 @@ TEST_CASE("gpu_fj: a batch is refused when it does not fit, or is misused", "[gp
     require_ok(batch->run(~std::uint64_t{0}, chunks, error), error);
     gpu_fj::Climber::State state;
     REQUIRE_FALSE(batch->read(-1, state, error));
+}
+
+// #317: the grid climber's fit is the design note's formula on #315, the
+// model once and each climber on top, before any upload.
+TEST_CASE("gpu_fj: the grid climber's device bytes are the model plus each climber", "[gpu]") {
+    gpu_fj::GridClimber::Options options;
+    // n = 10, m = 20, z = 100: model 4850 + 400 + 580, climber 2800 + 660 + 1400.
+    CHECK(gpu_fj::GridClimber::device_bytes(10, 20, 100, options) == 5830 + 4860);
+    options.climbers = 3;
+    CHECK(gpu_fj::GridClimber::device_bytes(10, 20, 100, options) == 5830 + (3 * 4860));
 }
 
 namespace {

@@ -1,0 +1,226 @@
+#pragma once
+
+// The grid climber (#315): feasibility-jump climbers that each use the
+// whole GPU, scoring every admissible candidate move of a step in parallel
+// and taking the best, after NVIDIA cuOpt's GPU FJ (technique only, no code
+// copied).  This header is the climber's interface with the race that
+// drives it (#311, #340).  The design note on #315 has the step's kernels,
+// the device memory formula, the effort unit and the threshold the climber
+// is measured against.  Like `climber.h` it names no CUDA type, and every
+// call reports a CUDA failure through `error` and returns false (or null).
+//
+// **A stub until the kernels land (#318, #320, #322).**  Only
+// `device_bytes`, `create` and the destructor are defined, and `create`
+// refuses every model with `kGridNotImplemented`.  No run reaches it yet:
+// `mip_heuristic_fj_gpu_grid` is registered but read by nothing.
+//
+// What the race provides (#311, #340):
+//   - **The fit, decided first.**  `device_bytes` before the model's upload,
+//     so a model that cannot fit is never uploaded.
+//   - **One owning host thread.**  Every call but `request_stop` comes from
+//     the thread that called `create`, which also destroys the climber.
+//     The climber starts no thread of its own.  The race relays its owner's
+//     stop to `request_stop` from the owning thread, so a stop lands within
+//     one poll interval plus one replay.
+//   - **The model's lifetime.**  `GridModel` (#318) is built from one
+//     presolved model's `ProblemView` and outlives every climber on it.
+//     The climber reads no `ProblemView` and no `mipdata`.  A restart
+//     changes the presolved model, so the race destroys the climber, then
+//     the model, once the owner has joined it at the top of
+//     `performRestart`, and builds both again from the new view when the
+//     slots resume (`long_lived_owner.h`).
+//   - **Start points.**  `seed` takes `ncol` finite values within the
+//     model's bounds, integer columns integral: the race's `RestartSource`
+//     over the epoch's pool, through `take_restart`.
+//   - **A queue for improvements.**  A climber keeps its best feasible
+//     point on the device.  The race reads it (`read_best`) when
+//     `stats().improvements` has grown and offers it through the epoch's
+//     sink, as FJ, in a slot past the CPU workers'.
+//   - **The incumbent objective.**  `set_target_objective` whenever the
+//     pool's best improves, from B&B or from any heuristic, and again on
+//     the climber built after a restart, in the new presolved model's
+//     objective space.
+//   - **Polling with sleeps.**  The race sleeps between `poll`s and sizes a
+//     launch to a few replays; `poll` and `stats` never synchronize.
+
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace gpu_fj {
+
+// The grid climber's device model (#318): one constraint per row with its
+// `[lo, hi]`, CSR and CSC, row bounds and coefficient reciprocals per
+// column-wise cell, the binary and integer masks, and the related-variable
+// table when it fits.
+class GridModel;
+
+// `create`'s error while the climber is a stub.
+inline constexpr const char* kGridNotImplemented =
+    "grid climber: not implemented yet (#318, #320, #322)";
+
+class GridClimber {
+public:
+    // The climber's settings.  The defaults are cuOpt's code defaults
+    // (v26.08), named in the design note on #315.
+    struct Options {
+        // `C`, the climbers that share the model and step together.  1 is
+        // cuOpt's design; more is #327's many-climber mode.
+        std::int32_t climbers = 1;
+        // `S`, the steps one CUDA graph replay takes: the most a stop
+        // waits, in steps.
+        std::int32_t steps_per_replay = 50;
+        // Steps between two full LHS recomputations, which also rebuild
+        // the violated set and clear the incremental drift.
+        std::int32_t lhs_refresh_period = 500;
+        // The most admissible candidates one selection scans, from a
+        // random offset.
+        std::int32_t max_scanned_candidates = 200000;
+        // The chance a selection takes a uniformly random admissible
+        // candidate instead of the best.
+        double random_pick_probability = 0.04;
+        // A move's tabu tenure is drawn from `[min, max)` steps.
+        std::int32_t tabu_tenure_min = 3;
+        std::int32_t tabu_tenure_max = 13;
+        // A move of less than this fraction of the column's range is a
+        // small move, and small moves are filtered for the next
+        // `small_move_tabu_tenure` steps.
+        double small_move_tabu_threshold = 1e-6;
+        std::int32_t small_move_tabu_tenure = 4;
+        // The chance a local minimum smooths the weights instead of
+        // bumping them.
+        double weight_smoothing_probability = 0.0003;
+        // Every row's left and right weight after a reset.
+        std::int32_t initial_weight = 10;
+        // A climber is finished once it passes this many local minima
+        // without improving its best; the race then seeds it again.
+        std::int64_t minima_for_exit = 7000;
+        // Whether the objective enters the score; off is cuOpt's
+        // `feasibility_run`.
+        bool objective = true;
+    };
+
+    // The device bytes a model of `ncol` columns, `nrow` rows and `nnz`
+    // nonzeros needs, with `options.climbers` climbers on it, the
+    // related-variable table left out: the design note's formula on #315,
+    // about 92 bytes per nonzero at one climber.  No CUDA call.  The table
+    // is capped by what the free memory leaves past this and a margin.
+    [[nodiscard]] static std::uint64_t device_bytes(std::int64_t ncol, std::int64_t nrow,
+                                                    std::int64_t nnz, const Options& options);
+
+    // `options.climbers` climbers on `model`, which must outlive them.
+    // The device memory they need is checked against the free memory
+    // first, and a climber that does not fit is refused: null, with `error`
+    // set.  Every climber needs a `seed` before the first `launch`.
+    static std::unique_ptr<GridClimber> create(const GridModel& model, const Options& options,
+                                               std::string& error);
+    ~GridClimber();
+    GridClimber(const GridClimber&) = delete;
+    GridClimber& operator=(const GridClimber&) = delete;
+    GridClimber(GridClimber&&) = delete;
+    GridClimber& operator=(GridClimber&&) = delete;
+
+    [[nodiscard]] std::int32_t count() const;
+
+    // Climber `climber` starts again from `point` with its random stream
+    // seeded by `seed`: its LHS, violated set, candidates, tabu and best
+    // point are rebuilt and its `stats` restart.  With `keep_weights` its
+    // row and objective weights stay as the last run left them (#320);
+    // without, every weight is `initial_weight` and the objective weight
+    // 0.  Not while a launch runs.
+    [[nodiscard]] bool seed(std::int32_t climber, std::span<const double> point, std::uint64_t seed,
+                            bool keep_weights, std::string& error);
+
+    // The best objective known anywhere, in the model's space (no offset).
+    // Each climber's own target becomes `min(target, objective − 1e-4)`, so
+    // its scoring, breakthrough moves and smoothing read one quantity and
+    // `Stats::improvements` counts points that beat everything known.
+    // Beyond cuOpt, whose FJ aims only below its own best minus 1e-4.
+    // +inf means none.  Every climber takes it at the next `launch`; a
+    // launch in flight keeps the one it started with.
+    void set_target_objective(double objective);
+
+    // Starts every climber on up to `max_steps` more steps and returns at
+    // once, the device working on (whole replays of `steps_per_replay`; a
+    // budget reached mid-replay turns the rest into no-ops).  It enqueues
+    // the copy of every climber's `Stats` into pinned host memory ahead of
+    // the event `poll` queries, so `stats` after kDone does no sync.  A
+    // finished climber takes no step, and a launch with every climber
+    // finished succeeds as a no-op.  False, with `error` set, when a launch
+    // is already running, a climber has had no `seed`, or on a CUDA failure.
+    [[nodiscard]] bool launch(std::uint64_t max_steps, std::string& error);
+
+    enum class Poll : std::uint8_t {
+        kRunning,  // the launch is still on the device
+        kDone,     // its steps are taken, a stop was seen, or every
+                   // climber finished; the climber is idle
+        kFailed,   // a CUDA failure, in `error`; the climber is unusable
+    };
+    // Whether the last launch has ended.  Never blocks.  kDone also when no
+    // launch was made.
+    [[nodiscard]] Poll poll(std::string& error);
+
+    // Any thread, any time before the destructor starts, and more than
+    // once: a launch in flight ends within one replay, as every later one
+    // does at once, for the rest of this climber's life (the race builds a
+    // new one after a restart).
+    void request_stop();
+
+    // Climber `climber`'s best feasible point since its `seed`, `ncol`
+    // values; empty while there is none.  Copied off the device only here.
+    // Not while a launch runs.
+    [[nodiscard]] bool read_best(std::int32_t climber, std::vector<double>& x,
+                                 std::string& error) const;
+
+    struct Stats {
+        // Steps taken since the `seed`: moves applied and local minima
+        // handled alike.
+        std::uint64_t steps = 0;
+        // Upstream-equivalent effort since the `seed`, the seed's own
+        // charge included: the cells HiGHS's FJ would charge its
+        // `totalEffort` for the same steps (#317's unit, the design note on
+        // #315).
+        std::uint64_t effort = 0;
+        std::uint64_t minima = 0;
+        std::uint64_t minima_since_improvement = 0;
+        // New best feasible points since the `seed`.
+        std::uint64_t improvements = 0;
+        // The best feasible point's objective, +inf while there is none.
+        double best_objective = std::numeric_limits<double>::infinity();
+        // Rows the current point violates.
+        std::int64_t violated_rows = 0;
+        // The fewest rows any point since the `seed` violated: an
+        // infeasible run's quality (#325).
+        std::int64_t min_violated_rows = 0;
+        // Past `minima_for_exit` minima without an improvement: every later
+        // launch skips it until its next `seed`.
+        bool finished = false;
+    };
+    // Climber `climber`'s counters, as of the end of the last launch.  Not
+    // while a launch runs.
+    [[nodiscard]] bool stats(std::int32_t climber, Stats& out, std::string& error) const;
+
+    // A climber's weights: each row's left (lower side) and right (upper
+    // side) weight, integers, and the objective weight.  The export seeds
+    // CPU FJ lanes (#312) with cuOpt's defaults: each row's larger weight on
+    // both of its sides.
+    struct Weights {
+        std::vector<std::int32_t> left;
+        std::vector<std::int32_t> right;
+        std::int32_t objective = 0;
+    };
+    // Not while a launch runs.  `import_weights` takes one entry per model
+    // row in each vector, the values at least 0.
+    [[nodiscard]] bool export_weights(std::int32_t climber, Weights& out, std::string& error) const;
+    [[nodiscard]] bool import_weights(std::int32_t climber, const Weights& in, std::string& error);
+
+private:
+    struct Impl;
+    explicit GridClimber(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace gpu_fj

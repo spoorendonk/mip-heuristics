@@ -272,6 +272,10 @@ TEST_CASE("Options: fj_gpu is off by default and a CPU build runs FJ on the CPU"
     bool fj_gpu = true;
     REQUIRE(defaults.getOptionValue("mip_heuristic_fj_gpu", fj_gpu) == HighsStatus::kOk);
     REQUIRE_FALSE(fj_gpu);
+    // Registered in every tree, off, and read by nothing yet (#317).
+    bool fj_gpu_grid = true;
+    REQUIRE(defaults.getOptionValue("mip_heuristic_fj_gpu_grid", fj_gpu_grid) == HighsStatus::kOk);
+    REQUIRE_FALSE(fj_gpu_grid);
 
     // `build_bare_mipsolver`'s precondition; a no-op once started.
     highs::parallel::initialize_scheduler();

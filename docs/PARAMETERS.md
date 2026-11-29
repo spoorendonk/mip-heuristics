@@ -15,7 +15,7 @@ For the runtime options a user actually sets (the eight
 `mip_heuristic_<name>_effort` budgets, the six
 `mip_heuristic_<name>_patience` gates, `mip_heuristic_presolve_only`,
 `mip_heuristic_skip_submip_chain`, the three rebuild restart options, FJ's
-four switches, `mip_heuristic_scylla_cuopt_pump` and upstream's own
+switches, `mip_heuristic_scylla_cuopt_pump` and upstream's own
 `mip_heuristic_effort`),
 see the closing section of this file
 and `README.md`. **Heuristic selection is those effort options and nothing
@@ -3440,6 +3440,16 @@ must move with them on a HiGHS bump.
   solve and runs FJ on the CPU only. `docs/ARCHITECTURE.md`, fj, has the
   race and its threading; `docs/RUNTIME.md`, the warnings and `gpu_steps`.
 
+### `mip_heuristic_fj_gpu_grid` — the grid climber (not yet functional)
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `false` — registered in every tree, off, and **read by
+  nothing yet** (#317): setting it changes no run.
+- **Meaning**: Reserved to make `mip_heuristic_fj_gpu` race one cuOpt-style
+  grid climber (`gpu_fj::GridClimber`, `src/gpu/grid_climber.h`, epic
+  #315) in place of today's batch, once the climber's kernels exist. Its
+  design note, memory formula, effort unit and threshold are on #315.
+
 ### `kStepThreads` — threads per climber block
 
 - **File**: `src/gpu/climber.cu`
@@ -3780,7 +3790,8 @@ The custom patch-added options, all registered in `apply_patch.cmake`:
 - the rebuild restart options: `mip_heuristic_fj_restart`,
   `mip_heuristic_local_mip_restart`, `mip_heuristic_local_mip_restart_weights`;
 - FJ's switches: `mip_heuristic_fj_personas`, `mip_heuristic_fj_lp_persona`
-  (read by `fpr_lp`), `mip_heuristic_fj_exchange`, `mip_heuristic_fj_gpu`;
+  (read by `fpr_lp`), `mip_heuristic_fj_exchange`, `mip_heuristic_fj_gpu`,
+  `mip_heuristic_fj_gpu_grid` (not yet functional);
 - `mip_heuristic_scylla_cuopt_pump`;
 - `mip_heuristic_presolve_only` and `mip_heuristic_skip_submip_chain`.
 
