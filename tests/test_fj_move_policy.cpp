@@ -380,7 +380,7 @@ TEST_CASE("move policy: the lane table is cuOpt's", "[core][fj_move_policy]") {
         // cuOpt's `perturb_interval` draw (#382).
         CHECK(p.perturb_interval >= 10);
         CHECK(p.perturb_interval < 2001);
-        // cuOpt's pair lift, on every lane (#398).
+        // cuOpt's pair lift, on every lane but 0 (#398).
         CHECK(p.pair_lift);
         // The slot's lane is what counts, and the draw is the seed's.
         CHECK(lane_move_policy(lane + kLanePeriod, false, kSeed) == p);

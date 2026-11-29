@@ -1558,7 +1558,7 @@ FjMovePolicy lane_move_policy(size_t slot, bool extreme_hub, uint64_t base_seed)
     p.nnz_samples = draw(kLaneNnzSamples);
     // cuOpt's `perturb_interval` (#382), before lanes 11 and 12 redraw.
     p.perturb_interval = draw(kLanePerturbInterval);
-    // cuOpt's pair lift (#398) runs on every lane.
+    // cuOpt's pair lift (#398), on every lane but 0, as every move policy.
     p.pair_lift = true;
     const auto take_sizes = [&](const FjMovePolicy& fixed) {
         p.violated_samples = fixed.violated_samples;

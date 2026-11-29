@@ -3324,17 +3324,15 @@ if(_fj_pl_found EQUAL -1)
     }
 ]=])
     set(_fj_pl_reserve_new [=[
-    if (policy.perturbInterval > 0) {
-      bestAssignment.reserve(nVars);
+    if (policy.perturbInterval > 0) bestAssignment.reserve(nVars);
+    // mip-heuristics (#398): the pair lift draws objective columns too, and
+    // shares the exchange's row scratch, all zero between calls.
+    if (policy.perturbInterval > 0 || policy.pairLift)
       objectiveVars.reserve(nVars);
-    }
-    // mip-heuristics (#398): the pair lift's row scratch, all zero between
-    // calls.
     if (policy.pairLift) {
-      objectiveVars.reserve(nVars);
-      pairLhsDelta.assign(problem.constraints.size(), 0.0);
-      pairRowMark.assign(problem.constraints.size(), 0);
-      pairTouched.reserve(problem.constraints.size());
+      exchangeLhsDelta.assign(problem.constraints.size(), 0.0);
+      exchangeRowMark.assign(problem.constraints.size(), 0);
+      exchangeTouched.reserve(problem.constraints.size());
     }
 ]=])
     set(_fj_pl_clear_old [=[
@@ -3398,16 +3396,15 @@ if(_fj_pl_found EQUAL -1)
   // `doVariableMove` tail, shared with the exchange (#218).
 ]=])
     set(_fj_pl_impl_new [=[
-  // mip-heuristics (#398): cuOpt's `two_opt_candidates`; the pair lift's
-  // scratch, sized once by `setMovePolicy`; and its count.
+  // mip-heuristics (#398): cuOpt's `two_opt_candidates`, and the pair
+  // lifts applied.
   static constexpr size_t kPairLiftCandidates = 32;
-  std::vector<double> pairLhsDelta;
-  std::vector<uint8_t> pairRowMark;
-  std::vector<uint32_t> pairTouched;
   size_t nPairLifts = 0;
 
+  // No objective column, no pair to draw.
   bool pairLiftDue() const {
-    return movePolicy.pairLift && problem.violatedConstraints.empty();
+    return movePolicy.pairLift && problem.violatedConstraints.empty() &&
+           !objectiveVars.empty();
   }
 
   // cuOpt's `h_is_binary_variable`.
@@ -3446,7 +3443,7 @@ if(_fj_pl_found EQUAL -1)
 
   // cuOpt's `paired_flip_keeps_feasible`: no row of either column is
   // violated after both move.  A shared row's two deltas are summed first,
-  // in a dense per-row scratch with a touched list.
+  // in the exchange's dense per-row scratch and touched list.
   bool pairKeepsFeasible(uint32_t first, double firstDelta, uint32_t second,
                          double secondDelta) {
     const std::pair<uint32_t, double> sides[2] = {{first, firstDelta},
@@ -3455,23 +3452,23 @@ if(_fj_pl_found EQUAL -1)
       const std::vector<IdxCoeff>& coeffs = problem.vars[side.first].coeffs;
       totalEffort += coeffs.size();
       for (const IdxCoeff& cell : coeffs) {
-        if (!pairRowMark[cell.idx]) {
-          pairRowMark[cell.idx] = 1;
-          pairTouched.push_back(cell.idx);
+        if (!exchangeRowMark[cell.idx]) {
+          exchangeRowMark[cell.idx] = 1;
+          exchangeTouched.push_back(cell.idx);
         }
-        pairLhsDelta[cell.idx] += cell.coeff * side.second;
+        exchangeLhsDelta[cell.idx] += cell.coeff * side.second;
       }
     }
     bool feasible = true;
-    for (const uint32_t cIdx : pairTouched) {
+    for (const uint32_t cIdx : exchangeTouched) {
       Constraint& c = problem.constraints[cIdx];
-      if (c.score(c.incumbentLhs + pairLhsDelta[cIdx]) <
+      if (c.score(c.incumbentLhs + exchangeLhsDelta[cIdx]) <
           -problem.rowTolerance())
         feasible = false;
-      pairLhsDelta[cIdx] = 0.0;
-      pairRowMark[cIdx] = 0;
+      exchangeLhsDelta[cIdx] = 0.0;
+      exchangeRowMark[cIdx] = 0;
     }
-    pairTouched.clear();
+    exchangeTouched.clear();
     return feasible;
   }
 
@@ -3482,10 +3479,10 @@ if(_fj_pl_found EQUAL -1)
   // partner is a binary of that row, not tabu, whose flip with it improves
   // the objective and keeps every row feasible.  The largest objective gain
   // wins, the first found on a tie; the score is the gain alone, as
-  // cuOpt's.
+  // cuOpt's.  A flip lands on 0 or 1 exactly, from a kept start's value
+  // within tolerance of either.
   bool tryPairLift() {
     const size_t nObj = objectiveVars.size();
-    if (nObj == 0) return false;
     const size_t maxDraws = kPairLiftCandidates;
     const size_t draws = std::min(nObj, maxDraws);
     uint32_t first = UINT_MAX;
@@ -3498,9 +3495,10 @@ if(_fj_pl_found EQUAL -1)
       if (!isBinaryVar(v1)) continue;
       const double x1 = problem.incumbentAssignment[v1];
       const double c1 = problem.vars[v1].objectiveCoeff;
-      const double d1 = std::round(1.0 - 2.0 * x1);
+      const double t1 = x1 < 0.5 ? 1.0 : 0.0;
+      const double d1 = t1 - x1;
       if (d1 * c1 >= 0.0) continue;
-      if (tabuForbids(v1, x1 + d1, false)) continue;
+      if (tabuForbids(v1, t1, false)) continue;
       uint32_t broken = UINT_MAX;
       if (rowsBroken(v1, d1, &broken) != 1) continue;
       const std::vector<IdxCoeff>& row = problem.constraints[broken].coeffs;
@@ -3509,17 +3507,18 @@ if(_fj_pl_found EQUAL -1)
         const uint32_t v2 = cell.idx;
         if (v2 == v1 || !isBinaryVar(v2)) continue;
         const double x2 = problem.incumbentAssignment[v2];
-        const double d2 = std::round(1.0 - 2.0 * x2);
+        const double t2 = x2 < 0.5 ? 1.0 : 0.0;
+        const double d2 = t2 - x2;
         const double combined = d1 * c1 + d2 * problem.vars[v2].objectiveCoeff;
         if (combined >= 0.0) continue;
-        if (tabuForbids(v2, x2 + d2, false)) continue;
+        if (tabuForbids(v2, t2, false)) continue;
         if (!pairKeepsFeasible(v1, d1, v2, d2)) continue;
         if (-combined > bestGain) {
           bestGain = -combined;
           first = v1;
           second = v2;
-          firstValue = x1 + d1;
-          secondValue = x2 + d2;
+          firstValue = t1;
+          secondValue = t2;
         }
       }
     }
