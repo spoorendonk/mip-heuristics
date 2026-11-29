@@ -1018,18 +1018,12 @@ std::int32_t default_climbers(std::string& error) {
 bool create_context(std::string& error) {
     // `cudaSetDeviceFlags` initializes an uninitialized device with the
     // flags; `cudaFree(nullptr)` makes sure the context exists either way.
-    // A context already live in the process (another library's, or a
-    // caller's) refuses new flags with `cudaErrorSetOnActiveProcess`: it
-    // keeps its own scheduling, which costs a spinning wait at worst, so
-    // that is no failure (#409).  `cudaGetLastError` clears it, or the next
-    // launch check would report it.
-    const cudaError_t flags = cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
-    if (flags == cudaErrorSetOnActiveProcess) {
-        static_cast<void>(cudaGetLastError());
-    } else if (!ok(flags, "create_context", error)) {
-        return false;
-    }
-    return ok(cudaFree(nullptr), "create_context", error);
+    // On a device already initialized the runtime overwrites the flags and
+    // succeeds (#409); `cudaErrorSetOnActiveProcess` comes only from a
+    // driver-API context current on the calling thread, which the warm-up's
+    // own thread never has.
+    return ok(cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync), "create_context", error) &&
+           ok(cudaFree(nullptr), "create_context", error);
 }
 
 struct Climber::Impl {
@@ -1248,7 +1242,10 @@ bool Climber::init(std::int32_t k, std::span<const double> start, std::uint64_t 
 
 bool Climber::reset_moves(std::int32_t k, double objective_weight, std::string& error) {
     return impl_->valid(k, "reset_moves", error) &&
-           impl_->set_objective_weight(k, objective_weight, error) && impl_->reset_moves(k, error);
+           impl_->set_objective_weight(k, objective_weight, error) &&
+           impl_->reset_moves(k, error) &&
+           // As `init`'s (#409): its kernels' faults are its own.
+           ok(cudaStreamSynchronize(nullptr), "reset_moves: sync", error);
 }
 
 bool Climber::run(std::uint64_t max_steps, std::span<Chunk> chunks, std::string& error) {
