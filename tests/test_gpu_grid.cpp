@@ -1016,6 +1016,7 @@ TEST_CASE("gpu_fj: a grid climber's load-balanced refresh takes the block path's
         REQUIRE(block != nullptr);
         options.load_balance = true;
         auto balanced = GridClimber::create(*model, options, error);
+        INFO(error);
         REQUIRE(balanced != nullptr);
         const auto compare = [&] {
             for (std::int32_t k = 0; k < 2; ++k) {

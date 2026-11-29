@@ -94,7 +94,7 @@ constexpr std::int64_t kNoScore = GridClimber::State::kNoMove;
 // grid-strides over its range.
 constexpr int kStepBlocks = 64;
 // Blocks per climber in a step's candidate refresh, a column per block at
-// a time.
+// a time (load-balanced: a column or a 32-cell slice per warp).
 constexpr int kRefreshBlocks = 1024;
 // The admissible candidates upstream's `selectScalarVariable` samples, the
 // share of a scan's own pick in its effort (the design note, section 9).
@@ -1856,8 +1856,9 @@ struct GridClimber::Impl {
         // at `kRefreshBlocks`, since both stride and most steps only return
         // (`mark_all`'s, a bitmap word per thread, is small).  The graph cannot
         // leave them out (a climber's phase is its own), so every step pays
-        // four launches that only return; #322 prices that against the
-        // step.  With no rows the violated count stays the 0 a `seed` set.
+        // four launches that only return (eight load-balanced, whose refresh
+        // is five); #322 prices that against the step.  With no rows the
+        // violated count stays the 0 a `seed` set.
         if (m.nrow > 0) {
             recompute_lhs<<<dim3(std::min(grid_for((m.nrow + kWarps - 1) / kWarps), kRefreshBlocks),
                                  cl),
@@ -1881,8 +1882,9 @@ struct GridClimber::Impl {
     // device memory (`Control`).  The graph holds about
     // `steps_per_replay x (2 climbers + 15)` nodes (a compaction is at
     // least two; 23 for the 15 load-balanced, whose two refreshes are five
-    // kernels each, the flips' on a branch), outside `create`'s fit check: a graph too large to
-    // instantiate fails the first `launch`, which leaves the climbers as
+    // kernels each, the flips' on a branch), outside `create`'s fit check:
+    // a graph too large to instantiate fails the first `launch`, which
+    // leaves the climbers as
     // they were, and #327's many-climber mode batches the compaction.
     bool capture(std::string& error) {
         const char* what = "grid climber: graph capture";
