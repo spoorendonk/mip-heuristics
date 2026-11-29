@@ -16,9 +16,11 @@
 #include "Highs.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -930,6 +932,126 @@ TEST_CASE("gpu_fj: a grid climber's launch takes the steps run takes, bit for bi
         }
     }
     REQUIRE(unfinished > 0);
+}
+
+namespace {
+
+// Adds three columns in every row, a binary, a general integer and a
+// continuous one, each coefficient one of five values so that the MTM
+// values repeat within a 32-cell slice and differ across it.
+void add_dense_columns(Highs& highs) {
+    const auto nrow = static_cast<std::int32_t>(highs.getLp().num_row_);
+    std::vector<HighsInt> index(static_cast<std::size_t>(nrow));
+    std::vector<double> value(static_cast<std::size_t>(nrow));
+    for (std::int32_t r = 0; r < nrow; ++r) {
+        index[r] = r;
+        value[r] = (r % 2 == 0 ? 1.0 : -1.0) * (1.0 + (r % 5));
+    }
+    const std::array<std::pair<double, double>, 3> bounds = {
+        {{0.0, 1.0}, {0.0, 50.0}, {-20.0, 20.0}}};
+    for (const auto& [lo, hi] : bounds) {
+        REQUIRE(highs.addCol(0.0, lo, hi, nrow, index.data(), value.data()) == HighsStatus::kOk);
+    }
+    const auto ncol = static_cast<HighsInt>(highs.getLp().num_col_);
+    REQUIRE(highs.changeColIntegrality(ncol - 3, HighsVarType::kInteger) == HighsStatus::kOk);
+    REQUIRE(highs.changeColIntegrality(ncol - 2, HighsVarType::kInteger) == HighsStatus::kOk);
+}
+
+// Whether some column of `d` has more than 32 times the median degree.
+bool has_long_column(const gpu_fj::GridModelData& d) {
+    std::vector<std::int32_t> degree(static_cast<std::size_t>(d.ncol));
+    for (std::int32_t j = 0; j < d.ncol; ++j) {
+        degree[j] = d.col_start[j + 1] - d.col_start[j];
+    }
+    const std::int32_t longest = *std::ranges::max_element(degree);
+    std::ranges::nth_element(degree, degree.begin() + (d.ncol / 2));
+    return longest > 32 * degree[d.ncol / 2];
+}
+
+}  // namespace
+
+// The load-balanced refresh (#322) takes the block path's steps bit for bit:
+// two climbers each way from the same seeds, the same state and counters
+// after the seed, after each `run` chunk and after a launch whose budget
+// halts it part way through a replay.  On the bundled instances, and on two
+// with dense binary, integer and continuous columns added (more than 32
+// times the median degree) and a row no point satisfies, so their climbers
+// step throughout.
+TEST_CASE("gpu_fj: a grid climber's load-balanced refresh takes the block path's steps", "[gpu]") {
+    constexpr std::uint64_t kChunk = 150;
+    constexpr int kChunks = 3;
+    struct Case {
+        const char* instance;
+        bool dense;
+    };
+    std::vector<Case> cases;
+    for (const char* instance : gpu_test::kInstances) {
+        cases.push_back({instance, false});
+    }
+    cases.push_back({"p0548.mps", true});
+    cases.push_back({"gesa2.mps", true});
+    for (const Case& c : cases) {
+        INFO(c.instance << (c.dense ? " with dense columns" : ""));
+        Highs highs;
+        gpu_test::read(highs, c.instance);
+        if (c.dense) {
+            add_dense_columns(highs);
+            add_unsatisfiable_row(highs);
+        }
+        const Setup s(highs.getLp(), highs.getOptions().log_options);
+        const gpu_fj::GridHostModel host(s.problem);
+        const gpu_fj::GridModelData d = host.data();
+        if (c.dense) {
+            REQUIRE(has_long_column(d));
+        }
+        GridClimber::Options options = c.dense ? never_finishing() : feasibility();
+        options.climbers = 2;
+        options.weight_smoothing_probability = 0.05;
+        options.lhs_refresh_period = 70;
+        const auto model = build_model(d, options);
+        std::string error;
+        auto block = GridClimber::create(*model, options, error);
+        INFO(error);
+        REQUIRE(block != nullptr);
+        options.load_balance = true;
+        auto balanced = GridClimber::create(*model, options, error);
+        REQUIRE(balanced != nullptr);
+        const auto compare = [&] {
+            for (std::int32_t k = 0; k < 2; ++k) {
+                INFO("climber " << k);
+                GridClimber::State a;
+                GridClimber::State b;
+                GridClimber::Stats sa;
+                GridClimber::Stats sb;
+                REQUIRE(block->read_state(k, a, error));
+                REQUIRE(balanced->read_state(k, b, error));
+                REQUIRE(block->stats(k, sa, error));
+                REQUIRE(balanced->stats(k, sb, error));
+                require_same(a, b);
+                require_same(sa, sb);
+            }
+        };
+        for (GridClimber* climber : {block.get(), balanced.get()}) {
+            REQUIRE(climber->seed(0, gpu_test::interior_start(d), 99, false, error));
+            REQUIRE(climber->seed(1, gpu_test::bound_start(d), 5, false, error));
+        }
+        compare();
+        for (int chunk = 0; chunk < kChunks; ++chunk) {
+            INFO("chunk " << chunk);
+            REQUIRE(block->run(kChunk, error));
+            REQUIRE(balanced->run(kChunk, error));
+            compare();
+        }
+        const std::uint64_t n = (3 * static_cast<std::uint64_t>(options.steps_per_replay)) + 7;
+        for (GridClimber* climber : {block.get(), balanced.get()}) {
+            REQUIRE(climber->launch(n, error));
+            REQUIRE(finish(*climber, error) == GridClimber::Poll::kDone);
+        }
+        compare();
+        if (c.dense) {
+            REQUIRE(steps_of(*balanced, 0) == (kChunks * kChunk) + n);
+        }
+    }
 }
 
 // On a climber that never finishes, a launch takes exactly its budget, a

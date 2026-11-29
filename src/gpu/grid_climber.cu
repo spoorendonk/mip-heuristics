@@ -148,6 +148,20 @@ struct KeyMax {
     __device__ Key operator()(const Key& a, const Key& b) const { return greater(b, a) ? b : a; }
 };
 
+// The load-balanced refresh's work (`Options::load_balance`), in warp
+// items, each a 32-cell slice of one candidate's column: the binary flips'
+// and the other columns' MTM candidates', kept apart for their two kernels.
+struct Work {
+    std::int64_t flip;
+    std::int64_t general;
+};
+
+struct WorkSum {
+    __device__ Work operator()(const Work& a, const Work& b) const {
+        return {a.flip + b.flip, a.general + b.general};
+    }
+};
+
 // A climber's counters and its step's flags, on the device.  The first
 // seven fields are `Stats`' own.
 struct Tally {
@@ -233,6 +247,20 @@ struct Climbers {
     // The best feasible point since the seed, and the counters.
     double* best_x;
     Tally* tally;
+    // The load-balanced refresh's (null without `Options::load_balance`),
+    // climber `k`'s per-cell arrays at `k * cell_stride`.  Per listed column,
+    // as the refresh list orders them: its candidate count (1 for a flip),
+    // the inclusive prefix sums of its work, and a flip's score.  Per
+    // climber, the work's totals.  Per cell, a non-binary column's MTM
+    // candidates, at the column's own cells in order: each value and its
+    // score.
+    std::int64_t cell_stride;
+    std::int32_t* lb_count;
+    Work* lb_end;
+    Score* lb_flip;
+    Work* lb_total;
+    double* lb_value;
+    Score* lb_score;
 };
 
 // What a step reads from `Options`.
@@ -438,29 +466,41 @@ __global__ void mark_all(Climbers c, std::int32_t first, std::int32_t ncol, Gate
 
 using BlockReduce = cub::BlockReduce<Score, kThreads>;
 
-// Candidate `value` for column `j` scored over the column's every cell:
-// each finite side of each of its rows (`side_score`).  Valid on thread 0.
+// Cell `p`'s share of a move of its column by `delta`: each finite side of
+// the cell's row (`side_score`).
+__device__ Score cell_score(const GridModelView& m, const double* lhs,
+                            const std::int32_t* weight_left, const std::int32_t* weight_right,
+                            std::int64_t p, double delta) {
+    const std::int32_t r = m.col_row[p];
+    const double old_lhs = lhs[r];
+    const double new_lhs = fma(m.col_value[p], delta, old_lhs);
+    Score s{0, 0};
+    if (m.cell_upper[p] < INFINITY) {
+        const Score t = side_score(old_lhs - m.cell_upper[p], new_lhs - m.cell_upper[p],
+                                   weight_right[r], m.violation_tol);
+        s.base += t.base;
+        s.bonus += t.bonus;
+    }
+    if (m.cell_lower[p] > -INFINITY) {
+        const Score t = side_score(m.cell_lower[p] - old_lhs, m.cell_lower[p] - new_lhs,
+                                   weight_left[r], m.violation_tol);
+        s.base += t.base;
+        s.bonus += t.bonus;
+    }
+    return s;
+}
+
+// Candidate `value` for column `j` scored over the column's every cell.
+// Valid on thread 0.
 __device__ Score score_candidate(const GridModelView& m, const double* lhs,
                                  const std::int32_t* weight_left, const std::int32_t* weight_right,
                                  std::int32_t j, double delta, BlockReduce::TempStorage& tmp) {
     Score s{0, 0};
     for (std::int64_t p = std::int64_t{m.col_start[j]} + threadIdx.x; p < m.col_start[j + 1];
          p += kThreads) {
-        const std::int32_t r = m.col_row[p];
-        const double old_lhs = lhs[r];
-        const double new_lhs = fma(m.col_value[p], delta, old_lhs);
-        if (m.cell_upper[p] < INFINITY) {
-            const Score t = side_score(old_lhs - m.cell_upper[p], new_lhs - m.cell_upper[p],
-                                       weight_right[r], m.violation_tol);
-            s.base += t.base;
-            s.bonus += t.bonus;
-        }
-        if (m.cell_lower[p] > -INFINITY) {
-            const Score t = side_score(m.cell_lower[p] - old_lhs, m.cell_lower[p] - new_lhs,
-                                       weight_left[r], m.violation_tol);
-            s.base += t.base;
-            s.bonus += t.bonus;
-        }
+        const Score t = cell_score(m, lhs, weight_left, weight_right, p, delta);
+        s.base += t.base;
+        s.bonus += t.bonus;
     }
     return BlockReduce(tmp).Reduce(s, ScoreSum{});
 }
@@ -542,6 +582,309 @@ __global__ void __launch_bounds__(kThreads)
             atomicAnd(&refresh[j / kWarp], ~(1U << static_cast<unsigned>(j % kWarp)));
         }
         __syncthreads();
+    }
+}
+
+// The load-balanced refresh (`Options::load_balance`, #322): the block
+// path's candidates and choice, with each candidate's column cut into
+// 32-cell slices that are a warp's work item each, so a long column is
+// spread over the grid rather than held by one block.  Technique after
+// cuOpt's load-balanced FJ path; no code copied.  Four kernels:
+// `lb_gather` lists each column's candidates, `lb_scan` sums their work,
+// `lb_slice` scores a slice per warp (flips and MTM values in two
+// launches, on two streams), `lb_finish` keeps each column's best.
+//
+// Exact and order-free: a score's parts are sums of `int32` weights and
+// their halves, in `int64`, so the slices' `atomicAdd`s give the sum the
+// block path's reduction does in any order.  The choice is the block
+// path's total order: the larger `{base, bonus}`, then the smaller value,
+// then the earlier candidate in cell order.  Readings taken here:
+//   - Equal MTM values within one 32-cell chunk are scored once (the first
+//     cell's, by `__match_any_sync` on the value's bits; sm_70 on), as
+//     cuOpt dedupes them.  Equal values score alike, so the choice is the
+//     block path's either way; across chunks they are scored again.
+//   - The sums run in a fixed block per climber, not cuOpt's device-wide
+//     scan: the refresh list's length is known only on the device, and a
+//     step's list is the moved column's related columns.
+
+constexpr unsigned kFullMask = 0xffffffffU;
+
+__device__ std::int32_t lane_id() {
+    return static_cast<std::int32_t>(threadIdx.x % kWarp);
+}
+
+// This warp's index in the grid's x extent, and the warps in it.
+__device__ std::int64_t warp_id() {
+    return ((static_cast<std::int64_t>(blockIdx.x) * kThreads) + threadIdx.x) / kWarp;
+}
+__device__ std::int64_t warp_count() {
+    return static_cast<std::int64_t>(gridDim.x) * kWarps;
+}
+
+// Column `j`'s 32-cell slices.
+__device__ std::int64_t slices(const GridModelView& m, std::int32_t j) {
+    return (std::int64_t{m.col_start[j + 1]} - m.col_start[j] + kWarp - 1) / kWarp;
+}
+
+// Whether column `j` at `x` has only its flip, as `refresh_candidates`.
+__device__ bool flips(const GridModelView& m, std::int32_t j, double x) {
+    return m.col_is_bin[j] != 0 && (x == 0.0 || x == 1.0);
+}
+
+__device__ Score warp_sum(Score s) {
+    for (int offset = kWarp / 2; offset > 0; offset /= 2) {
+        s.base += __shfl_down_sync(kFullMask, s.base, offset);
+        s.bonus += __shfl_down_sync(kFullMask, s.bonus, offset);
+    }
+    return s;
+}
+
+// A warp per listed column: its candidate count, and a non-binary column's
+// MTM candidates at its own cells, their scores zeroed; a flip's score
+// zeroed.
+__global__ void __launch_bounds__(kThreads)
+    lb_gather(GridModelView m, Climbers c, std::int32_t first, Gate gate) {
+    const std::int64_t k = first + blockIdx.y;
+    if (!runs(c, k, gate)) {
+        return;
+    }
+    const std::int32_t lane = lane_id();
+    const std::int32_t count = c.refresh_count[k];
+    const std::int32_t* list = c.refresh_list + (k * c.col_stride);
+    const double* lhs = c.lhs + (k * c.row_stride);
+    const std::uint32_t* vbits = c.violated_bits + (k * c.row_words);
+    double* value = c.lb_value + (k * c.cell_stride);
+    Score* score = c.lb_score + (k * c.cell_stride);
+    for (std::int64_t i = warp_id(); i < count; i += warp_count()) {
+        const std::int32_t j = list[i];
+        const double x = c.x[(k * c.col_stride) + j];
+        std::int32_t n = 0;
+        if (flips(m, j, x)) {
+            n = 1;
+            if (lane == 0) {
+                c.lb_flip[(k * c.col_stride) + i] = {0, 0};
+            }
+        } else {
+            const std::int64_t start = m.col_start[j];
+            const std::int64_t end = m.col_start[j + 1];
+            for (std::int64_t q = start; q < end; q += kWarp) {
+                const std::int64_t p = q + lane;
+                bool candidate = false;
+                double v = 0.0;
+                if (p < end) {
+                    const std::int32_t r = m.col_row[p];
+                    if (bit(vbits, r)) {
+                        v = mtm_value(m, lhs[r], m.cell_lower[p], m.cell_upper[p],
+                                      m.cell_inverse[p], j, x);
+                        candidate = v != x;
+                    }
+                }
+                const unsigned any = __ballot_sync(kFullMask, candidate);
+                bool keep = false;
+                if (candidate) {
+                    const unsigned same = __match_any_sync(
+                        any, static_cast<unsigned long long>(__double_as_longlong(v)));
+                    keep = lane == __ffs(static_cast<int>(same)) - 1;
+                }
+                const unsigned kept = __ballot_sync(kFullMask, keep);
+                if (keep) {
+                    const std::int64_t at =
+                        start + n + __popc(kept & ((1U << static_cast<unsigned>(lane)) - 1U));
+                    value[at] = v;
+                    score[at] = {0, 0};
+                }
+                n += __popc(kept);
+            }
+        }
+        if (lane == 0) {
+            c.lb_count[(k * c.col_stride) + i] = n;
+        }
+    }
+}
+
+// The scan's carry from tile to tile, called by the block's first warp.
+struct WorkCarry {
+    Work total;
+    __device__ Work operator()(const Work& tile) {
+        const Work before = total;
+        total = WorkSum{}(total, tile);
+        return before;
+    }
+};
+
+using WorkScan = cub::BlockScan<Work, kThreads>;
+
+// A block per climber: each listed column's work, a flip's slices or its
+// candidates' slices, summed inclusively in list order, and the totals.
+__global__ void __launch_bounds__(kThreads)
+    lb_scan(GridModelView m, Climbers c, std::int32_t first, Gate gate) {
+    __shared__ WorkScan::TempStorage tmp;
+    const std::int64_t k = first + blockIdx.x;
+    if (!runs(c, k, gate)) {
+        return;
+    }
+    const std::int32_t count = c.refresh_count[k];
+    const std::int32_t* list = c.refresh_list + (k * c.col_stride);
+    WorkCarry carry{{0, 0}};
+    for (std::int32_t tile = 0; tile < count; tile += kThreads) {
+        const std::int32_t i = tile + static_cast<std::int32_t>(threadIdx.x);
+        Work w{0, 0};
+        if (i < count) {
+            const std::int32_t j = list[i];
+            const std::int64_t s = slices(m, j);
+            if (flips(m, j, c.x[(k * c.col_stride) + j])) {
+                w.flip = s;
+            } else {
+                w.general = c.lb_count[(k * c.col_stride) + i] * s;
+            }
+        }
+        Work end;
+        WorkScan(tmp).InclusiveScan(w, end, WorkSum{}, carry);
+        if (i < count) {
+            c.lb_end[(k * c.col_stride) + i] = end;
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        c.lb_total[k] = carry.total;
+    }
+}
+
+// The listed column, of `count`, whose work holds item `w`: the first
+// whose inclusive end passes it.  `w` is below the total, so one does.
+__device__ std::int32_t owner(const Work* end, std::int32_t count, std::int64_t w, bool flip) {
+    std::int32_t lo = 0;
+    std::int32_t hi = count - 1;
+    while (lo < hi) {
+        const std::int32_t mid = lo + ((hi - lo) / 2);
+        if ((flip ? end[mid].flip : end[mid].general) > w) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    return lo;
+}
+
+// A warp per work item, the flips' (`flip`) or the MTM candidates': the
+// item's slice of its candidate's column, a cell per lane, summed over the
+// warp and added into the candidate's score.
+__global__ void __launch_bounds__(kThreads)
+    lb_slice(GridModelView m, Climbers c, std::int32_t first, Gate gate, bool flip) {
+    const std::int64_t k = first + blockIdx.y;
+    if (!runs(c, k, gate)) {
+        return;
+    }
+    const std::int32_t lane = lane_id();
+    const std::int32_t count = c.refresh_count[k];
+    const std::int32_t* list = c.refresh_list + (k * c.col_stride);
+    const Work* ends = c.lb_end + (k * c.col_stride);
+    const double* lhs = c.lhs + (k * c.row_stride);
+    const std::int32_t* weight_left = c.weight_left + (k * c.row_stride);
+    const std::int32_t* weight_right = c.weight_right + (k * c.row_stride);
+    const Work total = c.lb_total[k];
+    const std::int64_t items = flip ? total.flip : total.general;
+    for (std::int64_t w = warp_id(); w < items; w += warp_count()) {
+        const std::int32_t i = owner(ends, count, w, flip);
+        const Work before = i > 0 ? ends[i - 1] : Work{0, 0};
+        const std::int64_t local = w - (flip ? before.flip : before.general);
+        const std::int32_t j = list[i];
+        const double x = c.x[(k * c.col_stride) + j];
+        const std::int64_t start = m.col_start[j];
+        std::int64_t slice = local;
+        double v = 1.0 - x;
+        Score* into = c.lb_flip + (k * c.col_stride) + i;
+        if (!flip) {
+            const std::int64_t s = slices(m, j);
+            const std::int64_t at = (k * c.cell_stride) + start + (local / s);
+            slice = local % s;
+            v = c.lb_value[at];
+            into = c.lb_score + at;
+        }
+        const std::int64_t p = start + (slice * kWarp) + lane;
+        Score s{0, 0};
+        if (p < m.col_start[j + 1]) {
+            s = cell_score(m, lhs, weight_left, weight_right, p, v - x);
+        }
+        s = warp_sum(s);
+        if (lane == 0) {
+            // Two's complement: the unsigned sum is the signed one.
+            atomicAdd(reinterpret_cast<unsigned long long*>(&into->base),
+                      static_cast<unsigned long long>(s.base));
+            atomicAdd(reinterpret_cast<unsigned long long*>(&into->bonus),
+                      static_cast<unsigned long long>(s.bonus));
+        }
+    }
+}
+
+// A candidate in `lb_finish`'s choice: its score, value and place in cell
+// order.
+struct Pick {
+    Score score;
+    double value;
+    std::int32_t index;
+};
+
+__device__ bool better(const Pick& a, const Pick& b) {
+    if (a.score.base != b.score.base) {
+        return a.score.base > b.score.base;
+    }
+    if (a.score.bonus != b.score.bonus) {
+        return a.score.bonus > b.score.bonus;
+    }
+    if (a.value != b.value) {
+        return a.value < b.value;
+    }
+    return a.index < b.index;
+}
+
+// A warp per listed column: its best candidate kept, or its own value and
+// `kNoScore` without one, and its flag cleared, as `refresh_candidates`.
+__global__ void __launch_bounds__(kThreads)
+    lb_finish(GridModelView m, Climbers c, std::int32_t first, Gate gate) {
+    const std::int64_t k = first + blockIdx.y;
+    if (!runs(c, k, gate)) {
+        return;
+    }
+    const std::int32_t lane = lane_id();
+    const std::int32_t count = c.refresh_count[k];
+    const std::int32_t* list = c.refresh_list + (k * c.col_stride);
+    std::uint32_t* refresh = c.refresh + (k * c.col_words);
+    for (std::int64_t i = warp_id(); i < count; i += warp_count()) {
+        const std::int32_t j = list[i];
+        const std::int64_t col = (k * c.col_stride) + j;
+        const double x = c.x[col];
+        Pick best{{kNoScore, kNoScore}, x, std::numeric_limits<std::int32_t>::max()};
+        if (flips(m, j, x)) {
+            if (lane == 0) {
+                best = {c.lb_flip[(k * c.col_stride) + i], 1.0 - x, 0};
+            }
+        } else {
+            const std::int32_t n = c.lb_count[(k * c.col_stride) + i];
+            const std::int64_t at = (k * c.cell_stride) + m.col_start[j];
+            for (std::int32_t t = lane; t < n; t += kWarp) {
+                const Pick p{c.lb_score[at + t], c.lb_value[at + t], t};
+                if (better(p, best)) {
+                    best = p;
+                }
+            }
+        }
+        for (int offset = kWarp / 2; offset > 0; offset /= 2) {
+            Pick other;
+            other.score.base = __shfl_down_sync(kFullMask, best.score.base, offset);
+            other.score.bonus = __shfl_down_sync(kFullMask, best.score.bonus, offset);
+            other.value = __shfl_down_sync(kFullMask, best.value, offset);
+            other.index = __shfl_down_sync(kFullMask, best.index, offset);
+            if (better(other, best)) {
+                best = other;
+            }
+        }
+        if (lane == 0) {
+            c.cand_base[col] = best.score.base;
+            c.cand_bonus[col] = best.score.bonus;
+            c.cand_value[col] = best.value;
+            atomicAnd(&refresh[j / kWarp], ~(1U << static_cast<unsigned>(j % kWarp)));
+        }
     }
 }
 
@@ -1122,6 +1465,15 @@ struct GridClimber::Impl {
     DeviceBuffer<std::uint8_t> select_temp;
     std::size_t select_temp_bytes = 0;
     DeviceBuffer<Control> control;
+    // The load-balanced refresh's arrays, and the side stream its flips
+    // are scored on, forked from and joined to `stream` by the two events.
+    DeviceBuffer<std::int32_t> lb_count;
+    DeviceBuffer<Work> lb_end, lb_total;
+    DeviceBuffer<Score> lb_flip, lb_score;
+    DeviceBuffer<double> lb_value;
+    cudaStream_t side = nullptr;
+    cudaEvent_t fork = nullptr;
+    cudaEvent_t join = nullptr;
     // Per climber: whether its last `seed` succeeded, and whether its
     // weights hold values to keep.
     std::vector<std::uint8_t> seeded, weighted;
@@ -1151,6 +1503,9 @@ struct GridClimber::Impl {
         if (stream != nullptr) {
             cudaStreamSynchronize(stream);
         }
+        if (side != nullptr) {
+            cudaStreamSynchronize(side);
+        }
         if (exec != nullptr) {
             cudaGraphExecDestroy(exec);
         }
@@ -1162,8 +1517,15 @@ struct GridClimber::Impl {
                 cudaEventDestroy(e);
             }
         }
-        if (stream != nullptr) {
-            cudaStreamDestroy(stream);
+        for (cudaEvent_t e : {fork, join}) {
+            if (e != nullptr) {
+                cudaEventDestroy(e);
+            }
+        }
+        for (cudaStream_t s : {stream, side}) {
+            if (s != nullptr) {
+                cudaStreamDestroy(s);
+            }
         }
     }
     Impl() = default;
@@ -1231,6 +1593,9 @@ struct GridClimber::Impl {
         view.seeds = seeds.get();
         view.steps = steps.get();
         view.refresh_period = options.lhs_refresh_period;
+        if (options.load_balance && !allocate_balance(error)) {
+            return false;
+        }
         seeded.assign(cl, 0);
         weighted.assign(cl, 0);
         const char* pinned = "grid climber: cudaHostAlloc";
@@ -1275,6 +1640,67 @@ struct GridClimber::Impl {
                ok(cudaMemsetAsync(view.violated_count, 0, cl * sizeof(std::int32_t), stream), zero,
                   error) &&
                ok(cudaStreamSynchronize(stream), zero, error);
+    }
+
+    // The load-balanced refresh's arrays, its side stream and its events:
+    // within the per-climber share `device_bytes` counts (24 of its 28
+    // bytes a nonzero, 36 of its 140 a column).
+    bool allocate_balance(std::string& error) {
+        const auto cl = static_cast<std::size_t>(options.climbers);
+        const std::size_t cols = cl * static_cast<std::size_t>(view.col_stride);
+        view.cell_stride = padded(model->nnz);
+        const std::size_t cells = cl * static_cast<std::size_t>(view.cell_stride);
+        const char* what = "grid climber: cudaMalloc";
+        if (!lb_count.allocate(cols, what, error) || !lb_end.allocate(cols, what, error) ||
+            !lb_flip.allocate(cols, what, error) || !lb_total.allocate(cl, what, error) ||
+            !lb_value.allocate(cells, what, error) || !lb_score.allocate(cells, what, error) ||
+            !ok(cudaStreamCreateWithFlags(&side, cudaStreamNonBlocking),
+                "grid climber: cudaStreamCreateWithFlags", error) ||
+            !ok(cudaEventCreateWithFlags(&fork, cudaEventDisableTiming),
+                "grid climber: cudaEventCreateWithFlags", error) ||
+            !ok(cudaEventCreateWithFlags(&join, cudaEventDisableTiming),
+                "grid climber: cudaEventCreateWithFlags", error)) {
+            return false;
+        }
+        view.lb_count = lb_count.get();
+        view.lb_end = lb_end.get();
+        view.lb_flip = lb_flip.get();
+        view.lb_total = lb_total.get();
+        view.lb_value = lb_value.get();
+        view.lb_score = lb_score.get();
+        return true;
+    }
+
+    // Climbers `first` to `first + climbers - 1`'s listed candidates, scored
+    // and kept under `gate`: by `refresh_candidates` on `blocks` blocks per
+    // climber, or load-balanced.  The flips' scoring forks onto `side` and
+    // joins back before `lb_finish`, so a graph captures both branches.
+    bool refresh_listed(std::int32_t first, std::int32_t climbers, Gate gate, int blocks,
+                        std::string& error) {
+        const GridModelView& m = *model;
+        if (!options.load_balance) {
+            refresh_candidates<<<dim3(blocks, climbers), kThreads, 0, stream>>>(m, view, first,
+                                                                                gate);
+            return true;
+        }
+        const dim3 grid(kRefreshBlocks, climbers);
+        const char* what = "grid climber: load-balanced refresh";
+        lb_gather<<<grid, kThreads, 0, stream>>>(m, view, first, gate);
+        lb_scan<<<climbers, kThreads, 0, stream>>>(m, view, first, gate);
+        if (!ok(cudaEventRecord(fork, stream), what, error) ||
+            !ok(cudaStreamWaitEvent(side, fork, 0), what, error)) {
+            return false;
+        }
+        lb_slice<<<grid, kThreads, 0, side>>>(m, view, first, gate, true);
+        if (!ok(cudaEventRecord(join, side), what, error)) {
+            return false;
+        }
+        lb_slice<<<grid, kThreads, 0, stream>>>(m, view, first, gate, false);
+        if (!ok(cudaStreamWaitEvent(stream, join, 0), what, error)) {
+            return false;
+        }
+        lb_finish<<<grid, kThreads, 0, stream>>>(m, view, first, gate);
+        return true;
     }
 
     [[nodiscard]] bool stopped() const {
@@ -1332,6 +1758,9 @@ struct GridClimber::Impl {
     // new `seed`, and no launch runs.
     void fail() {
         static_cast<void>(cudaStreamSynchronize(stream));
+        if (side != nullptr) {
+            static_cast<void>(cudaStreamSynchronize(side));
+        }
         static_cast<void>(cudaGetLastError());
         running = false;
         in_flight = 0;
@@ -1342,14 +1771,14 @@ struct GridClimber::Impl {
 
     // Every one of climber `k`'s candidates, scored again (a `seed`'s, an
     // import's).
-    void rescore(std::int32_t k) {
+    bool rescore(std::int32_t k, std::string& error) {
         const GridModelView& m = *model;
-        if (m.ncol > 0) {
-            mark_all<<<dim3(grid_for((view.col_words + kThreads - 1) / kThreads), 1), kThreads, 0,
-                       stream>>>(view, k, m.ncol, Gate::kSeed);
-            refresh_candidates<<<dim3(grid_for(m.ncol), 1), kThreads, 0, stream>>>(m, view, k,
-                                                                                   Gate::kSeed);
+        if (m.ncol == 0) {
+            return true;
         }
+        mark_all<<<dim3(grid_for((view.col_words + kThreads - 1) / kThreads), 1), kThreads, 0,
+                   stream>>>(view, k, m.ncol, Gate::kSeed);
+        return refresh_listed(k, 1, Gate::kSeed, grid_for(m.ncol), error);
     }
 
     // Climber `k`'s LHS and violated set from its point, and every one of
@@ -1366,8 +1795,7 @@ struct GridClimber::Impl {
                 return false;
             }
         }
-        rescore(k);
-        return ok(cudaGetLastError(), "grid climber: recompute", error);
+        return rescore(k, error) && ok(cudaGetLastError(), "grid climber: recompute", error);
     }
 
     // Every climber's next step, enqueued: begin (halt on a stop when
@@ -1411,8 +1839,9 @@ struct GridClimber::Impl {
         // A fixed grid: the kernel strides over the listed columns, which
         // the host does not know, and an ncol-sized grid would schedule
         // blocks per column for a handful of them.
-        refresh_candidates<<<dim3(kRefreshBlocks, cl), kThreads, 0, stream>>>(m, view, 0,
-                                                                              Gate::kStep);
+        if (!refresh_listed(0, cl, Gate::kStep, kRefreshBlocks, error)) {
+            return false;
+        }
         // The periodic recompute, launched every step and skipped on the
         // device unless due: the recompute's and the refresh's grids capped
         // at `kRefreshBlocks`, since both stride and most steps only return
@@ -1429,8 +1858,9 @@ struct GridClimber::Impl {
         if (m.ncol > 0) {
             mark_all<<<dim3(grid_for((view.col_words + kThreads - 1) / kThreads), cl), kThreads, 0,
                        stream>>>(view, 0, m.ncol, Gate::kPeriodic);
-            refresh_candidates<<<dim3(kRefreshBlocks, cl), kThreads, 0, stream>>>(m, view, 0,
-                                                                                  Gate::kPeriodic);
+            if (!refresh_listed(0, cl, Gate::kPeriodic, kRefreshBlocks, error)) {
+                return false;
+            }
         }
         return ok(cudaGetLastError(), "grid climber: step", error);
     }
@@ -1441,7 +1871,8 @@ struct GridClimber::Impl {
     // baked in: everything a step reads that changes between launches is in
     // device memory (`Control`).  The graph holds about
     // `steps_per_replay x (2 climbers + 15)` nodes (a compaction is at
-    // least two), outside `create`'s fit check: a graph too large to
+    // least two; 23 for the 15 load-balanced, whose two refreshes are five
+    // kernels each, the flips' on a branch), outside `create`'s fit check: a graph too large to
     // instantiate fails the first `launch`, which leaves the climbers as
     // they were, and #327's many-climber mode batches the compaction.
     bool capture(std::string& error) {
@@ -1893,8 +2324,8 @@ bool GridClimber::import_weights(std::int32_t climber, const Weights& in, std::s
         return false;
     }
     // A seeded climber's candidates were scored with the old weights.
-    if (was_seeded) {
-        s.rescore(climber);
+    if (was_seeded && !s.rescore(climber, error)) {
+        return false;
     }
     if (!ok(cudaGetLastError(), what, error) || !ok(cudaStreamSynchronize(s.stream), what, error)) {
         return false;

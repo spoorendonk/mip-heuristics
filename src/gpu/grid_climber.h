@@ -17,7 +17,8 @@
 // builds a climber's state (LHS, violated set, every candidate); a step
 // selects, applies, refreshes the related columns, handles a local minimum
 // (weight bumps, smoothing, escape move; no tabu yet, #403) and every
-// `lhs_refresh_period`-th one recomputes the LHS.  `launch` replays a CUDA
+// `lhs_refresh_period`-th one recomputes the LHS; the refresh can be
+// load-balanced (#322, `Options::load_balance`).  `launch` replays a CUDA
 // graph of `steps_per_replay` steps and `poll` tracks it; `run` takes the
 // same steps blocking, for tests.  A climber finishes at its first
 // feasible point or past `minima_for_exit` minima; `read_best` and `stats`
@@ -162,13 +163,21 @@ public:
         // Whether the objective enters the score; off is cuOpt's
         // `feasibility_run`.
         bool objective = true;
+        // Whether candidates are refreshed load-balanced (#322): each
+        // candidate's column cut into 32-cell slices, a warp's work item
+        // each, the flips and the MTM values scored on two streams, rather
+        // than a block per column.  The same steps bit for bit, so only
+        // speed tells them apart.  Off until #322's measurement sets the
+        // model size above which it pays.
+        bool load_balance = false;
     };
 
     // The device bytes a model of `ncol` columns, `nrow` rows and `nnz`
     // nonzeros needs, with `options.climbers` climbers on it, the
     // related-variable table left out: the design note's formula on #315,
     // about 92 bytes per nonzero at one climber: the model 48.5 z + 20 m +
-    // 58 n, each climber 28 z + 33 m + 140 n.  Host arithmetic, inline so
+    // 58 n, each climber 28 z + 33 m + 140 n, which holds the load-balanced
+    // refresh's arrays whether or not they are allocated.  Host arithmetic, inline so
     // it is tested in every tree; #318 keeps it in step with the arrays it
     // allocates.  A negative size, fewer than one climber, or a total past
     // 64 bits needs more than any device has (the max), so no fit check

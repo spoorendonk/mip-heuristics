@@ -4049,9 +4049,13 @@ must move with them on a HiGHS bump.
   known only on the device. It also caps the grids of the periodic LHS
   recompute (`recompute_lhs`, a warp per row) and its full
   `refresh_candidates`, which every step launches and the device skips
-  unless due: most steps' blocks only return, and both kernels stride. Moves no result,
-  since each column's refresh and each row's sum is independent. A
-  starting point for #322's load balancing.
+  unless due: most steps' blocks only return, and both kernels stride. The
+  load-balanced refresh (`GridClimber::Options::load_balance`, #322, off by
+  default) runs its warp-per-column and warp-per-slice kernels (`lb_gather`,
+  `lb_slice`, `lb_finish`) on this many blocks per climber too, 8 warps each,
+  striding over the listed columns or the work items. Moves no result,
+  since each column's refresh and each row's sum is independent, and a
+  load-balanced score is an exact integer sum in any order.
 
 ### `kReplaysInFlight` — CUDA graph replays a grid launch keeps queued
 
