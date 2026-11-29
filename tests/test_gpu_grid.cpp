@@ -824,6 +824,11 @@ void require_same(const GridClimber::State& a, const GridClimber::State& b) {
     REQUIRE(a.cand_value == b.cand_value);
     REQUIRE(a.cand_base == b.cand_base);
     REQUIRE(a.cand_bonus == b.cand_bonus);
+    REQUIRE(a.lift_value == b.lift_value);
+    REQUIRE(a.lift_base == b.lift_base);
+    REQUIRE(a.break_value == b.break_value);
+    REQUIRE(a.break_base == b.break_base);
+    REQUIRE(a.break_bonus == b.break_bonus);
     REQUIRE(a.refresh == b.refresh);
     REQUIRE(a.lhs == b.lhs);
     REQUIRE(a.lhs_comp == b.lhs_comp);
@@ -1098,6 +1103,42 @@ TEST_CASE("gpu_fj: a grid climber finds a feasible point on presolved bundled MI
     }
 }
 
+namespace {
+
+// Point `x`'s objective under the model's costs, summed in long double, and
+// the sum of its terms' magnitudes, which scales a tolerance on it.
+std::pair<long double, long double> objective_of(const gpu_fj::GridModel::Arrays& a,
+                                                 std::span<const double> x) {
+    long double sum = 0.0L;
+    long double scale = 1.0L;
+    for (std::size_t j = 0; j < x.size(); ++j) {
+        const long double term = static_cast<long double>(a.col_cost[j]) * x[j];
+        sum += term;
+        scale += std::fabs(term);
+    }
+    return {sum, scale};
+}
+
+// A feasibility-mode climber's first feasible point from the bound start.
+std::vector<double> feasible_start(const gpu_fj::GridModel& model, const gpu_fj::GridModelData& d) {
+    constexpr std::uint64_t kChunk = 500;
+    std::string error;
+    auto finder = GridClimber::create(model, feasibility(), error);
+    REQUIRE(finder != nullptr);
+    REQUIRE(finder->seed(0, gpu_test::bound_start(d), 0, false, error));
+    GridClimber::Stats stats;
+    for (std::int32_t chunk = 0; chunk < 20 && !stats.finished; ++chunk) {
+        REQUIRE(finder->run(kChunk, error));
+        REQUIRE(finder->stats(0, stats, error));
+    }
+    std::vector<double> start;
+    REQUIRE(finder->read_best(0, start, error));
+    REQUIRE_FALSE(start.empty());
+    return start;
+}
+
+}  // namespace
+
 // The objective mode (#416) from a feasibility-mode climber's feasible
 // point, aimed at that point's objective, with an imported objective weight
 // so the first steps already score it: after every step each candidate
@@ -1117,7 +1158,7 @@ TEST_CASE("gpu_fj: a grid climber's objective mode scores, weighs and improves",
     std::int64_t crossings = 0;  // selected moves whose crossing bonus is not 0
     // At a feasible point no row is violated, so a candidate is a binary's
     // flip or nothing: bell5's improving moves are its general integers',
-    // which wait for the lift moves (#417); it is scored all the same.
+    // which the lift moves make (#417, off here); it is scored all the same.
     const std::array<std::pair<const char*, bool>, 3> instances = {
         {{"egout.mps", true}, {"bell5.mps", false}, {"lseu.mps", true}}};
     for (const auto& [instance, improves] : instances) {
@@ -1133,30 +1174,8 @@ TEST_CASE("gpu_fj: a grid climber's objective mode scores, weighs and improves",
         gpu_fj::GridModel::Arrays a;
         std::string error;
         REQUIRE(model->download(a, error));
-        const auto objective_of = [&](const std::vector<double>& x) {
-            long double sum = 0.0L;
-            long double scale = 1.0L;
-            for (std::int32_t j = 0; j < d.ncol; ++j) {
-                const long double term = static_cast<long double>(a.col_cost[j]) * x[j];
-                sum += term;
-                scale += std::fabs(term);
-            }
-            return std::pair{sum, scale};
-        };
-        std::vector<double> start;
-        {
-            auto finder = GridClimber::create(*model, feasibility(), error);
-            REQUIRE(finder != nullptr);
-            REQUIRE(finder->seed(0, gpu_test::bound_start(d), 0, false, error));
-            GridClimber::Stats stats;
-            for (std::int32_t chunk = 0; chunk < 20 && !stats.finished; ++chunk) {
-                REQUIRE(finder->run(kChunk, error));
-                REQUIRE(finder->stats(0, stats, error));
-            }
-            REQUIRE(finder->read_best(0, start, error));
-            REQUIRE_FALSE(start.empty());
-        }
-        const auto start_objective = static_cast<double>(objective_of(start).first);
+        const std::vector<double> start = feasible_start(*model, d);
+        const auto start_objective = static_cast<double>(objective_of(a, start).first);
         std::vector<GridClimber::State> last(2);
         for (const bool balance : {false, true}) {
             INFO("load balance " << balance);
@@ -1225,7 +1244,7 @@ TEST_CASE("gpu_fj: a grid climber's objective mode scores, weighs and improves",
                 }
                 require_state(seen, a, d, now, now.weight_left, now.weight_right, recomputed,
                               moved);
-                const auto [sum, scale] = objective_of(now.x);
+                const auto [sum, scale] = objective_of(a, now.x);
                 REQUIRE(std::fabs(now.objective - sum) <= 1e-9L * scale);
                 st = std::move(now);
                 before = after;
@@ -1269,7 +1288,7 @@ TEST_CASE("gpu_fj: a grid climber's objective mode scores, weighs and improves",
             std::vector<double> best;
             REQUIRE(climber->read_best(0, best, error));
             REQUIRE(core_test::is_feasible(lp, best));
-            const auto [sum, scale] = objective_of(best);
+            const auto [sum, scale] = objective_of(a, best);
             REQUIRE(std::fabs(before.best_objective - sum) <= 1e-9L * scale);
         }
         require_same(last[0], last[1]);
@@ -1278,6 +1297,244 @@ TEST_CASE("gpu_fj: a grid climber's objective mode scores, weighs and improves",
     REQUIRE(crossings > 0);
     REQUIRE(moves.argmax > 0);
     REQUIRE(seen.mtm > 0);
+}
+
+namespace {
+
+bool within_bounds(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,
+                   std::int32_t j, double v) {
+    return v <= a.col_upper[j] + d.equality_tol && v >= a.col_lower[j] - d.equality_tol;
+}
+
+// `round(v)` as an `int64`, saturating short of `kNoMove`.
+std::int64_t saturated(double v) {
+    constexpr double kTop = 0x1p63;
+    constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+    const double r = std::round(v);
+    if (r >= kTop) {
+        return kMax;
+    }
+    return r <= -kTop ? -kMax : static_cast<std::int64_t>(r);
+}
+
+// Column `j`'s lift move from state `st` (cuOpt's `update_lift_moves`),
+// written independently of the kernel: the improving end of the interval in
+// which every finite side of every row of the column stays satisfied, its
+// base the objective's rounded gain; `{x, kNoMove}` for none.
+Candidate lift_move(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,
+                    const GridClimber::State& st, std::int32_t j) {
+    const double x = st.x[j];
+    double lo = a.col_lower[j] - x;
+    double hi = a.col_upper[j] - x;
+    for (std::int32_t p = a.col_start[j]; p < a.col_start[j + 1]; ++p) {
+        const double coeff = a.col_value[p];
+        const double l = st.lhs[a.col_row[p]];
+        const std::array<std::pair<double, bool>, 2> sides{
+            {{a.cell_lower[p], false}, {a.cell_upper[p], true}}};
+        for (const auto& [bound, upper_side] : sides) {
+            if (!std::isfinite(bound)) {
+                continue;
+            }
+            const double slack = upper_side ? bound - l : l - bound;
+            const bool from_below = upper_side == (coeff < 0.0);
+            double delta = (bound - l) / coeff;
+            if (a.col_is_int[j] != 0) {
+                delta = from_below ? std::ceil(delta) : std::floor(delta);
+            }
+            if (std::fabs(slack) <= d.violation_tol) {
+                (from_below ? lo : hi) = 0.0;
+            } else if (within_bounds(a, d, j, x + delta)) {
+                (from_below ? lo : hi) = from_below ? std::fmax(lo, delta) : std::fmin(hi, delta);
+            }
+        }
+    }
+    if (lo >= hi) {
+        lo = 0.0;
+        hi = 0.0;
+    }
+    lo = within_bounds(a, d, j, x + lo) ? lo : 0.0;
+    hi = within_bounds(a, d, j, x + hi) ? hi : 0.0;
+    double delta = a.col_cost[j] < 0.0 ? hi : lo;
+    delta = std::isfinite(delta) ? delta : 0.0;
+    if (std::fabs(delta) <= d.equality_tol) {
+        return {x, {kNoMove, 0}};
+    }
+    return {x + delta, {saturated(-a.col_cost[j] * delta), 0}};
+}
+
+// Column `j`'s breakthrough move from state `st` (cuOpt's
+// `get_breakthrough_move`): the step taking the objective to the target,
+// rounded towards it on an integer column, the bound it heads for past one,
+// scored over the column with the objective's base share; `{x, kNoMove}`
+// for none.
+Candidate breakthrough_move(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,
+                            const GridClimber::State& st, std::int32_t j) {
+    const double x = st.x[j];
+    const double cost = a.col_cost[j];
+    const double step = (st.target - st.objective) / cost;
+    double v = x + step;
+    if (a.col_is_int[j] != 0) {
+        v = cost > 0.0 ? std::floor(x + step + d.equality_tol)
+                       : std::ceil(x + step - d.equality_tol);
+    }
+    if (!within_bounds(a, d, j, v)) {
+        v = cost > 0.0 ? a.col_lower[j] : a.col_upper[j];
+    }
+    if (std::fabs(v - x) <= d.equality_tol || !std::isfinite(v)) {
+        return {x, {kNoMove, kNoMove}};
+    }
+    Score s = score_move(a, d, st.lhs, st.weight_left, st.weight_right, j, v - x);
+    s.base += objective_move(a, st, j, v - x).base;
+    return {v, s};
+}
+
+}  // namespace
+
+// The lift and breakthrough moves (#417) from a feasible point aimed at its
+// objective, with an imported objective weight and the tabu.  After each
+// step every objective column's two moves match the host's recomputation
+// from the state before it, value and score, while their conditions held (a
+// lift move with no row violated, a breakthrough move above a finite
+// target); a lift move keeps every row of its column satisfied and improves
+// the objective; a breakthrough move takes the objective to the target, or
+// to the bound it heads for; a column moved from a candidate without a
+// positive base (no escape) took its lift move, else its breakthrough move.
+// Every instance improves, bell5 included, whose improving moves are its
+// general integers' (no row-driven candidate at a feasible point), and the
+// block and load-balanced refresh take the same steps.  Without the
+// objective mode the option is refused.
+TEST_CASE("gpu_fj: a grid climber's lift and breakthrough moves score, keep rows and improve",
+          "[gpu]") {
+    constexpr std::uint64_t kSteps = 150;
+    constexpr std::uint64_t kChunk = 500;
+    constexpr std::int32_t kWeight = 4;
+    std::int64_t lifts = 0;          // lift moves weighed with a positive base
+    std::int64_t breakthroughs = 0;  // breakthrough moves weighed
+    std::int64_t substituted = 0;    // steps that took a substitute
+    for (const char* instance : {"bell5.mps", "egout.mps", "lseu.mps"}) {
+        INFO(instance);
+        Highs highs;
+        gpu_test::read(highs, instance);
+        REQUIRE(highs.presolve() == HighsStatus::kOk);
+        const HighsLp lp = highs.getPresolvedLp();
+        const Setup s(lp, highs.getOptions().log_options);
+        const gpu_fj::GridHostModel host(s.problem);
+        const gpu_fj::GridModelData d = host.data();
+        const auto model = build_model(d, feasibility());
+        gpu_fj::GridModel::Arrays a;
+        std::string error;
+        REQUIRE(model->download(a, error));
+        {
+            GridClimber::Options bad = feasibility();
+            bad.objective_moves = true;
+            REQUIRE(GridClimber::create(*model, bad, error) == nullptr);
+        }
+        const std::vector<double> start = feasible_start(*model, d);
+        const auto start_objective = static_cast<double>(objective_of(a, start).first);
+        std::vector<GridClimber::State> last(2);
+        for (const bool balance : {false, true}) {
+            INFO("load balance " << balance);
+            GridClimber::Options o = feasibility();
+            o.objective = true;
+            o.objective_moves = true;
+            o.tabu = true;
+            o.load_balance = balance;
+            o.weight_smoothing_probability = 0.0;
+            auto climber = GridClimber::create(*model, o, error);
+            INFO(error);
+            REQUIRE(climber != nullptr);
+            climber->set_target_objective(start_objective);
+            REQUIRE(climber->seed(0, start, 3, false, error));
+            GridClimber::Weights w;
+            REQUIRE(climber->export_weights(0, w, error));
+            w.objective = kWeight;
+            REQUIRE(climber->import_weights(0, w, error));
+            GridClimber::State st;
+            REQUIRE(climber->read_state(0, st, error));
+            GridClimber::Stats before;
+            REQUIRE(climber->stats(0, before, error));
+            for (std::uint64_t step = 0; step < kSteps; ++step) {
+                INFO("step " << step);
+                REQUIRE(climber->run(1, error));
+                GridClimber::State now;
+                REQUIRE(climber->read_state(0, now, error));
+                GridClimber::Stats after;
+                REQUIRE(climber->stats(0, after, error));
+                const bool lift_on = st.violated.empty();
+                const bool break_on = std::isfinite(st.target) && st.objective > st.target;
+                for (std::int32_t j = 0; j < d.ncol; ++j) {
+                    const double cost = a.col_cost[j];
+                    if (cost == 0.0) {
+                        continue;
+                    }
+                    INFO("column " << j);
+                    if (lift_on) {
+                        const Candidate want = lift_move(a, d, st, j);
+                        REQUIRE(now.lift_value[j] == want.value);
+                        REQUIRE(now.lift_base[j] == want.score.base);
+                        if (want.score.base > 0) {
+                            ++lifts;
+                            const double delta = want.value - st.x[j];
+                            REQUIRE(cost * delta < 0.0);
+                            for (std::int32_t p = a.col_start[j]; p < a.col_start[j + 1]; ++p) {
+                                const double moved =
+                                    st.lhs[a.col_row[p]] + (a.col_value[p] * delta);
+                                REQUIRE(moved <= a.cell_upper[p] + d.violation_tol);
+                                REQUIRE(moved >= a.cell_lower[p] - d.violation_tol);
+                            }
+                        }
+                    }
+                    if (break_on && a.col_is_bin[j] == 0) {
+                        const Candidate want = breakthrough_move(a, d, st, j);
+                        REQUIRE(now.break_value[j] == want.value);
+                        REQUIRE(now.break_base[j] == want.score.base);
+                        REQUIRE(now.break_bonus[j] == want.score.bonus);
+                        if (want.score.base != kNoMove) {
+                            ++breakthroughs;
+                            const double reached = st.objective + (cost * (want.value - st.x[j]));
+                            const bool bound =
+                                want.value == (cost > 0.0 ? a.col_lower[j] : a.col_upper[j]);
+                            REQUIRE((bound ||
+                                     reached <= st.target + (std::fabs(cost) * d.equality_tol) +
+                                                    (1e-9 * (1.0 + std::fabs(st.target)))));
+                        }
+                    }
+                }
+                const std::int32_t j = now.last_move;
+                if (after.minima == before.minima && j >= 0 && st.cand_base[j] <= 0) {
+                    ++substituted;
+                    const Candidate lift = st.violated.empty() && a.col_cost[j] != 0.0
+                                               ? lift_move(a, d, st, j)
+                                               : Candidate{st.x[j], {kNoMove, 0}};
+                    if (lift.score.base > 0) {
+                        REQUIRE(now.x[j] == lift.value);
+                    } else {
+                        REQUIRE(break_on);
+                        const Candidate b = breakthrough_move(a, d, st, j);
+                        REQUIRE(b.score.base > 0);
+                        REQUIRE(now.x[j] == b.value);
+                    }
+                }
+                st = std::move(now);
+                before = after;
+            }
+            last[balance ? 1 : 0] = st;
+            for (std::int32_t chunk = 0; chunk < 20 && before.improvements == 0; ++chunk) {
+                REQUIRE(climber->run(kChunk, error));
+                REQUIRE(climber->stats(0, before, error));
+            }
+            INFO("best " << before.best_objective << ", start " << start_objective);
+            REQUIRE(before.improvements > 0);
+            REQUIRE(before.best_objective < start_objective);
+            std::vector<double> best;
+            REQUIRE(climber->read_best(0, best, error));
+            REQUIRE(core_test::is_feasible(lp, best));
+        }
+        require_same(last[0], last[1]);
+    }
+    REQUIRE(lifts > 0);
+    REQUIRE(breakthroughs > 0);
+    REQUIRE(substituted > 0);
 }
 
 // A launch replays the steps `run` takes, bit for bit (#320): the graph's

@@ -14,7 +14,8 @@
 //
 // **Partly built (#318's parts, #393-#395, #320, #416).**  Feasibility mode,
 // and the objective mode's score and weights (`Options::objective`, off by
-// default); its lift and breakthrough moves and escapes are #417 and #418.  `seed`
+// default) and its lift and breakthrough moves (`Options::objective_moves`,
+// #417, off by default); its escapes are #418.  `seed`
 // builds a climber's state (LHS, violated set, every candidate); a step
 // selects, applies, refreshes the related columns, handles a local minimum
 // (weight bumps, smoothing, escape move), with cuOpt's tabu when
@@ -268,6 +269,18 @@ public:
         // point.  Off by default, unlike cuOpt, until a measurement turns it
         // on.
         bool objective = false;
+        // Whether the objective mode weighs its lift and breakthrough moves
+        // (#417, Local-MIP's, after cuOpt): each step, while no row is
+        // violated, every objective column's lift move, to the improving end
+        // of the interval in which every row stays satisfied; while the
+        // point is worse than the target, every non-binary objective column's
+        // breakthrough move, the step that takes the objective to the target.
+        // A column whose candidate the compaction admits on the tabu but not
+        // on its score takes its lift move, else its breakthrough move, in
+        // its candidate's place when that move's base is positive.  Needs
+        // `objective`; `create` refuses it without.  Off until a measurement
+        // turns it on.
+        bool objective_moves = false;
         // Whether candidates are refreshed load-balanced (#322): each
         // candidate's column cut into 32-cell slices, a warp's work item
         // each, the flips and the MTM values scored on two streams, rather
@@ -282,7 +295,8 @@ public:
     // related-variable table left out: the design note's formula on #315,
     // about 92 bytes per nonzero at one climber: the model 48.5 z + 20 m +
     // 58 n, each climber 28 z + 33 m + 140 n, which holds the load-balanced
-    // refresh's arrays whether or not they are allocated.  Host arithmetic, inline so
+    // refresh's arrays and the lift and breakthrough moves' (40 n) whether or
+    // not they are allocated.  Host arithmetic, inline so
     // it is tested in every tree; #318 keeps it in step with the arrays it
     // allocates.  A negative size, fewer than one climber, or a total past
     // 64 bits needs more than any device has (the max), so no fit check
@@ -468,8 +482,12 @@ public:
     // weight, and the target the next step weighs moves against (the best
     // known minus 1e-4).  A candidate's score holds the objective's base
     // share but not its bonus for crossing the target, which the scan and
-    // the escape add from the objective as it then is.  Not while a launch
-    // runs.
+    // the escape add from the objective as it then is.  With
+    // `Options::objective_moves`, per column the lift move's value and base
+    // and the breakthrough move's value, base and bonus, as the last step that
+    // weighed them wrote them (zero before any): the value `x` and the base
+    // `kNoMove` for no move, a column without an objective cost never written
+    // (empty without the option).  Not while a launch runs.
     struct State {
         static constexpr std::int64_t kNoMove = std::numeric_limits<std::int64_t>::min();
         std::int32_t last_move = -1;
@@ -480,6 +498,8 @@ public:
         std::int64_t last_small = -1;
         std::vector<double> x, cand_value;
         std::vector<std::int64_t> cand_base, cand_bonus;
+        std::vector<double> lift_value, break_value;
+        std::vector<std::int64_t> lift_base, break_base, break_bonus;
         std::vector<std::uint8_t> refresh;
         std::vector<double> lhs, lhs_comp;
         std::vector<std::int32_t> weight_left, weight_right;

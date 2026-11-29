@@ -84,6 +84,13 @@
 //     point and, read literally, the count never resets in objective mode;
 //     the reading taken counts each improvement instead.  No refresh reads the target, so a
 //     `set_target_objective` reaches the scan, the weights and `check_best` at the next `launch`.
+//   - The lift and breakthrough moves (#417, `Options::objective_moves`): weighed at each step's
+//     start, before the compaction, for every objective column, as cuOpt's, under `lifts` and
+//     `breaks`; a substitute is written over the column's candidate after the compaction and
+//     stays it until the column's next refresh, as cuOpt's `admits_move` overwrites its jump
+//     move.  The scan adds the crossing bonus to a substitute as to any candidate: cuOpt's lift
+//     score carries none, its breakthrough score the one its scoring gave that step, which is
+//     the scan's while it is fresh.
 //   - Effort is the design note's section 9, per step: a move's column
 //     cells, plus `min(25, A)` on the scan's own pick (not a random pick or
 //     an escape); a bump's violated rows, a smoothing's changed rows (the
@@ -250,6 +257,9 @@ struct Climbers {
     // `Options::objective`: the objective weight's moves, the scan's and
     // the escape's target bonus and the first feasible point's exit read it.
     bool objective;
+    // `Options::objective_moves`: the lift and breakthrough moves' kernel
+    // and the compaction's substitution read it.
+    bool objective_moves;
     Control* control;
     // `request_stop`'s flag, in mapped pinned host memory: read by each
     // step's first kernel, over the bus, once per step.
@@ -259,6 +269,14 @@ struct Climbers {
     double* cand_value;
     std::int64_t* cand_base;
     std::int64_t* cand_bonus;
+    // Per objective column, its lift move (value, base; its bonus is 0) and
+    // its breakthrough move (value, base, bonus), written by each step that
+    // weighs them (`objective_moves`); null without `objective_moves`.
+    double* lift_value;
+    std::int64_t* lift_base;
+    double* break_value;
+    std::int64_t* break_base;
+    std::int64_t* break_bonus;
     // The columns waiting for a refresh: a flag per column, and the
     // flagged ones listed once each, with their count.
     std::uint32_t* refresh;
@@ -998,10 +1016,240 @@ __global__ void __launch_bounds__(kThreads)
     }
 }
 
-// Admissible: climber `k`'s candidate whose base is positive (`kNoScore` is
-// not) and, with the tabu, whose move the direction tabu admits, of an
-// unfinished climber, in a step that did not halt.  A finished climber's
-// step and a halted one read no admissible list, so neither scans one.
+// The lift and breakthrough moves (`Options::objective_moves`, #417;
+// Local-MIP's, Lin et al., after cuOpt's `update_lift_moves` and
+// `update_breakthrough_moves`).  Whether climber `k`'s step weighs lift moves
+// (no row violated) and breakthrough moves (a finite target the point's
+// objective is above, cuOpt's `incumbent > best`, its best being its saved
+// objective minus 1e-4 as `target_of`'s is).  The kernel that writes the
+// moves and the compaction that reads them ask in the same step, and nothing
+// between them changes the answer, so every move the compaction reads was
+// written that step: cuOpt's per-move stamp (`last_update == iteration`),
+// kept in no memory.  cuOpt's compaction admits a breakthrough move from
+// `incumbent >= best + 1e-6 - 1e-4` on, but only one stamped that step, which
+// its kernel wrote only above `best`: the same test.
+__device__ bool lifts(const Climbers& c, std::int64_t k) {
+    return c.violated_count[k] == 0;
+}
+
+__device__ bool breaks(const Climbers& c, std::int64_t k) {
+    const Tally& t = c.tally[k];
+    const double target = target_of(c, t);
+    return isfinite(target) && t.objective > target;
+}
+
+// `round(v)`, half away from zero as cuOpt's, as an `int64`, saturating short
+// of `kNoScore`.
+__device__ std::int64_t saturate(double v) {
+    constexpr double kTop = 9223372036854775808.0;  // 2^63
+    constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+    const double r = round(v);
+    if (r >= kTop) {
+        return kMax;
+    }
+    if (r <= -kTop) {
+        return -kMax;
+    }
+    return static_cast<std::int64_t>(r);
+}
+
+// cuOpt's `check_variable_within_bounds`: within column `j`'s bounds, give or
+// take the integrality tolerance (`equality_tol`, as the MTM's rounding).
+__device__ bool within(const GridModelView& m, std::int32_t j, double v) {
+    return v <= m.col_upper[j] + m.equality_tol && v >= m.col_lower[j] - m.equality_tol;
+}
+
+struct DoubleMax {
+    __device__ double operator()(double a, double b) const { return a > b ? a : b; }
+};
+struct DoubleMin {
+    __device__ double operator()(double a, double b) const { return a < b ? a : b; }
+};
+using DoubleReduce = cub::BlockReduce<double, kThreads>;
+
+// Column `j`'s lift move at `x`, a block's: the delta to the improving end
+// of its lift-feasible interval, in which every row stays satisfied, 0 for
+// none.  The interval starts at the column's bounds; each finite side of each
+// of its rows, at slack `s` (signed so the side is `s >= 0`), ends it at the
+// side's delta, floored or ceiled on an integer column towards `x`, or at 0
+// when `|s|` is within `violation_tol`, the side tight; a delta that leaves
+// the column's bounds ends nothing.  Crossing ends make it empty, and an end
+// out of bounds is 0.  Valid on thread 0.  Readings: cuOpt's corrected
+// tolerance is `violation_tol`; an infinite side, which cuOpt processes, is
+// skipped, which ends nothing either way (its delta is infinite, out of a
+// finite bound and no end inside an infinite one); a thread stops at a
+// crossing, as cuOpt's, which tightening only keeps crossed.  At a point
+// violating no row a lower end's delta is at most 0 and an upper end's at
+// least 0, so zeroing and tightening commute, and the result does not depend
+// on which thread takes which cell, nor in what order.
+__device__ double lift_delta(const GridModelView& m, const double* lhs, std::int32_t j, double x,
+                             DoubleReduce::TempStorage& tmp) {
+    double lower = m.col_lower[j] - x;
+    double upper = m.col_upper[j] - x;
+    const bool integer = m.col_is_int[j] != 0;
+    for (std::int64_t p = std::int64_t{m.col_start[j]} + threadIdx.x;
+         p < m.col_start[j + 1] && lower < upper; p += kThreads) {
+        const double a = m.col_value[p];
+        const double l = lhs[m.col_row[p]];
+        for (int side = 0; side < 2; ++side) {
+            const bool upper_side = side == 1;
+            const double bound = upper_side ? m.cell_upper[p] : m.cell_lower[p];
+            if (!isfinite(bound)) {
+                continue;
+            }
+            // cuOpt's `get_mtm_for_bound`: slack `sign (bound - lhs)` and
+            // delta `slack / (a sign)`, the same `(bound - lhs) / a`.
+            const double slack = upper_side ? bound - l : l - bound;
+            // The side bounds the move from below: cuOpt's `a * sign < 0`.
+            const bool from_below = upper_side ? a < 0.0 : a > 0.0;
+            double delta = (bound - l) / a;
+            if (integer) {
+                delta = from_below ? ceil(delta) : floor(delta);
+            }
+            if (fabs(slack) <= m.violation_tol) {
+                (from_below ? lower : upper) = 0.0;
+            } else if (!within(m, j, x + delta)) {
+                continue;
+            } else if (from_below) {
+                lower = fmax(lower, delta);
+            } else {
+                upper = fmin(upper, delta);
+            }
+        }
+    }
+    lower = DoubleReduce(tmp).Reduce(lower, DoubleMax{});
+    __syncthreads();
+    upper = DoubleReduce(tmp).Reduce(upper, DoubleMin{});
+    if (lower >= upper) {
+        lower = 0.0;
+        upper = 0.0;
+    }
+    if (!within(m, j, x + lower)) {
+        lower = 0.0;
+    }
+    if (!within(m, j, x + upper)) {
+        upper = 0.0;
+    }
+    const double delta = m.col_cost[j] < 0.0 ? upper : lower;
+    return isfinite(delta) ? delta : 0.0;
+}
+
+// Column `j`'s breakthrough value at `x` (cuOpt's `get_breakthrough_move`):
+// the step `(target - objective) / c` that takes the point's objective to
+// the target, floored (`c > 0`) or ceiled past the integrality tolerance on
+// an integer column, and the bound the step heads for when it leaves the
+// column's bounds.
+__device__ double breakthrough_value(const GridModelView& m, const Tally& t, double target,
+                                     std::int32_t j, double x) {
+    const double cost = m.col_cost[j];
+    const double step = (target - t.objective) / cost;
+    double v = x + step;
+    if (m.col_is_int[j] != 0) {
+        v = cost > 0.0 ? floor(x + step + m.equality_tol) : ceil(x + step - m.equality_tol);
+    }
+    if (!within(m, j, v)) {
+        v = cost > 0.0 ? m.col_lower[j] : m.col_upper[j];
+    }
+    return v;
+}
+
+// A block per objective column at a time: each step's lift moves (while no
+// row is violated) and breakthrough moves (non-binary columns, while the
+// point is above a finite target), as `lifts` and `breaks` decide.  A lift
+// move scores `round(-c delta)` (saturating, bonus 0), the objective's raw
+// gain as cuOpt's; a breakthrough move scores over the column as a
+// candidate, with the objective's base share.  No move is the value `x` and
+// `kNoScore`: cuOpt leaves a move of a delta within the integrality tolerance
+// unstamped.  A column without a cost is skipped, as cuOpt's objective
+// column list leaves it out: the kernel passes over every column, as each
+// step's compaction already does.  Charges nothing: a substitute charges as
+// the move it is (the design note on #315, section 9).
+__global__ void __launch_bounds__(kThreads)
+    objective_moves(GridModelView m, Climbers c, std::int32_t first) {
+    __shared__ BlockReduce::TempStorage tmp;
+    __shared__ DoubleReduce::TempStorage interval;
+    const std::int64_t k = first + blockIdx.y;
+    if (!c.objective_moves || halted(c) || c.tally[k].finished != 0) {
+        return;
+    }
+    const bool lift = lifts(c, k);
+    const bool breakthrough = breaks(c, k);
+    if (!lift && !breakthrough) {
+        return;
+    }
+    const double target = target_of(c, c.tally[k]);
+    const std::int64_t base = k * c.col_stride;
+    const double* lhs = c.lhs + (k * c.row_stride);
+    const std::int32_t* weight_left = c.weight_left + (k * c.row_stride);
+    const std::int32_t* weight_right = c.weight_right + (k * c.row_stride);
+    for (std::int32_t j = static_cast<std::int32_t>(blockIdx.x); j < m.ncol;
+         j += static_cast<std::int32_t>(gridDim.x)) {
+        const double cost = m.col_cost[j];
+        if (cost == 0.0) {
+            continue;
+        }
+        const std::int64_t col = base + j;
+        const double x = c.x[col];
+        if (lift) {
+            const double delta = lift_delta(m, lhs, j, x, interval);
+            if (threadIdx.x == 0) {
+                const bool moves = fabs(delta) > m.equality_tol;
+                c.lift_value[col] = moves ? x + delta : x;
+                c.lift_base[col] = moves ? saturate(-cost * delta) : kNoScore;
+            }
+        }
+        if (breakthrough && m.col_is_bin[j] == 0) {
+            const double v = breakthrough_value(m, c.tally[k], target, j, x);
+            if (fabs(v - x) <= m.equality_tol || !isfinite(v)) {
+                if (threadIdx.x == 0) {
+                    c.break_value[col] = x;
+                    c.break_base[col] = kNoScore;
+                    c.break_bonus[col] = kNoScore;
+                }
+            } else {
+                const double delta = v - x;
+                const Score s =
+                    ScoreSum{}(score_candidate(m, lhs, weight_left, weight_right, j, delta, tmp),
+                               objective_share(m, c, k, j, delta));
+                if (threadIdx.x == 0) {
+                    c.break_value[col] = v;
+                    c.break_base[col] = s.base;
+                    c.break_bonus[col] = s.bonus;
+                }
+            }
+        }
+        __syncthreads();
+    }
+}
+
+enum class Substitute : std::uint8_t { kNone, kLift, kBreakthrough };
+
+// The move climber `k`'s compaction admits column `j` with in its
+// candidate's place, once the tabu admitted the candidate and its base did
+// not (cuOpt's `admits_move`): its lift move, else its breakthrough move, the
+// first weighed this step whose base is positive.
+__device__ Substitute substitute(const GridModelView& m, const Climbers& c, std::int64_t k,
+                                 std::int32_t j) {
+    if (!c.objective_moves || m.col_cost[j] == 0.0) {
+        return Substitute::kNone;
+    }
+    const std::int64_t col = (k * c.col_stride) + j;
+    if (lifts(c, k) && c.lift_base[col] > 0) {
+        return Substitute::kLift;
+    }
+    if (m.col_is_bin[j] == 0 && breaks(c, k) && c.break_base[col] > 0) {
+        return Substitute::kBreakthrough;
+    }
+    return Substitute::kNone;
+}
+
+// Admissible: climber `k`'s column whose candidate, with the tabu, the
+// direction tabu admits, and whose candidate's base is positive (`kNoScore`
+// is not) or which has a substitute (`substitute`, which takes no tabu test of
+// its own, as cuOpt's), of an unfinished climber, in a step that did not
+// halt.  A finished climber's step and a halted one read no admissible list,
+// so neither scans one.  The predicate writes nothing: `substitute_moves`
+// puts the substitutes in place after it.
 struct Admissible {
     GridModelView m;
     Climbers c;
@@ -1009,11 +1257,51 @@ struct Admissible {
     std::int64_t k;
     __device__ bool operator()(std::int32_t j) const {
         const std::int64_t col = (k * c.col_stride) + j;
-        return c.control->halt == 0 && c.tally[k].finished == 0 && c.cand_base[col] > 0 &&
-               (!ch.tabu ||
-                admitted(m, c, ch, k, j, c.cand_value[col] - c.x[col], GridTabu::kStrong));
+        if (c.control->halt != 0 || c.tally[k].finished != 0 ||
+            (ch.tabu &&
+             !admitted(m, c, ch, k, j, c.cand_value[col] - c.x[col], GridTabu::kStrong))) {
+            return false;
+        }
+        return c.cand_base[col] > 0 || substitute(m, c, k, j) != Substitute::kNone;
     }
 };
+
+// A grid per climber over its admissible list: each column admitted by a
+// substitute takes it as its candidate, value and score (a lift move's bonus
+// 0), as cuOpt's `admits_move` overwrites the column's jump move.  It stays
+// the column's candidate until the column's next refresh, so a later step
+// tests the tabu on it and may take it, as cuOpt's does.
+__global__ void __launch_bounds__(kThreads)
+    substitute_moves(GridModelView m, Climbers c, std::int32_t first) {
+    const std::int64_t k = first + blockIdx.y;
+    if (!c.objective_moves || halted(c)) {
+        return;
+    }
+    const std::int32_t a = c.admissible_count[k];
+    const std::int32_t* list = c.admissible + (k * c.col_stride);
+    for (std::int64_t i = (static_cast<std::int64_t>(blockIdx.x) * kThreads) + threadIdx.x; i < a;
+         i += static_cast<std::int64_t>(gridDim.x) * kThreads) {
+        const std::int32_t j = list[i];
+        const std::int64_t col = (k * c.col_stride) + j;
+        if (c.cand_base[col] > 0) {
+            continue;
+        }
+        switch (substitute(m, c, k, j)) {
+            case Substitute::kLift:
+                c.cand_value[col] = c.lift_value[col];
+                c.cand_base[col] = c.lift_base[col];
+                c.cand_bonus[col] = 0;
+                break;
+            case Substitute::kBreakthrough:
+                c.cand_value[col] = c.break_value[col];
+                c.cand_base[col] = c.break_base[col];
+                c.cand_bonus[col] = c.break_bonus[col];
+                break;
+            case Substitute::kNone:
+                break;
+        }
+    }
+}
 
 using KeyReduce = cub::BlockReduce<Key, kThreads>;
 
@@ -1652,6 +1940,9 @@ struct GridClimber::Impl {
     DeviceBuffer<double> x, best_x, cand_value, lhs, lhs_comp;
     DeviceBuffer<Tally> tally;
     DeviceBuffer<std::int64_t> cand_base, cand_bonus;
+    // The lift and breakthrough moves' (`Options::objective_moves`).
+    DeviceBuffer<double> lift_value, break_value;
+    DeviceBuffer<std::int64_t> lift_base, break_base, break_bonus;
     DeviceBuffer<std::uint32_t> refresh, violated_bits;
     DeviceBuffer<std::int32_t> weight_left, weight_right, violated, violated_pos, violated_count;
     DeviceBuffer<std::int32_t> refresh_list, refresh_count, admissible, admissible_count, move_col;
@@ -1807,6 +2098,10 @@ struct GridClimber::Impl {
         view.tabu_down = tabu_down.get();
         view.refresh_period = options.lhs_refresh_period;
         view.objective = options.objective;
+        view.objective_moves = options.objective_moves;
+        if (options.objective_moves && !allocate_moves(error)) {
+            return false;
+        }
         if (options.load_balance && !allocate_balance(error)) {
             return false;
         }
@@ -1853,7 +2148,45 @@ struct GridClimber::Impl {
                   error) &&
                ok(cudaMemsetAsync(view.violated_count, 0, cl * sizeof(std::int32_t), stream), zero,
                   error) &&
+               (!options.objective_moves || zero_moves(error)) &&
                ok(cudaStreamSynchronize(stream), zero, error);
+    }
+
+    // The lift and breakthrough moves' arrays, zeroed by `zero_moves` so
+    // `read_state` reads defined values before a step writes them: within the per-climber share
+    // `device_bytes` counts (40 of its 140 bytes a column).
+    bool allocate_moves(std::string& error) {
+        const std::size_t cols =
+            static_cast<std::size_t>(options.climbers) * static_cast<std::size_t>(view.col_stride);
+        const char* what = "grid climber: cudaMalloc";
+        if (!lift_value.allocate(cols, what, error) || !lift_base.allocate(cols, what, error) ||
+            !break_value.allocate(cols, what, error) || !break_base.allocate(cols, what, error) ||
+            !break_bonus.allocate(cols, what, error)) {
+            return false;
+        }
+        view.lift_value = lift_value.get();
+        view.lift_base = lift_base.get();
+        view.break_value = break_value.get();
+        view.break_base = break_base.get();
+        view.break_bonus = break_bonus.get();
+        return true;
+    }
+
+    // Zeroes the lift and breakthrough moves' arrays on `stream`.
+    bool zero_moves(std::string& error) {
+        const std::size_t cols =
+            static_cast<std::size_t>(options.climbers) * static_cast<std::size_t>(view.col_stride);
+        const char* zero = "grid climber: cudaMemsetAsync";
+        return ok(cudaMemsetAsync(view.lift_value, 0, cols * sizeof(double), stream), zero,
+                  error) &&
+               ok(cudaMemsetAsync(view.lift_base, 0, cols * sizeof(std::int64_t), stream), zero,
+                  error) &&
+               ok(cudaMemsetAsync(view.break_value, 0, cols * sizeof(double), stream), zero,
+                  error) &&
+               ok(cudaMemsetAsync(view.break_base, 0, cols * sizeof(std::int64_t), stream), zero,
+                  error) &&
+               ok(cudaMemsetAsync(view.break_bonus, 0, cols * sizeof(std::int64_t), stream), zero,
+                  error);
     }
 
     // The load-balanced refresh's arrays, its side stream and its events:
@@ -2027,6 +2360,10 @@ struct GridClimber::Impl {
         const std::int32_t cl = options.climbers;
         begin_step<<<1, 1, 0, stream>>>(view, listen);
         const Choice ch = choice();
+        if (options.objective_moves && m.ncol > 0) {
+            objective_moves<<<dim3(std::min(grid_for(m.ncol), kRefreshBlocks), cl), kThreads, 0,
+                              stream>>>(m, view, 0);
+        }
         // No columns: `seed` left every admissible count 0.  One compaction
         // per climber: fine at the few climbers of cuOpt's design; #327's
         // many-climber mode batches it.
@@ -2040,6 +2377,9 @@ struct GridClimber::Impl {
                     "grid climber: cub::DeviceSelect::If", error)) {
                 return false;
             }
+        }
+        if (options.objective_moves && m.ncol > 0) {
+            substitute_moves<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0);
         }
         select_block<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0, ch);
         select_reduce<<<cl, kThreads, 0, stream>>>(view, 0, ch);
@@ -2182,6 +2522,10 @@ std::unique_ptr<GridClimber> GridClimber::create(const GridModel& model, const O
         error =
             "grid climber: tabu_tenure_min, small_move_tabu_tenure and small_move_tabu_threshold "
             "must be at least 0, and tabu_tenure_max at least tabu_tenure_min";
+        return nullptr;
+    }
+    if (options.objective_moves && !options.objective) {
+        error = "grid climber: objective_moves needs the objective mode";
         return nullptr;
     }
     const GridModelView& m = model.impl().view;
@@ -2333,6 +2677,21 @@ bool GridClimber::read_state(std::int32_t climber, State& out, std::string& erro
             "grid climber: read_state", error) ||
         !ok(cudaStreamSynchronize(s.stream), "grid climber: read_state", error)) {
         return false;
+    }
+    if (s.options.objective_moves) {
+        if (!s.copy_out(out.lift_value, v.lift_value + col, m.ncol, error) ||
+            !s.copy_out(out.lift_base, v.lift_base + col, m.ncol, error) ||
+            !s.copy_out(out.break_value, v.break_value + col, m.ncol, error) ||
+            !s.copy_out(out.break_base, v.break_base + col, m.ncol, error) ||
+            !s.copy_out(out.break_bonus, v.break_bonus + col, m.ncol, error)) {
+            return false;
+        }
+    } else {
+        out.lift_value.clear();
+        out.lift_base.clear();
+        out.break_value.clear();
+        out.break_base.clear();
+        out.break_bonus.clear();
     }
     out.last_small = tally.last_small;
     out.objective = tally.objective;
