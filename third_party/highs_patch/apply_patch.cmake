@@ -11,8 +11,9 @@
 # effect; this string keeps the command itself in front of whoever hit the
 # error, and keeps nineteen copies of it from drifting apart.
 string(CONCAT CLEAN_REBUILD
-    "Clean the HiGHS source tree and rebuild: "
-    "rm -rf build/_deps/highs-src build/_deps/highs-subbuild build/CMakeCache.txt "
+    "Rebuild from a clean HiGHS source tree: configure a fresh build directory "
+    "(cmake -B <new-dir> -DCMAKE_BUILD_TYPE=Release && cmake --build <new-dir>), "
+    "or rm -rf build/_deps/highs-src build/_deps/highs-subbuild build/CMakeCache.txt "
     "&& cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build")
 
 # Detect source layout: v1.13+ uses highs/ subdirectory
