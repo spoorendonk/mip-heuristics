@@ -1513,6 +1513,31 @@ TEST_CASE("personas: a worker handed a kept tree pivots onto a cheaper cycle",
     }
 }
 
+TEST_CASE("move policy: a worker's seed parity sets its restart kind (#385)",
+          "[core][fj_personas][fj_move_policy]") {
+    // cuOpt's soft restart is an even lane seed, its hard restart an odd one
+    // (#381): the worker hands FJ that kind, at its first attempt and at
+    // every reset, which takes the new seed.
+    const HighsLp lp = fixed_charge_network();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    constexpr size_t kLarge = 1'000'000;
+    SolutionSink sink(*s.problem.integrality, 0);
+    const FjMovePolicy policy{.restore_window = 2};
+    for (const uint32_t seed : {0U, 1U, 6U, 9U}) {
+        CAPTURE(seed);
+        const bool even = seed % 2 == 0;
+        FjWorker worker(s.problem, s.exec, sink, kLarge, kLarge, seed, {}, WorkerTrace{0, 0});
+        worker.set_move_policy(policy);
+        (void)worker.run_attempt(1);
+        CHECK(worker.soft_restart() == even);
+        worker.reset({}, seed + 1, kLarge, kLarge, WorkerTrace{0, 0});
+        CHECK(worker.soft_restart() == !even);
+        worker.reset({}, seed + 2, kLarge, kLarge, WorkerTrace{0, 0});
+        CHECK(worker.soft_restart() == even);
+    }
+}
+
 TEST_CASE("personas: the network start leaves a model it cannot certify alone",
           "[core][fj_personas]") {
     Highs highs;

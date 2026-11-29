@@ -923,6 +923,41 @@ TEST_CASE("move policy: perturbations fall on cuOpt's schedule, from the best po
     CHECK(widest > 3);
 }
 
+TEST_CASE("move policy: restarts stop at the first feasible point while restores go on (#385)",
+          "[core][fj_move_policy]") {
+    // cuOpt runs its randomized restart only before the first feasible
+    // point, and its checkpoint restore past it (#381).  `kCoverRows` with
+    // the last cap loosened to 3 is feasible at one point, (0, 3, 0, 0), and
+    // the objective pulls the search off it to local minima with the cover
+    // row violated, many in a row: ungated, the restore streak runs out and
+    // the restart fires past that point.  The shortest window and no degrade
+    // slack restore at those minima often.
+    const std::vector<Row> rows = {{fj::RowType::Gte, 5.0, {0, 1, 2, 3}, {1.0, 2.0, 3.0, 0.5}},
+                                   {fj::RowType::Lte, 3.0, {0, 1, 2}, {2.0, 1.0, 4.0}},
+                                   {fj::RowType::Lte, 3.0, {0, 1, 2, 3}}};
+    Harness h(kCoverCost, rows, kCoverUb);
+    h.solver.setMovePolicy(Policy{.restoreWindow = 1, .restoreDegrade = 1.0});
+    std::optional<size_t> restarts_at_first;
+    size_t restores_at_first = 0;
+    bool restarted_after = false;
+    size_t calls = 0;
+    h.solver.solve(h.start.data(), [&](fj::FJStatus status) {
+        ++calls;
+        if (status.solution != nullptr && !restarts_at_first) {
+            restarts_at_first = h.solver.numRestarts();
+            restores_at_first = h.solver.numRestores();
+        }
+        if (restarts_at_first && h.solver.numRestarts() != *restarts_at_first) {
+            restarted_after = true;
+        }
+        return calls >= 5 * kSteps ? fj::CallbackControlFlow::Terminate
+                                   : fj::CallbackControlFlow::Continue;
+    });
+    REQUIRE(restarts_at_first.has_value());
+    CHECK_FALSE(restarted_after);
+    CHECK(h.solver.numRestores() > restores_at_first);
+}
+
 TEST_CASE("move policy: no perturbation while a row is violated", "[core][fj_move_policy]") {
     // `kRows` is never feasible: the shortest interval leaves the search
     // upstream's, draw for draw.

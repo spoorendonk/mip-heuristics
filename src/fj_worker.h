@@ -108,6 +108,11 @@ public:
     void set_network_basis(FjNetworkBasis basis, double temperature);
     // Pivots the current search applied, for the tests.
     [[nodiscard]] size_t network_pivots() const;
+    // Whether the current search's restarts are soft (#381, #385), as the
+    // move policy FJ was handed has it: an even seed is cuOpt's soft
+    // restart, an odd one its hard restart.  False before FJ's model is
+    // built, at the first attempt.  For the tests.
+    [[nodiscard]] bool soft_restart() const;
 
     // A substituted slot's worker (#387): this worker's model is
     // `reduction`'s, and each find is lifted into `parent`, the slot's

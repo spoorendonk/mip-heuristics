@@ -288,7 +288,10 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # tree to `feasibilityjump.hh` (#384): `FeasibilityJumpSolver::NetworkBasis`,
 # `setNetworkBasis` / `clearNetworkBasis`, and `numPivots`.  With no basis
 # set the solver is upstream's.
-set(PATCH_VERSION "63")
+#
+# Version 64 adds `FeasibilityJumpSolver::movePolicyInUse` (#385), the move
+# policy a caller set, read by the tests of FJ's seed-to-restart mapping.
+set(PATCH_VERSION "64")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -2316,8 +2319,9 @@ if(_fj_mp_found EQUAL -1)
   // the good-column sample size the next step takes, this search's kicks
   // (all, and the directed ones that found a column, with the last of
   // those), its checkpoint restores, randomized restarts and perturbations,
-  // and a column's current value.
+  // and a column's current value; and the move policy set (#385).
   size_t currentMoveClock() const { return moveClock; }
+  const MovePolicy& movePolicyInUse() const { return movePolicy; }
   size_t numPerturbs() const { return nPerturbs; }
   size_t numRestores() const { return nRestores; }
   size_t numRestarts() const { return nRestarts; }

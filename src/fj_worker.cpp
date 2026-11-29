@@ -219,6 +219,10 @@ size_t FjWorker::network_pivots() const {
     return impl_ ? impl_->solver.numPivots() : 0;
 }
 
+bool FjWorker::soft_restart() const {
+    return impl_ && impl_->solver.movePolicyInUse().softRestart;
+}
+
 bool FjWorker::add_columns() {
     // The view's minimisation form (#170), so FJ's own minimised objective
     // is the view's up to the offset, with no sense to correct for.
