@@ -11,6 +11,7 @@
 class ContestedPdlp;
 class HighsMipSolver;
 class SolutionSink;
+struct ObjectiveCutRows;
 
 namespace scylla {
 
@@ -32,14 +33,21 @@ struct Setup {
     // `mip_heuristic_scylla_objective_cut` (#412), read by value: each LP
     // copy carries the cut row, and every worker stepping on one moves it.
     bool objective_cut = false;
+    // The cut as a row of the rounding step (#415), over the view the setup
+    // was built with; null when the LP has no cut row (option off, or a
+    // model with no cost).
+    std::unique_ptr<ObjectiveCutRows> cut_rows;
 };
 
 // Build `num_pdlps` LP copies, each capped at `pdlp_iter_cap` PDLP
-// iterations a solve, then the variable orders.  Solving thread only.  The
-// error is the chain's outcome for a setup that went no further: abandoned
-// when `exec`'s deadline passed part-way (#117, #119), a plain zero when an
-// LP copy failed to build.
+// iterations a solve, then the variable orders, and with the LP's cut row
+// its rounding rows over `problem`, the view of `mipsolver`'s model the
+// workers will step on, which must outlive the setup.  Solving thread
+// only.  The error is the chain's outcome for a setup that went no
+// further: abandoned when `exec`'s deadline passed part-way (#117, #119),
+// a plain zero when an LP copy failed to build.
 [[nodiscard]] std::expected<Setup, DispatchOutcome> build_setup(HighsMipSolver& mipsolver,
+                                                                const ProblemView& problem,
                                                                 const ExecutionContext& exec,
                                                                 HighsInt pdlp_iter_cap,
                                                                 int num_pdlps);

@@ -4,6 +4,7 @@
 #include "fpr_core.h"
 #include "fpr_strategies.h"
 #include "heuristic_common.h"
+#include "heuristic_context.h"
 #include "util/HighsInt.h"
 #include "worker_base.h"
 
@@ -81,6 +82,34 @@ inline constexpr auto kFprConfigs = std::to_array<NamedConfig>({
 });
 inline constexpr int kNumFprConfigs = static_cast<int>(std::size(kFprConfigs));
 
+// The objective cut as a row of the pump's rounding step (#415): `problem`'s
+// rows plus `col_cost . x <= level` over the columns with a cost, the row
+// `ContestedPdlp` appends to its LP, row-wise and column-wise, with the row's
+// locks counted (a cost above zero is an uplock, one below a downlock, as for
+// any row with only an upper bound).  The row is free here; a worker rounds on
+// a copy of `view` whose `row_upper` is its own, the last entry at the round's
+// level (`ScyllaWorker::round_x_bar`).  Built once per setup on the dispatching
+// thread and read-only after.  `view` points at these members, so this neither
+// copies nor moves, and at `problem`'s other pointees, which must outlive it.
+struct ObjectiveCutRows {
+    explicit ObjectiveCutRows(const ProblemView& problem);
+    ObjectiveCutRows(const ObjectiveCutRows&) = delete;
+    ObjectiveCutRows& operator=(const ObjectiveCutRows&) = delete;
+    ObjectiveCutRows(ObjectiveCutRows&&) = delete;
+    ObjectiveCutRows& operator=(ObjectiveCutRows&&) = delete;
+    ~ObjectiveCutRows() = default;
+
+    std::vector<HighsInt> ar_start;
+    std::vector<HighsInt> ar_index;
+    std::vector<double> ar_value;
+    CscMatrix csc;
+    std::vector<double> row_lower;
+    std::vector<double> row_upper;
+    std::vector<HighsInt> uplocks;
+    std::vector<HighsInt> downlocks;
+    ProblemView view;
+};
+
 // One worker of the Scylla feasibility-pump heuristic (Mexi et al.
 // 2023, Algorithm 1.1).  Each worker owns its per-worker state
 // (warm-start, α_K decay, ε schedule, cycle history, modified-cost
@@ -102,12 +131,15 @@ public:
     // read the live root domain and mutate the clique table under a concurrent `addIncumbent`.
     // `cuopt` is `mip_heuristic_scylla_cuopt_pump`, read by the caller.  The worker names no
     // solver (#411): everything it reads of the model during a step is `problem`'s, so it may
-    // step on a thread that must not read `model_` or `mipdata`.
+    // step on a thread that must not read `model_` or `mipdata`.  `cut_rows`
+    // (#415), the setup's, built over `problem`, puts the objective cut in the
+    // rounding step; null, the rounding never sees it.
     ScyllaWorker(bool cuopt, const ProblemView& problem, const ExecutionContext& exec,
                  ContestedPdlp& pdlp, SolutionSink& sink,
                  const std::vector<std::vector<HighsInt>>& var_orders, size_t total_budget,
                  size_t stale_budget, uint32_t seed, int worker_idx, int pdlp_sharers,
-                 WorkerTrace trace, std::atomic<uint64_t>* improvement_gen = nullptr);
+                 WorkerTrace trace, std::atomic<uint64_t>* improvement_gen = nullptr,
+                 const ObjectiveCutRows* cut_rows = nullptr);
     ~ScyllaWorker();
 
     // A start point for the pump (#411), `ncol` long, in the view's bounds:
@@ -153,6 +185,10 @@ public:
     // Test hook (#413): the level the pump's FJ runs under until the next
     // round reads it again.
     void set_cut_level_for_test(double level) { cut_level_ = level; }
+    // Test hook (#415): one rounding of `x_bar`, under the level held.
+    HeuristicResult round_for_test(const std::vector<double>& x_bar, size_t budget) {
+        return round_x_bar(x_bar, budget);
+    }
     // Test hook (#155): the cycling half of Algorithm 1.1 line 14 has to
     // see a *failed* rounding too -- Sect. 2.3's fix-and-propagate
     // "always produces an integer-feasible, but not necessarily
@@ -214,7 +250,8 @@ private:
                             const std::vector<double>*& x_bar_ptr);
 
     // Algorithm 1.1 line 12: fix-and-propagate `x_bar` with this chain's FPR
-    // config, within `budget`.  Charges nothing itself.
+    // config, within `budget`, under the objective cut at `cut_level_` while
+    // that is finite and the worker has `cut_rows`.  Charges nothing itself.
     HeuristicResult round_x_bar(const std::vector<double>& x_bar, size_t budget);
 
     // One fresh round of the cuOpt projection (#290): decay `cuopt_alpha_`,
@@ -382,6 +419,16 @@ private:
     // Persistent scratch reused across fpr_attempt calls inside run_attempt
     // to avoid per-iteration malloc/free churn on the DFS + WalkSAT path.
     FprScratch fpr_scratch_;
+
+    // The rounding's view under the objective cut (#415): a copy of the
+    // setup's `ObjectiveCutRows::view` with `row_upper` at `cut_row_upper_`,
+    // whose last entry `round_x_bar` sets to the round's level.  The cached
+    // propagation engine reads row bounds through that pointer, so the moved
+    // entry reaches it; the one switch from `problem_`, when the level first
+    // becomes finite, rebuilds the engine, and the level never goes back to
+    // `+inf`.  Both empty without `cut_rows`.
+    ProblemView cut_view_;
+    std::vector<double> cut_row_upper_;
 
     // Cross-worker improvement broadcast.  When any worker bumps the
     // generation, peers reset their local staleness on the next loop

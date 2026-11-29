@@ -157,6 +157,7 @@ Setup& Setup::operator=(Setup&&) noexcept = default;
 Setup::~Setup() = default;
 
 std::expected<Setup, DispatchOutcome> build_setup(HighsMipSolver& mipsolver,
+                                                  const ProblemView& problem,
                                                   const ExecutionContext& exec,
                                                   HighsInt pdlp_iter_cap, int num_pdlps) {
     Setup setup;
@@ -204,6 +205,11 @@ std::expected<Setup, DispatchOutcome> build_setup(HighsMipSolver& mipsolver,
     if (!precompute_config_var_orders(mipsolver, exec.deadline, setup.var_orders)) {
         return std::unexpected(DispatchOutcome::abandoned());
     }
+    // One O(nnz) copy, shared read-only by every worker; every LP copy has
+    // the cut row or none does.
+    if (!setup.pdlps.empty() && setup.pdlps.front()->has_objective_cut()) {
+        setup.cut_rows = std::make_unique<ObjectiveCutRows>(problem);
+    }
     return setup;
 }
 
@@ -233,7 +239,8 @@ size_t run_until_stopped(const Setup& setup, const ProblemView& problem,
         return std::make_unique<ScyllaWorker>(setup.cuopt, problem, exec, pdlp, sink,
                                               setup.var_orders, budget.per_worker,
                                               budget.worker_stale, seed, worker,
-                                              /*pdlp_sharers=*/1, trace);
+                                              /*pdlp_sharers=*/1, trace,
+                                              /*improvement_gen=*/nullptr, setup.cut_rows.get());
     };
     return run_on_caller_thread(
         exec, budget, worker,
@@ -309,7 +316,7 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
     // still move the iterate, as the shared cap's floor is.
     const HighsInt pdlp_iter_cap =
         compute_pdlp_iter_cap(budget.total / static_cast<size_t>(num_pdlps), problem.nnz);
-    auto built = build_setup(mipsolver, exec, pdlp_iter_cap, num_pdlps);
+    auto built = build_setup(mipsolver, problem, exec, pdlp_iter_cap, num_pdlps);
     if (!built) {
         return built.error();
     }
@@ -338,7 +345,7 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
         // retire a chain after about one pump round.
         workers.push_back(std::make_unique<ScyllaWorker>(
             setup.cuopt, problem, exec, pdlp_of(w), sink, var_orders, budget.total, budget.stale,
-            seed, w, pdlp_sharers, WorkerTrace{w, 0}, &improvement_gen));
+            seed, w, pdlp_sharers, WorkerTrace{w, 0}, &improvement_gen, setup.cut_rows.get()));
     }
 
     struct ScyllaOppState {
@@ -385,7 +392,7 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
                 auto fresh = std::make_unique<ScyllaWorker>(
                     setup.cuopt, problem, exec, pdlp_of(state.worker_idx), sink, var_orders,
                     budget.total, budget.stale, new_seed, state.worker_idx, pdlp_sharers,
-                    state.trace, &improvement_gen);
+                    state.trace, &improvement_gen, setup.cut_rows.get());
                 // The pump's FJ model stays with the slot (#323).
                 fresh->take_fj(*worker);
                 worker = std::move(fresh);

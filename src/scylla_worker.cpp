@@ -39,12 +39,50 @@ int select_fpr_config(int worker_idx, uint32_t seed) {
 
 }  // namespace
 
+ObjectiveCutRows::ObjectiveCutRows(const ProblemView& problem) : view(problem) {
+    const HighsInt ncol = problem.ncol;
+    const HighsInt nrow = problem.nrow;
+    const auto& cost = *problem.col_cost;
+    const HighsInt nnz = (*problem.ar_start)[nrow];
+    ar_start.assign(problem.ar_start->begin(), problem.ar_start->begin() + nrow + 1);
+    ar_index.assign(problem.ar_index->begin(), problem.ar_index->begin() + nnz);
+    ar_value.assign(problem.ar_value->begin(), problem.ar_value->begin() + nnz);
+    uplocks = *problem.uplocks;
+    downlocks = *problem.downlocks;
+    for (HighsInt j = 0; j < ncol; ++j) {
+        if (cost[j] != 0.0) {
+            ar_index.push_back(j);
+            ar_value.push_back(cost[j]);
+            ++(cost[j] > 0.0 ? uplocks : downlocks)[j];
+        }
+    }
+    ar_start.push_back(static_cast<HighsInt>(ar_index.size()));
+    csc = build_csc(ncol, nrow + 1, ar_start, ar_index, ar_value);
+    row_lower.assign(problem.row_lower->begin(), problem.row_lower->begin() + nrow);
+    row_lower.push_back(-kHighsInf);
+    row_upper.assign(problem.row_upper->begin(), problem.row_upper->begin() + nrow);
+    row_upper.push_back(kHighsInf);
+
+    // The rounding reads no incumbent.
+    view.incumbent.clear();
+    view.row_lower = &row_lower;
+    view.row_upper = &row_upper;
+    view.ar_start = &ar_start;
+    view.ar_index = &ar_index;
+    view.ar_value = &ar_value;
+    view.csc = &csc;
+    view.uplocks = &uplocks;
+    view.downlocks = &downlocks;
+    view.nrow = nrow + 1;
+    view.nnz = ar_index.size();
+}
+
 ScyllaWorker::ScyllaWorker(bool cuopt, const ProblemView& problem, const ExecutionContext& exec,
                            ContestedPdlp& pdlp, SolutionSink& sink,
                            const std::vector<std::vector<HighsInt>>& var_orders,
                            size_t total_budget, size_t stale_budget, uint32_t seed, int worker_idx,
                            int pdlp_sharers, WorkerTrace trace,
-                           std::atomic<uint64_t>* improvement_gen)
+                           std::atomic<uint64_t>* improvement_gen, const ObjectiveCutRows* cut_rows)
     : problem_(problem),
       exec_(exec),
       pdlp_(pdlp),
@@ -136,6 +174,13 @@ ScyllaWorker::ScyllaWorker(bool cuopt, const ProblemView& problem, const Executi
     // see the constructor's contract (issue #99).
     assert(fpr_config_index_ >= 0 && fpr_config_index_ < static_cast<int>(var_orders.size()));
     var_order_ = &var_orders[fpr_config_index_];
+
+    if (cut_rows != nullptr) {
+        assert(cut_rows->view.ncol == ncol_ && cut_rows->view.nrow == nrow_ + 1);
+        cut_view_ = cut_rows->view;
+        cut_row_upper_ = cut_rows->row_upper;
+        cut_view_.row_upper = &cut_row_upper_;
+    }
 }
 
 ScyllaWorker::~ScyllaWorker() = default;
@@ -462,7 +507,19 @@ HeuristicResult ScyllaWorker::round_x_bar(const std::vector<double>& x_bar, size
     // `SolutionPool::get_restart`), so this chain's RNG stream moves
     // from the point of removal onward, independent of and in addition
     // to the shift from #122's seeding-block deletion.
-    return fpr_attempt(problem_, exec_.deadline, cfg, rng_, 0);
+    //
+    // The objective cut (#415): with a finite level the rounding's
+    // constraint set carries it, so a rounding FPR calls feasible (its
+    // closing re-check, and `greedy_1opt` after it, run over every row of
+    // the view) meets the cut within `feastol`, and one the cut excludes
+    // comes back failed, which the pump advances on as any failed rounding.
+    // At `+inf` the model's view, so the draws are as without the cut.
+    const ProblemView* view = &problem_;
+    if (cut_level_ < kHighsInf && !cut_row_upper_.empty()) {
+        cut_row_upper_.back() = cut_level_;
+        view = &cut_view_;
+    }
+    return fpr_attempt(*view, exec_.deadline, cfg, rng_, 0);
 }
 
 // Cognitive complexity above the threshold of 25 even with `round_x_bar` split out (#411).  Kept

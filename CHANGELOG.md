@@ -15,7 +15,9 @@ linked from each entry.
   as the incumbent improves. A chain whose LP is infeasible under the cut
   stops; once a zero-cost re-solve confirms it, every chain on that LP does.
   The cuOpt pump's FJ escape and failed-rounding FJ run under the cut as
-  their cutoff (#413), so what they offer meets it. `log_dev_level=3` logs each level
+  their cutoff (#413), so what they offer meets it. The pump's rounding
+  carries the cut as a row too (#415), so a rounding the cut excludes fails
+  and the pump moves on. `log_dev_level=3` logs each level
   and a summary as `[ScyllaCut]` lines. A default run is unchanged.
 
 - **`mip_heuristic_scylla_pdlp_per_worker`** (bool, default `false`; #410,

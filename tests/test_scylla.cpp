@@ -600,8 +600,10 @@ TEST_CASE("Scylla run_until_stopped: steps without the solver and stops on the f
 
     constexpr size_t kAttemptCap = size_t{1} << 18;
     const HighsInt cap = scylla::until_stopped_pdlp_iter_cap(kAttemptCap, s.problem.nnz);
-    auto built = scylla::build_setup(*mipsolver, exec, cap, /*num_pdlps=*/1);
+    auto built = scylla::build_setup(*mipsolver, s.problem, exec, cap, /*num_pdlps=*/1);
     REQUIRE(built.has_value());
+    // The option is off: no cut rows for the rounding (#415).
+    CHECK(built->cut_rows == nullptr);
 
     // What a long-lived thread may not touch, taken away on purpose: the
     // test's mechanism for #411's "no step reads it".  The solver stays, for
@@ -1754,6 +1756,120 @@ TEST_CASE("Objective cut: before an incumbent the row stays relaxed", "[scylla][
     CHECK(worker.cut_level_for_test() == kHighsInf);
 }
 
+// The rounding's rows (#415): the model's, then the cut over the costed
+// columns at their costs, free until a worker moves it, in both matrix forms,
+// with its locks counted as an upper-bounded row's.
+TEST_CASE("Objective cut: the rounding's view carries the cut row", "[scylla][cut]") {
+    for (const double cost : {1.0, -1.0}) {
+        INFO("cost " << cost);
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        HighsCallback cb(&highs);
+        auto mipsolver = bare_mipsolver_on_parity(highs, cb, /*rhs=*/2.0, cost);
+        CscMatrix csc;
+        const ProblemView problem = make_problem(*mipsolver, csc);
+        const ObjectiveCutRows rows(problem);
+        const ProblemView& view = rows.view;
+        const HighsInt cut = problem.nrow;
+        REQUIRE(view.nrow == problem.nrow + 1);
+        CHECK(view.ncol == problem.ncol);
+        CHECK(view.nnz == problem.nnz + 2);
+        CHECK(view.incumbent.empty());
+        for (HighsInt i = 0; i < problem.nrow; ++i) {
+            CHECK((*view.row_lower)[i] == (*problem.row_lower)[i]);
+            CHECK((*view.row_upper)[i] == (*problem.row_upper)[i]);
+        }
+        CHECK((*view.row_lower)[cut] == -kHighsInf);
+        CHECK((*view.row_upper)[cut] == kHighsInf);
+        const HighsInt start = (*view.ar_start)[cut];
+        REQUIRE((*view.ar_start)[cut + 1] - start == 2);
+        for (HighsInt j = 0; j < problem.ncol; ++j) {
+            CHECK((*view.ar_index)[start + j] == j);
+            CHECK((*view.ar_value)[start + j] == cost);
+            // Column-wise, the cut is each column's last entry.
+            const HighsInt end = view.csc->col_start[j + 1];
+            CHECK(end - view.csc->col_start[j] ==
+                  problem.csc->col_start[j + 1] - problem.csc->col_start[j] + 1);
+            CHECK(view.csc->col_row[end - 1] == cut);
+            CHECK(view.csc->col_val[end - 1] == cost);
+            CHECK((*view.uplocks)[j] == (*problem.uplocks)[j] + (cost > 0 ? 1 : 0));
+            CHECK((*view.downlocks)[j] == (*problem.downlocks)[j] + (cost < 0 ? 1 : 0));
+        }
+    }
+}
+
+// The rounding under the cut (#415), on each FPR config: at `+inf` a worker
+// with the cut rows rounds as one without, draw for draw; at a level just
+// below a feasible point, a rounding it calls feasible never violates the
+// cut, where the rounding without the cut can come back above it.
+TEST_CASE("Objective cut: a rounding under the cut never violates it", "[scylla][cut][pump]") {
+    highs::parallel::initialize_scheduler();
+    int rounded_from_feasible = 0;
+    int excluded_without_cut = 0;
+    for (const char* inst : {"flugpl.mps", "egout.mps", "gt2.mps", "p01.mps"}) {
+        INFO(inst);
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        HighsCallback cb(&highs);
+        auto mipsolver = build_bare_mipsolver(highs, cb, inst);
+        CscMatrix csc;
+        const ProblemView problem = make_problem(*mipsolver, csc);
+        ExecutionContext exec = make_exec(*mipsolver);
+        const auto var_orders = dispatch_var_orders(*mipsolver);
+        ContestedPdlp pdlp(*mipsolver, /*pdlp_iter_cap=*/1000, /*aux_distance=*/false,
+                           /*objective_cut=*/true);
+        REQUIRE(pdlp.has_objective_cut());
+        const ObjectiveCutRows rows(problem);
+        SolutionSink sink(mipsolver->model_->integrality_, kSolutionSourceHeuristic);
+        constexpr size_t kBudget = size_t{1} << 24;
+        // Each column at the bound nearest zero: a start, not a feasible point.
+        std::vector<double> start(static_cast<size_t>(problem.ncol));
+        for (HighsInt j = 0; j < problem.ncol; ++j) {
+            start[j] = std::clamp(0.0, (*problem.col_lower)[j], (*problem.col_upper)[j]);
+        }
+        const auto cut_activity = [&](const std::vector<double>& x) {
+            return problem.objective(x) - problem.offset;
+        };
+        for (int w = 0; w < kNumFprConfigs; ++w) {
+            INFO("config " << w);
+            const auto make = [&](const ObjectiveCutRows* cut_rows) {
+                return std::make_unique<ScyllaWorker>(
+                    /*cuopt=*/false, problem, exec, pdlp, sink, var_orders, kBudget,
+                    std::numeric_limits<size_t>::max(), /*seed=*/7, w, /*pdlp_sharers=*/1,
+                    WorkerTrace{w, 0}, /*improvement_gen=*/nullptr, cut_rows);
+            };
+            auto plain = make(nullptr);
+            auto with_cut = make(&rows);
+            const HeuristicResult a = plain->round_for_test(start, kBudget);
+            const HeuristicResult b = with_cut->round_for_test(start, kBudget);
+            CHECK(a.found_feasible == b.found_feasible);
+            CHECK(a.solution == b.solution);
+            if (!a.found_feasible) {
+                continue;
+            }
+            ++rounded_from_feasible;
+            const double obj = cut_activity(a.solution);
+            const double level = obj - std::max(std::abs(pump::cuopt::kCutRelativeMargin * obj),
+                                                pump::cuopt::kCutAbsoluteMargin);
+            plain->set_cut_level_for_test(level);
+            with_cut->set_cut_level_for_test(level);
+            const HeuristicResult p = plain->round_for_test(a.solution, kBudget);
+            const HeuristicResult q = with_cut->round_for_test(a.solution, kBudget);
+            if (p.found_feasible && cut_activity(p.solution) > level + problem.feastol) {
+                ++excluded_without_cut;
+            }
+            if (q.found_feasible) {
+                CHECK(cut_activity(q.solution) <= level + problem.feastol);
+                CHECK(q.objective == Catch::Approx(problem.objective(q.solution)));
+            }
+        }
+    }
+    // The mechanism ran: roundings started from feasible points, and some
+    // that the cut excludes came back feasible without it.
+    CHECK(rounded_from_feasible > 0);
+    CHECK(excluded_without_cut > 0);
+}
+
 // The option end to end, on the cuOpt variant: a solve reads it into the
 // setup, whose `[ScyllaCut]` summary is logged only when the cut is on, and
 // only then.
@@ -1772,4 +1888,44 @@ TEST_CASE("Objective cut: the option reaches the dispatch and its log", "[scylla
     };
     CHECK(summaries(true) >= 1);
     CHECK(summaries(false) == 0);
+}
+
+// The pump end to end on the cuOpt variant (#415, #413's first criterion):
+// with the LP's and FJ's cut on in both runs, a worker whose rounding also
+// carries the cut offers a point better than any the worker without it
+// offered, on the same seed and effort.  Effort-bounded and on one thread, so
+// both runs are deterministic.
+TEST_CASE("Objective cut: the rounding's cut lets the pump improve further",
+          "[scylla][cut][cuopt][pump]") {
+    highs::parallel::initialize_scheduler();
+    for (const char* inst : {"egout.mps", "gt2.mps"}) {
+        INFO(inst);
+        const auto best = [&](bool rounding_cut) {
+            Highs highs;
+            highs.setOptionValue("output_flag", false);
+            HighsCallback cb(&highs);
+            auto mipsolver = build_bare_mipsolver(highs, cb, inst);
+            CscMatrix csc;
+            const ProblemView problem = make_problem(*mipsolver, csc);
+            ExecutionContext exec = make_exec(*mipsolver);
+            const auto var_orders = dispatch_var_orders(*mipsolver);
+            ContestedPdlp pdlp(*mipsolver, /*pdlp_iter_cap=*/1000, /*aux_distance=*/true,
+                               /*objective_cut=*/true);
+            REQUIRE(pdlp.has_objective_cut());
+            std::unique_ptr<ObjectiveCutRows> rows;
+            if (rounding_cut) {
+                rows = std::make_unique<ObjectiveCutRows>(problem);
+            }
+            core_test::BestSink sink(mipsolver->model_->integrality_, kSolutionSourceHeuristic);
+            constexpr size_t kBudget = size_t{1} << 22;
+            ScyllaWorker worker(/*cuopt=*/true, problem, exec, pdlp, sink, var_orders, kBudget,
+                                std::numeric_limits<size_t>::max(), /*seed=*/7, /*worker_idx=*/0,
+                                /*pdlp_sharers=*/1, WorkerTrace{0, 0},
+                                /*improvement_gen=*/nullptr, rows.get());
+            static_cast<void>(worker.run_attempt(kBudget));
+            REQUIRE(sink.found);
+            return sink.objective;
+        };
+        CHECK(best(true) < best(false));
+    }
 }
