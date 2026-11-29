@@ -1162,9 +1162,9 @@ __device__ double breakthrough_value(const GridModelView& m, const Tally& t, dou
 // gain as cuOpt's; a breakthrough move scores over the column as a
 // candidate, with the objective's base share.  No move is the value `x` and
 // `kNoScore`: cuOpt leaves a move of a delta within the integrality tolerance
-// unstamped.  A column without a cost is skipped, as cuOpt's objective
-// column list leaves it out: the kernel passes over every column, as each
-// step's compaction already does.  Charges nothing: a substitute charges as
+// unstamped.  The kernel strides the model's objective columns
+// (`obj_cols`, cuOpt's `objective_vars`), so a column without a cost is
+// never weighed.  Charges nothing: a substitute charges as
 // the move it is (the design note on #315, section 9).
 __global__ void __launch_bounds__(kThreads)
     objective_moves(GridModelView m, Climbers c, std::int32_t first) {
@@ -1184,12 +1184,10 @@ __global__ void __launch_bounds__(kThreads)
     const double* lhs = c.lhs + (k * c.row_stride);
     const std::int32_t* weight_left = c.weight_left + (k * c.row_stride);
     const std::int32_t* weight_right = c.weight_right + (k * c.row_stride);
-    for (std::int32_t j = static_cast<std::int32_t>(blockIdx.x); j < m.ncol;
-         j += static_cast<std::int32_t>(gridDim.x)) {
+    for (std::int32_t o = static_cast<std::int32_t>(blockIdx.x); o < m.nobj;
+         o += static_cast<std::int32_t>(gridDim.x)) {
+        const std::int32_t j = m.obj_cols[o];
         const double cost = m.col_cost[j];
-        if (cost == 0.0) {
-            continue;
-        }
         const std::int64_t col = base + j;
         const double x = c.x[col];
         if (lift) {
@@ -2364,8 +2362,8 @@ struct GridClimber::Impl {
         const std::int32_t cl = options.climbers;
         begin_step<<<1, 1, 0, stream>>>(view, listen);
         const Choice ch = choice();
-        if (options.objective_moves && m.ncol > 0) {
-            objective_moves<<<dim3(std::min(grid_for(m.ncol), kRefreshBlocks), cl), kThreads, 0,
+        if (options.objective_moves && m.nobj > 0) {
+            objective_moves<<<dim3(std::min(grid_for(m.nobj), kRefreshBlocks), cl), kThreads, 0,
                               stream>>>(m, view, 0);
         }
         // No columns: `seed` left every admissible count 0.  One compaction

@@ -186,10 +186,10 @@ TEST_CASE("gpu_fj: an empty row gives no constraint, as upstream stores none", "
 // can have never fits.
 TEST_CASE("gpu_fj: the grid climber's device bytes are the model plus each climber", "[gpu_fj]") {
     gpu_fj::GridClimber::Options options;
-    // n = 10, m = 20, z = 100: model 4850 + 400 + 580, climber 2800 + 660 + 1410.
-    CHECK(gpu_fj::GridClimber::device_bytes(10, 20, 100, options) == 5830 + 4870);
+    // n = 10, m = 20, z = 100: model 4850 + 400 + 620, climber 2800 + 660 + 1410.
+    CHECK(gpu_fj::GridClimber::device_bytes(10, 20, 100, options) == 5870 + 4870);
     options.climbers = 3;
-    CHECK(gpu_fj::GridClimber::device_bytes(10, 20, 100, options) == 5830 + (3 * 4870));
+    CHECK(gpu_fj::GridClimber::device_bytes(10, 20, 100, options) == 5870 + (3 * 4870));
     constexpr std::uint64_t kNever = std::numeric_limits<std::uint64_t>::max();
     CHECK(gpu_fj::GridClimber::device_bytes(-1, 20, 100, options) == kNever);
     options.climbers = 0;

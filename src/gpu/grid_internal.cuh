@@ -35,6 +35,10 @@ struct GridModelView {
     std::int32_t nbin;
     const std::int32_t* bin_cols;
     const std::int32_t* nonbin_cols;
+    // The columns with a nonzero cost, `nobj` of them, ascending (cuOpt's
+    // `objective_vars`): what the lift and breakthrough moves stride over.
+    std::int32_t nobj;
+    const std::int32_t* obj_cols;
     // Cell `p` of the CSC: its row's `[lo, hi]` and its coefficient's
     // reciprocal, so a column's scan reads them contiguously.
     const double* cell_lower;
@@ -50,6 +54,7 @@ struct GridModelView {
 struct GridModel::Impl {
     GridModelView view{};
     DeviceBuffer<std::int32_t> row_start, row_index, col_start, col_row, bin_cols, nonbin_cols;
+    DeviceBuffer<std::int32_t> obj_cols;
     DeviceBuffer<std::int32_t> rel_start, rel_col;
     DeviceBuffer<double> row_value, col_value, row_lower, row_upper, col_lower, col_upper, col_cost;
     DeviceBuffer<double> cell_lower, cell_upper, cell_inverse;

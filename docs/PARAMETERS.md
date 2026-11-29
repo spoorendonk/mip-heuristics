@@ -4134,10 +4134,11 @@ must move with them on a HiGHS bump.
 - **Default**: `64`
 - **Meaning**: the grid climber's selection scan (`select_block`), its
   related-column marking (`mark_related`), a local minimum's weight change
-  (`minimum_weights`) and its escape's scoring (`escape_block`) each run
+  (`minimum_weights`), its escape's scoring (`escape_block`) and the lift
+  and breakthrough moves' substitution (`substitute_moves`, #417) each run
   this many blocks of 256 threads per climber, grid-striding over the
   scanned admissible columns, the moved column's related cells, the rows,
-  or the escape row's columns; `select_reduce` and `escape_reduce` then
+  the escape row's columns, or the admissible columns; `select_reduce` and `escape_reduce` then
   reduce the blocks' best keys in one block, so it is at most 256. Moves no
   result: each argmax ties to the larger column (or later cell), a total
   order any reduction finds. A starting point for #322's load balancing.
@@ -4163,8 +4164,9 @@ must move with them on a HiGHS bump.
   known only on the device. It also caps the grids of the periodic LHS
   recompute (`recompute_lhs`, a warp per row) and its full
   `refresh_candidates`, which every step launches and the device skips
-  unless due: most steps' blocks only return, and both kernels stride. The
-  load-balanced refresh (`GridClimber::Options::load_balance`, #322, off by
+  unless due: most steps' blocks only return, and both kernels stride; and
+  the grid of the lift and breakthrough moves' kernel (`objective_moves`,
+  #417, a block per objective column at a time). The load-balanced refresh (`GridClimber::Options::load_balance`, #322, off by
   default) runs its warp-per-column and warp-per-slice kernels (`lb_gather`,
   `lb_slice`, `lb_finish`) on this many blocks per climber too, 8 warps each,
   striding over the listed columns or the work items. Moves no result,

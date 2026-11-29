@@ -504,6 +504,12 @@ std::unique_ptr<GridModel> GridModel::build(const GridModelData& host,
     }
     const std::uint64_t related_cap = std::min<std::uint64_t>(free - need, max_related_bytes);
 
+    std::vector<std::int32_t> obj_cols;
+    for (std::int32_t j = 0; j < host.ncol; ++j) {
+        if (host.col_cost[j] != 0.0) {
+            obj_cols.push_back(j);
+        }
+    }
     auto impl = std::make_unique<Impl>();
     const bool uploaded =
         impl->row_start.assign(host.row_start, nrow + 1, "grid model: row_start", error) &&
@@ -521,6 +527,7 @@ std::unique_ptr<GridModel> GridModel::build(const GridModelData& host,
         impl->col_is_bin.assign(host.col_is_bin, ncol, "grid model: col_is_bin", error) &&
         impl->bin_cols.assign(host.bin_cols, nbin, "grid model: bin_cols", error) &&
         impl->nonbin_cols.assign(host.nonbin_cols, ncol - nbin, "grid model: nonbin_cols", error) &&
+        impl->obj_cols.assign(obj_cols.data(), obj_cols.size(), "grid model: obj_cols", error) &&
         impl->cell_lower.allocate(nnz, "grid model: cell_lower", error) &&
         impl->cell_upper.allocate(nnz, "grid model: cell_upper", error) &&
         impl->cell_inverse.allocate(nnz, "grid model: cell_inverse", error);
@@ -551,6 +558,8 @@ std::unique_ptr<GridModel> GridModel::build(const GridModelData& host,
         .nbin = host.nbin,
         .bin_cols = impl->bin_cols.get(),
         .nonbin_cols = impl->nonbin_cols.get(),
+        .nobj = static_cast<std::int32_t>(obj_cols.size()),
+        .obj_cols = impl->obj_cols.get(),
         .cell_lower = impl->cell_lower.get(),
         .cell_upper = impl->cell_upper.get(),
         .cell_inverse = impl->cell_inverse.get(),
