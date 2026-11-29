@@ -3605,6 +3605,31 @@ must move with them on a HiGHS bump.
   runs without a look. It moves no result, since a stopped upload is
   discarded.
 
+### `kGridMemoryMargin` — free device memory a grid model leaves alone
+
+- **File**: `src/gpu/grid_model.h`
+- **Default**: `256 MiB`
+- **Meaning**: `GridModel::build` (#389) refuses, before allocating
+  anything, a model whose bytes plus its climbers'
+  (`GridClimber::device_bytes`) plus this margin exceed `cudaMemGetInfo`'s
+  free memory: the design note's fit order (#315, section 8), room for the
+  CUDA runtime, `cudaMalloc`'s rounding and whatever else shares the
+  device. What is left past it bounds the related table. Read by nothing
+  outside tests yet.
+
+### `kGridRelatedSliceCells` — gathered cells per slice of the grid table build
+
+- **File**: `src/gpu/grid_model.h`
+- **Default**: `2^22` cells
+- **Meaning**: `GridModel::build` builds the related-variable table in
+  slices of whole columns, each gathering at most this many cells (a
+  column's cells summed over its rows' lengths; a lone column past it is its
+  own slice), sorting each slice on the device and counting its distinct
+  entries. It sets the build's sort scratch (about 8 bytes a cell) and how
+  often the build looks at its stop predicate: once before every slice of
+  both passes. It moves no result: the table is the same for any slice
+  size.
+
 ---
 
 ## Repair Walk (`repair_walk`)

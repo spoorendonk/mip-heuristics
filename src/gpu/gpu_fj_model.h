@@ -5,7 +5,8 @@
 // includes nothing but <cstdint>: the C++23 headers the rest of the
 // heuristics use (`heuristic_context.h`, `std::expected`) must never reach
 // a `.cu` translation unit.  The host side fills one from a `ProblemView`
-// (`host_model.h`); `DeviceModel` copies it to the device.
+// (`host_model.h`); `DeviceModel` copies it to the device.  The grid
+// climber's model (`GridModelData`, below) is built the same way.
 //
 // Indices are 32-bit: `FjWorker` finishes at once in a `HIGHSINT64` build,
 // and `HostModel` there reports no legal model.
@@ -60,6 +61,45 @@ struct GpuFjModel {
     // the `>=` one first: a column's cells, read through `col_*` and this,
     // come in upstream's constraint order.  `nrow + 1` starts.
     const std::int32_t* row_con_start = nullptr;
+};
+
+// The grid climber's model (#389), as raw host pointers and sizes: one
+// constraint per row, `row_lower[i] <= a_i x <= row_upper[i]`, a side
+// infinite where the row has none, so a free or empty row stays.  The host
+// side fills one from a `ProblemView` (`GridHostModel`); `GridModel`
+// copies it to the device.
+struct GridModelData {
+    double equality_tol = 0.0;
+    double violation_tol = 0.0;
+
+    std::int32_t ncol = 0;
+    std::int32_t nrow = 0;
+    std::int64_t nnz = 0;
+
+    // As `GpuFjModel`'s.
+    const std::int32_t* row_start = nullptr;
+    const std::int32_t* row_index = nullptr;
+    const double* row_value = nullptr;
+    const std::int32_t* col_start = nullptr;
+    const std::int32_t* col_row = nullptr;
+    const double* col_value = nullptr;
+
+    const double* row_lower = nullptr;
+    const double* row_upper = nullptr;
+
+    // As `GpuFjModel`'s, plus 1 for a binary column: an integer one whose
+    // bounds, as FJ takes them, are `[0, 1]`.
+    const double* col_lower = nullptr;
+    const double* col_upper = nullptr;
+    const double* col_cost = nullptr;
+    const std::uint8_t* col_is_int = nullptr;
+    const std::uint8_t* col_is_bin = nullptr;
+
+    // The binary columns, `nbin` of them, and the others, `ncol - nbin`,
+    // each list ascending.
+    std::int32_t nbin = 0;
+    const std::int32_t* bin_cols = nullptr;
+    const std::int32_t* nonbin_cols = nullptr;
 };
 
 }  // namespace gpu_fj

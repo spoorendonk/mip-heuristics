@@ -17,6 +17,7 @@
 #include "fj_worker.h"
 #include "gpu/climber.h"
 #include "gpu/device_model.h"
+#include "gpu/grid_model.h"
 #include "parallel/HighsParallel.h"
 
 #include <algorithm>
@@ -200,6 +201,45 @@ TEST_CASE("gpu_fj: the grid climber's device bytes are the model plus each climb
     CHECK(gpu_fj::GridClimber::device_bytes(-1, 20, 100, options) == kNever);
     options.climbers = 0;
     CHECK(gpu_fj::GridClimber::device_bytes(10, 20, 100, options) == kNever);
+}
+
+// #389: the grid model keeps every row as one `[lo, hi]` constraint and
+// takes the columns as FJ does; its binary columns are the integer ones on
+// `[0, 1]`, listed apart from the rest.
+TEST_CASE("gpu_fj: the grid host model keeps rows whole and lists binaries", "[gpu_fj]") {
+    for (const char* instance : kInstances) {
+        INFO(instance);
+        Highs highs;
+        read(highs, instance);
+        const Setup s(highs.getLp(), highs.getOptions().log_options);
+        const gpu_fj::GridHostModel grid(s.problem);
+        const gpu_fj::HostModel fj(s.problem);
+        REQUIRE(grid.legal_bounds() == fj.legal_bounds());
+        const gpu_fj::GridModelData d = grid.data();
+        const gpu_fj::GpuFjModel m = fj.pod();
+        REQUIRE(d.ncol == s.problem.ncol);
+        REQUIRE(d.nrow == s.problem.nrow);
+        REQUIRE(d.nnz == static_cast<std::int64_t>(s.problem.nnz));
+        REQUIRE(d.row_lower == s.problem.row_lower->data());
+        REQUIRE(d.row_upper == s.problem.row_upper->data());
+        REQUIRE(d.row_start == m.row_start);
+        REQUIRE(d.col_start == m.col_start);
+        std::vector<std::int32_t> bin;
+        std::vector<std::int32_t> nonbin;
+        for (std::int32_t j = 0; j < d.ncol; ++j) {
+            REQUIRE(d.col_lower[j] == m.col_lower[j]);
+            REQUIRE(d.col_upper[j] == m.col_upper[j]);
+            REQUIRE(d.col_is_int[j] == m.col_is_int[j]);
+            const bool binary =
+                m.col_is_int[j] != 0 && m.col_lower[j] == 0.0 && m.col_upper[j] == 1.0;
+            REQUIRE((d.col_is_bin[j] != 0) == binary);
+            (binary ? bin : nonbin).push_back(j);
+        }
+        REQUIRE(d.nbin == static_cast<std::int32_t>(bin.size()));
+        REQUIRE(std::vector<std::int32_t>(d.bin_cols, d.bin_cols + d.nbin) == bin);
+        REQUIRE(std::vector<std::int32_t>(d.nonbin_cols, d.nonbin_cols + (d.ncol - d.nbin)) ==
+                nonbin);
+    }
 }
 
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
@@ -825,6 +865,215 @@ TEST_CASE("gpu_fj: the related-variable table's build looks inside a dense colum
     REQUIRE(polls > m.ncol);
 }
 
+namespace {
+
+std::unique_ptr<gpu_fj::GridModel> grid_model(
+    const gpu_fj::GridModelData& d,
+    std::uint64_t max_related_bytes = std::numeric_limits<std::uint64_t>::max(),
+    std::int64_t slice_cells = gpu_fj::kGridRelatedSliceCells,
+    const std::function<bool()>& stopped = {}) {
+    std::string error;
+    auto model = gpu_fj::GridModel::build(d, gpu_fj::GridClimber::Options{}, error,
+                                          max_related_bytes, slice_cells, stopped);
+    INFO(error);
+    REQUIRE(model != nullptr);
+    return model;
+}
+
+template <typename T>
+std::vector<T> host_array(const T* data, std::int64_t count) {
+    return {data, data + count};
+}
+
+// Column `v`'s related columns, from the host arrays: every column of
+// every row `v` is in, `v` included, ascending.
+std::vector<std::vector<std::int32_t>> related_reference(const gpu_fj::GridModelData& d) {
+    std::vector<std::vector<std::int32_t>> related(static_cast<size_t>(d.ncol));
+    std::vector<std::uint8_t> seen(static_cast<size_t>(d.ncol), 0);
+    for (std::int32_t v = 0; v < d.ncol; ++v) {
+        std::vector<std::int32_t>& out = related[static_cast<size_t>(v)];
+        for (std::int32_t p = d.col_start[v]; p < d.col_start[v + 1]; ++p) {
+            const std::int32_t row = d.col_row[p];
+            for (std::int32_t q = d.row_start[row]; q < d.row_start[row + 1]; ++q) {
+                const std::int32_t u = d.row_index[q];
+                if (seen[static_cast<size_t>(u)] == 0) {
+                    seen[static_cast<size_t>(u)] = 1;
+                    out.push_back(u);
+                }
+            }
+        }
+        for (const std::int32_t u : out) {
+            seen[static_cast<size_t>(u)] = 0;
+        }
+        std::ranges::sort(out);
+    }
+    return related;
+}
+
+void require_related(const gpu_fj::GridModel& model, const gpu_fj::GridModel::Arrays& a,
+                     const std::vector<std::vector<std::int32_t>>& want) {
+    REQUIRE(model.has_related_table());
+    REQUIRE(a.rel_start.size() == want.size() + 1);
+    REQUIRE(a.rel_start.front() == 0);
+    REQUIRE(a.rel_start.back() == model.related_cells());
+    REQUIRE(a.rel_col.size() == static_cast<size_t>(model.related_cells()));
+    REQUIRE(model.related_bytes() ==
+            (want.size() + 1 + static_cast<size_t>(model.related_cells())) * sizeof(std::int32_t));
+    for (size_t v = 0; v < want.size(); ++v) {
+        const std::vector<std::int32_t> got(a.rel_col.begin() + a.rel_start[v],
+                                            a.rel_col.begin() + a.rel_start[v + 1]);
+        INFO("column " << v);
+        REQUIRE(got == want[v]);
+    }
+}
+
+// A slice size that splits `d`'s table build into several slices.
+std::int64_t small_slices(const gpu_fj::GridModelData& d) {
+    std::int64_t cells = 0;
+    for (std::int32_t row = 0; row < d.nrow; ++row) {
+        const std::int64_t len = d.row_start[row + 1] - d.row_start[row];
+        cells += len * len;
+    }
+    return std::max<std::int64_t>(cells / 16, 1);
+}
+
+}  // namespace
+
+// #389: what the device holds is the host model's, the per-cell arrays are
+// the CSC's rows' bounds and reciprocals, and the related table is every
+// column's row neighbourhood, whether it is built in one slice or many.
+TEST_CASE("gpu_fj: the grid model's device arrays are the host model's", "[gpu]") {
+    for (const char* instance : kInstances) {
+        INFO(instance);
+        Highs highs;
+        read(highs, instance);
+        const Setup s(highs.getLp(), highs.getOptions().log_options);
+        const gpu_fj::GridHostModel host(s.problem);
+        const gpu_fj::GridModelData d = host.data();
+        const auto model = grid_model(d);
+        REQUIRE(model->ncol() == d.ncol);
+        REQUIRE(model->nrow() == d.nrow);
+        REQUIRE(model->nnz() == d.nnz);
+        gpu_fj::GridModel::Arrays a;
+        std::string error;
+        require_ok(model->download(a, error), error);
+        REQUIRE(a.row_start == host_array(d.row_start, d.nrow + 1));
+        REQUIRE(a.row_index == host_array(d.row_index, d.nnz));
+        REQUIRE(same_bytes(a.row_value, host_array(d.row_value, d.nnz)));
+        REQUIRE(a.col_start == host_array(d.col_start, d.ncol + 1));
+        REQUIRE(a.col_row == host_array(d.col_row, d.nnz));
+        REQUIRE(same_bytes(a.col_value, host_array(d.col_value, d.nnz)));
+        REQUIRE(same_bytes(a.row_lower, host_array(d.row_lower, d.nrow)));
+        REQUIRE(same_bytes(a.row_upper, host_array(d.row_upper, d.nrow)));
+        REQUIRE(same_bytes(a.col_lower, host_array(d.col_lower, d.ncol)));
+        REQUIRE(same_bytes(a.col_upper, host_array(d.col_upper, d.ncol)));
+        REQUIRE(same_bytes(a.col_cost, host_array(d.col_cost, d.ncol)));
+        REQUIRE(a.col_is_int == host_array(d.col_is_int, d.ncol));
+        REQUIRE(a.col_is_bin == host_array(d.col_is_bin, d.ncol));
+        REQUIRE(a.bin_cols == host_array(d.bin_cols, d.nbin));
+        REQUIRE(a.nonbin_cols == host_array(d.nonbin_cols, d.ncol - d.nbin));
+        std::vector<double> lower;
+        std::vector<double> upper;
+        std::vector<double> inverse;
+        for (std::int64_t p = 0; p < d.nnz; ++p) {
+            lower.push_back(d.row_lower[d.col_row[p]]);
+            upper.push_back(d.row_upper[d.col_row[p]]);
+            inverse.push_back(1.0 / d.col_value[p]);
+        }
+        REQUIRE(same_bytes(a.cell_lower, lower));
+        REQUIRE(same_bytes(a.cell_upper, upper));
+        REQUIRE(same_bytes(a.cell_inverse, inverse));
+
+        const auto want = related_reference(d);
+        require_related(*model, a, want);
+        REQUIRE(model->related_slices() == 1);
+        const auto sliced =
+            grid_model(d, std::numeric_limits<std::uint64_t>::max(), small_slices(d));
+        REQUIRE(sliced->related_slices() > 2);
+        gpu_fj::GridModel::Arrays b;
+        require_ok(sliced->download(b, error), error);
+        require_related(*sliced, b, want);
+    }
+}
+
+// #389: a table past its byte cap is not built, and the model still is.
+TEST_CASE("gpu_fj: the grid model's related table stays within its byte cap", "[gpu]") {
+    Highs highs;
+    read(highs, "gesa2.mps");
+    const Setup s(highs.getLp(), highs.getOptions().log_options);
+    const gpu_fj::GridHostModel host(s.problem);
+    const gpu_fj::GridModelData d = host.data();
+    const std::int64_t slice = small_slices(d);
+    const auto full = grid_model(d, std::numeric_limits<std::uint64_t>::max(), slice);
+    REQUIRE(full->has_related_table());
+    REQUIRE(full->related_scratch_bytes() > 0);
+    // The build's scratch plus the table is exactly enough; one cell less
+    // stops the count pass, and no cap leaves anything.
+    const std::uint64_t exact = full->related_scratch_bytes() + full->related_bytes();
+    REQUIRE(grid_model(d, exact, slice)->related_cells() == full->related_cells());
+    for (const std::uint64_t cap : {exact - sizeof(std::int32_t), std::uint64_t{0}}) {
+        INFO(cap);
+        const auto none = grid_model(d, cap, slice);
+        REQUIRE_FALSE(none->has_related_table());
+        REQUIRE(none->related_cells() == 0);
+        REQUIRE(none->related_bytes() == 0);
+        gpu_fj::GridModel::Arrays a;
+        std::string error;
+        require_ok(none->download(a, error), error);
+        REQUIRE(a.rel_start.empty());
+        REQUIRE(a.rel_col.empty());
+        REQUIRE(a.row_start == host_array(d.row_start, d.nrow + 1));
+    }
+}
+
+// #389: the table's build looks at its stop predicate before every slice,
+// so a stop ends it within one; a stop is no failure, and leaves nothing.
+TEST_CASE("gpu_fj: a stop ends the grid model's table build within one slice", "[gpu]") {
+    for (const char* instance : kInstances) {
+        INFO(instance);
+        Highs highs;
+        read(highs, instance);
+        const Setup s(highs.getLp(), highs.getOptions().log_options);
+        const gpu_fj::GridHostModel host(s.problem);
+        const gpu_fj::GridModelData d = host.data();
+        const std::int64_t slice = small_slices(d);
+        int polls = 0;
+        const auto built =
+            grid_model(d, std::numeric_limits<std::uint64_t>::max(), slice, [&polls] {
+                ++polls;
+                return false;
+            });
+        REQUIRE(built->has_related_table());
+        REQUIRE(polls == built->related_slices());
+        REQUIRE(polls > 2);
+        for (const int stop_at : {1, (polls + 1) / 2, polls}) {
+            int seen = 0;
+            std::string error;
+            const auto stopped = gpu_fj::GridModel::build(
+                d, gpu_fj::GridClimber::Options{}, error, std::numeric_limits<std::uint64_t>::max(),
+                slice, [&seen, stop_at] { return ++seen == stop_at; });
+            REQUIRE(stopped == nullptr);
+            REQUIRE(error.empty());
+            REQUIRE(seen == stop_at);
+        }
+    }
+}
+
+// #389: the fit is decided before any allocation, by the design note's
+// formula: a model whose climbers cannot fit is refused, with the reason.
+TEST_CASE("gpu_fj: a grid model that does not fit is refused", "[gpu]") {
+    Highs highs;
+    read(highs, "gesa2.mps");
+    const Setup s(highs.getLp(), highs.getOptions().log_options);
+    const gpu_fj::GridHostModel host(s.problem);
+    gpu_fj::GridClimber::Options options;
+    options.climbers = std::numeric_limits<std::int32_t>::max();
+    std::string error;
+    const auto model = gpu_fj::GridModel::build(host.data(), options, error);
+    REQUIRE(model == nullptr);
+    REQUIRE(error.starts_with("grid model: needs "));
+}
+
 TEST_CASE("fj_race: a race no climber stepped in reports zero GPU steps", "[gpu][fj_gpu]") {
     highs::parallel::initialize_scheduler();
     Highs highs;
@@ -1136,16 +1385,16 @@ Rate cpu_rate(const Setup& s, double seconds) {
             .effort_per_s = effort / elapsed};
 }
 
-// The bench's input, read from `gpu_fj_bench.txt` in the working
-// directory: one model path per line, and an optional `seconds=N` line.
+// A bench's input, read from `file` in the working directory: one model
+// path per line, and an optional `seconds=N` line.
 struct BenchInput {
     std::vector<std::string> paths;
     double seconds = 5.0;
 };
 
-BenchInput read_bench_input() {
-    std::ifstream in("gpu_fj_bench.txt");
-    INFO("gpu_fj_bench.txt in the working directory");
+BenchInput read_bench_input(const char* file = "gpu_fj_bench.txt") {
+    std::ifstream in(file);
+    INFO(file << " in the working directory");
     REQUIRE(in.good());
     BenchInput out;
     std::string line;
@@ -1202,6 +1451,72 @@ TEST_CASE("gpu_fj: throughput of GPU climbers against a CPU FjWorker", "[.gpu_fj
             print("gpuK", k_default, repeat, gpu_rate(*device, m, k_default, seconds));
             print("cpu1", 1, repeat, cpu_rate(s, seconds));
         }
+    }
+}
+
+namespace {
+
+// Whether today's race would get its `default_climbers()` batch onto the
+// device for `m`: with the related table, else without it, as `fj_race`
+// tries them.
+const char* old_batch_fit(const gpu_fj::GpuFjModel& m, std::int32_t climbers) {
+    for (const std::int64_t cap : {gpu_fj::kRelatedMaxCells, std::int64_t{0}}) {
+        std::string error;
+        const auto device = gpu_fj::DeviceModel::upload(m, error, cap);
+        if (device != nullptr && gpu_fj::Climber::create(*device, climbers, error) != nullptr) {
+            return cap > 0 ? "table" : "no_table";
+        }
+    }
+    return "refused";
+}
+
+}  // namespace
+
+// #389: the grid model's build on each listed model, presolved as FJ's
+// dispatch sees it: the whole build's and the table's seconds, slices,
+// cells and bytes, and whether today's batch fits the same model.
+// Hidden: run it by hand from a directory holding `grid_model_bench.txt`
+// (`read_bench_input`'s format; `seconds=` is ignored).  One CSV line per
+// model.
+TEST_CASE("gpu_fj: the grid model's build time and bytes", "[.grid_model_bench]") {
+    const BenchInput input = read_bench_input("grid_model_bench.txt");
+    std::string error;
+    const std::int32_t k_default = gpu_fj::default_climbers(error);
+    INFO(error);
+    REQUIRE(k_default > 0);
+    REQUIRE(gpu_fj::init_context_seconds(error) >= 0.0);
+    std::printf(
+        "instance,ncol,nrow,nnz,model_bytes,build_s,table_s,slices,table,cells,table_bytes,"
+        "scratch_bytes,old_batch\n");
+    for (const std::string& path : input.paths) {
+        INFO(path);
+        Highs highs;
+        highs.setOptionValue("output_flag", false);
+        REQUIRE(highs.readModel(path) == HighsStatus::kOk);
+        REQUIRE(highs.presolve() == HighsStatus::kOk);
+        const HighsLp lp = highs.getPresolvedLp();
+        const Setup s(lp, highs.getOptions().log_options);
+        const gpu_fj::GridHostModel host(s.problem);
+        REQUIRE(host.legal_bounds());
+        const gpu_fj::GridModelData d = host.data();
+        const Clock::time_point t0 = Clock::now();
+        const auto model = gpu_fj::GridModel::build(d, gpu_fj::GridClimber::Options{}, error);
+        const double build_s = seconds_since(t0);
+        INFO(error);
+        REQUIRE(model != nullptr);
+        const gpu_fj::HostModel fj(s.problem);
+        const char* old = old_batch_fit(fj.pod(), k_default);
+        const std::string name = path.substr(path.find_last_of('/') + 1);
+        std::printf(
+            "%s,%d,%d,%lld,%llu,%.4f,%.4f,%lld,%d,%lld,%llu,%llu,%s\n", name.c_str(), d.ncol,
+            d.nrow, static_cast<long long>(d.nnz),
+            static_cast<unsigned long long>(gpu_fj::GridClimber::device_bytes(
+                d.ncol, d.nrow, d.nnz, gpu_fj::GridClimber::Options{})),
+            build_s, model->related_seconds(), static_cast<long long>(model->related_slices()),
+            model->has_related_table() ? 1 : 0, static_cast<long long>(model->related_cells()),
+            static_cast<unsigned long long>(model->related_bytes()),
+            static_cast<unsigned long long>(model->related_scratch_bytes()), old);
+        std::fflush(stdout);
     }
 }
 #endif

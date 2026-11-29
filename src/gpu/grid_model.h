@@ -1,0 +1,106 @@
+#pragma once
+
+// The grid climber's device model (#318, #389): a device copy of a
+// `GridModelData`, with the related-variable table built on the device.
+// Built once per presolved model and shared by every `GridClimber` on it
+// (`grid_climber.h` says what the race does with it).  Like `device_model.h`
+// it names no CUDA type, and every call reports a CUDA failure through
+// `error` and returns false (or null).  The design note on #315 (section 2)
+// has the layout and the memory formula.
+
+#include "gpu_fj_model.h"
+#include "grid_climber.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace gpu_fj {
+
+// The device memory a model build leaves free past the model and its
+// climbers, as the design note's fit order has it: room for the CUDA
+// runtime, `cudaMalloc`'s rounding and whatever else shares the device.
+inline constexpr std::uint64_t kGridMemoryMargin = std::uint64_t{256} << 20U;
+
+// The most cells one slice of the related table's build gathers: the sum,
+// over the slice's columns' cells, of each cell's row length.  The build
+// sorts one slice at a time, so this sets its scratch (about 8 bytes a
+// cell, a lone column past it taking its own size) and how often it looks
+// at its stop predicate.
+inline constexpr std::int64_t kGridRelatedSliceCells = std::int64_t{1} << 22U;
+
+class GridModel {
+public:
+    // Copies `host` to the device for `options.climbers` climbers, or
+    // returns null with `error` set.  It first checks that the model, those
+    // climbers (`GridClimber::device_bytes`) and `kGridMemoryMargin` fit in
+    // the device's free memory, and allocates nothing if not.  What remains
+    // past them, at most `max_related_bytes`, caps the related table's
+    // bytes, its build's scratch included; a table past the cap is not
+    // built, and the model has none.  The build looks at `stopped` before
+    // each slice of `slice_cells` gathered cells; once that returns true it
+    // gives up and returns null with `error` empty.
+    static std::unique_ptr<GridModel> build(
+        const GridModelData& host, const GridClimber::Options& options, std::string& error,
+        std::uint64_t max_related_bytes = std::numeric_limits<std::uint64_t>::max(),
+        std::int64_t slice_cells = kGridRelatedSliceCells,
+        const std::function<bool()>& stopped = {});
+    ~GridModel();
+    GridModel(const GridModel&) = delete;
+    GridModel& operator=(const GridModel&) = delete;
+    GridModel(GridModel&&) = delete;
+    GridModel& operator=(GridModel&&) = delete;
+
+    [[nodiscard]] std::int32_t ncol() const;
+    [[nodiscard]] std::int32_t nrow() const;
+    [[nodiscard]] std::int64_t nnz() const;
+
+    // The related-variable table: column `v`'s related columns are those
+    // sharing a row with it, `v` itself included when it has a nonzero,
+    // ascending.  Without one, a step walks the moved column's rows instead
+    // (#390).
+    [[nodiscard]] bool has_related_table() const;
+    // Its cells, `R`; 0 without one.
+    [[nodiscard]] std::int64_t related_cells() const;
+    // Its device bytes (cells and offsets); 0 without one.
+    [[nodiscard]] std::uint64_t related_bytes() const;
+    // Wall seconds its build took, both passes and the sorts; that of the
+    // attempt when none was kept.
+    [[nodiscard]] double related_seconds() const;
+    // The slices its build took, over both passes.
+    [[nodiscard]] std::int64_t related_slices() const;
+    // The device bytes its build needed past the table's own, the most a
+    // cap must leave beside it; 0 when no build was planned (no nonzero, or
+    // a slice past 32-bit indices).
+    [[nodiscard]] std::uint64_t related_scratch_bytes() const;
+
+    // Every device array, copied back: for tests.  The per-cell arrays are
+    // in CSC order: cell `p` is the row `col_row[p]`'s bounds and
+    // `1 / col_value[p]`.  `rel_start` and `rel_col` are empty without a
+    // table.
+    struct Arrays {
+        std::vector<std::int32_t> row_start, row_index, col_start, col_row;
+        std::vector<double> row_value, col_value;
+        std::vector<double> row_lower, row_upper;
+        std::vector<double> col_lower, col_upper, col_cost;
+        std::vector<std::uint8_t> col_is_int, col_is_bin;
+        std::vector<std::int32_t> bin_cols, nonbin_cols;
+        std::vector<double> cell_lower, cell_upper, cell_inverse;
+        std::vector<std::int32_t> rel_start, rel_col;
+    };
+    [[nodiscard]] bool download(Arrays& out, std::string& error) const;
+
+    // The device arrays, for the climber's kernels (`grid_internal.cuh`).
+    struct Impl;
+    [[nodiscard]] const Impl& impl() const { return *impl_; }
+
+private:
+    explicit GridModel(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace gpu_fj
