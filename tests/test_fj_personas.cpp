@@ -2638,14 +2638,17 @@ TEST_CASE("personas: a cap reached in the search keeps the best schedule found",
     StartBudget capped(s.exec, half / kUnitCommitmentLaneShareNum * kUnitCommitmentLaneShareDen);
     REQUIRE(unit_commitment_effort_cap(capped) <= half);
     std::vector<double> x;
-    REQUIRE(unit_commitment_start(s.problem, x, capped));
+    UnitCommitmentReport report;
+    REQUIRE(unit_commitment_start(s.problem, x, capped, &report));
     CHECK(capped.effort() < unbound.effort());
     CHECK(is_feasible(lp, x));
     CHECK(s.problem.objective(x) >= s.problem.objective(full));
+    // A point the cut search kept is reported kept, not cut (#402).
+    CHECK(report.step == UnitCommitmentStep::kSearch);
+    CHECK(report.outcome == UnitCommitmentOutcome::kKept);
     // A cap the recognition reaches keeps nothing.
     const std::vector<double> before(x);
     StartBudget tiny(s.exec, 1'000);
-    UnitCommitmentReport report;
     CHECK_FALSE(unit_commitment_start(s.problem, x, tiny, &report));
     CHECK(x == before);
     CHECK(report.outcome == UnitCommitmentOutcome::kCap);

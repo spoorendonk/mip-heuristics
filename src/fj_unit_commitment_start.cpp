@@ -32,6 +32,7 @@
 #include "heuristic_context.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -120,14 +121,14 @@ public:
     bool recognise(UnitCommitmentReport& report) {
         using Step = UnitCommitmentStep;
         using Pass = bool (UnitCommitmentStart::*)();
-        constexpr std::pair<Step, Pass> kPasses[] = {
+        constexpr std::array<std::pair<Step, Pass>, 6> kPasses{{
             {Step::kColumns, &UnitCommitmentStart::classify_columns},
             {Step::kGroups, &UnitCommitmentStart::find_groups},
             {Step::kProducts, &UnitCommitmentStart::find_products},
             {Step::kPeriods, &UnitCommitmentStart::find_periods},
             {Step::kCouplings, &UnitCommitmentStart::find_couplings},
             {Step::kOrder, &UnitCommitmentStart::order_units},
-        };
+        }};
         for (const auto& [step, pass] : kPasses) {
             report.step = step;
             if (!(this->*pass)()) {
@@ -143,7 +144,11 @@ public:
         report.step = UnitCommitmentStep::kSearch;
         sweep_capacity();
         flip_units();
-        if (!found_ || budget_.expired()) {
+        if (budget_.expired()) {
+            report.outcome = UnitCommitmentOutcome::kDeadline;
+            return false;
+        }
+        if (!found_) {
             report.outcome = stop_outcome(UnitCommitmentOutcome::kNoPoint);
             return false;
         }
@@ -154,19 +159,23 @@ public:
     }
 
 private:
-    [[nodiscard]] bool stopped() const {
-        return budget_.expired() || budget_.effort() - origin_ >= cap_;
+    // True once the deadline or the cap is reached, which every caller
+    // obeys by stopping; `halted_` remembers that one did.
+    [[nodiscard]] bool stopped() {
+        halted_ = halted_ || budget_.expired() || budget_.effort() - origin_ >= cap_;
+        return halted_;
     }
-    // How a step that gave up ended: on the deadline, on the cap, or else
-    // `otherwise`.
+    // How a step that gave up ended: on the deadline or the cap when a poll
+    // stopped it, else `otherwise`, even if the cap was crossed after its
+    // last poll (#402).
     [[nodiscard]] UnitCommitmentOutcome stop_outcome(UnitCommitmentOutcome otherwise) const {
-        if (budget_.expired()) {
-            return UnitCommitmentOutcome::kDeadline;
+        if (!halted_) {
+            return otherwise;
         }
-        return budget_.effort() - origin_ >= cap_ ? UnitCommitmentOutcome::kCap : otherwise;
+        return budget_.expired() ? UnitCommitmentOutcome::kDeadline : UnitCommitmentOutcome::kCap;
     }
     // The cap and deadline poll every `kUnitCommitmentCheckPeriod` items.
-    [[nodiscard]] bool poll_stopped(size_t i) const {
+    [[nodiscard]] bool poll_stopped(size_t i) {
         return i % kUnitCommitmentCheckPeriod == 0 && stopped();
     }
     [[nodiscard]] bool is_continuous(HighsInt v) const { return !is_integer(*p_.integrality, v); }
@@ -213,6 +222,7 @@ private:
     StartBudget& budget_;
     size_t origin_;
     size_t cap_;
+    bool halted_ = false;
     const std::vector<double>& lower_;
     const std::vector<double>& upper_;
     const std::vector<double>& row_lower_;
