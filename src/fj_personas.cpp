@@ -1572,6 +1572,9 @@ FjMovePolicy lane_move_policy(size_t slot, bool extreme_hub, uint64_t base_seed)
     p.pair_lift = true;
     // cuOpt's `use_compound_repair` (#399).
     p.compound_repair = lane == 3 || lane == 5 || lane == 11;
+    // cuOpt's tight-row exchange (#400), which no flag gates: on every lane
+    // but 0, as the pair lift.
+    p.tight_row_exchange = true;
     const auto take_sizes = [&](const FjMovePolicy& fixed) {
         p.violated_samples = fixed.violated_samples;
         p.satisfied_samples = fixed.satisfied_samples;

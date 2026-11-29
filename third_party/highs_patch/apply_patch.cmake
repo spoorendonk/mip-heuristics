@@ -302,7 +302,11 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # Version 66 adds cuOpt's compound repair (#399): `MovePolicy::compoundRepair`,
 # `tryCompoundRepair` and `numCompoundRepairs`; the exchange's pair score is
 # `pairScore` over `forPairRows`.  Unset, the solver is upstream's.
-set(PATCH_VERSION "66")
+#
+# Version 67 adds cuOpt's tight-row exchange (#400):
+# `MovePolicy::tightRowExchange`, `tryTightRowExchange` and
+# `numTightRowExchanges`.  Unset, the solver is upstream's.
+set(PATCH_VERSION "67")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -3786,6 +3790,204 @@ if(_fj_cr_found EQUAL -1)
     message(STATUS "Applied compound-repair patch to feasibilityjump.hh")
 else()
     message(STATUS "Compound-repair patch already applied to feasibilityjump.hh, skipping")
+endif()
+
+# --- FeasibilityJump: cuOpt's tight-row exchange (#400) ---
+# cuOpt's `find_tight_row_exchange` (`cpu/search/moves.hpp`), which
+# `cpu/loop.cpp` tries at a local minimum after the cardinality exchange and
+# the compound repair, and not on a perturbation step, on every lane (no
+# `use_` flag gates it).  With `MovePolicy::tightRowExchange` set,
+# `selectScalarVariable`'s local-minimum branch tries it there, when neither
+# applied; an applied pair is the step's move.  Unset, the solver is
+# upstream's, draw for draw.  Pinned by `tests/test_fj_move_policy.cpp`.
+file(READ "${MIP_DIR}/feasibilityjump.hh" FJ_TR)
+string(FIND "${FJ_TR}" "bool tryTightRowExchange(" _fj_tr_found)
+if(_fj_tr_found EQUAL -1)
+    set(_fj_tr_field_old [=[
+    bool compoundRepair = false;
+  };
+]=])
+    set(_fj_tr_field_new [=[
+    bool compoundRepair = false;
+    // mip-heuristics (#400): cuOpt's tight-row exchange
+    // (`find_tight_row_exchange`).  At a feasible local minimum with an
+    // objective weight above 0, it steps an integer objective column of a
+    // tight row by 1 in its improving direction and moves a second column of
+    // that row to keep the row's activity, the best such pair taken if it
+    // scores above 0.
+    bool tightRowExchange = false;
+  };
+]=])
+    set(_fj_tr_reserve_old [=[
+    if (policy.pairLift || policy.compoundRepair) {
+]=])
+    set(_fj_tr_reserve_new [=[
+    // mip-heuristics (#400): the tight-row exchange shares it too.
+    if (policy.pairLift || policy.compoundRepair || policy.tightRowExchange) {
+]=])
+    set(_fj_tr_clear_old [=[
+    nCompoundRepairs = 0;  // mip-heuristics (#399)
+]=])
+    set(_fj_tr_clear_new [=[
+    nCompoundRepairs = 0;  // mip-heuristics (#399)
+    nTightRowExchanges = 0;  // mip-heuristics (#400)
+]=])
+    set(_fj_tr_api_old [=[
+  size_t numCompoundRepairs() const { return nCompoundRepairs; }
+]=])
+    set(_fj_tr_api_new [=[
+  size_t numCompoundRepairs() const { return nCompoundRepairs; }
+  // The tight-row exchanges this search applied (#400).
+  size_t numTightRowExchanges() const { return nTightRowExchanges; }
+]=])
+    set(_fj_tr_local_min_old [=[
+    if (!perturbing && movePolicy.compoundRepair && tryCompoundRepair())
+      return kExchangeMoved;
+]=])
+    set(_fj_tr_local_min_new [=[
+    if (!perturbing && movePolicy.compoundRepair && tryCompoundRepair())
+      return kExchangeMoved;
+    // mip-heuristics (#400): cuOpt's tight-row exchange, when neither
+    // applied.
+    if (!perturbing && movePolicy.tightRowExchange && tryTightRowExchange())
+      return kExchangeMoved;
+]=])
+    set(_fj_tr_impl_old [=[
+  // Set `varIdx` to `newValue` and update every move it touches: upstream's
+  // `doVariableMove` tail, shared with the exchange (#218).
+]=])
+    set(_fj_tr_impl_new [=[
+  // mip-heuristics (#400): cuOpt's `find_tight_row_exchange` samples: the
+  // rows, the primaries of a tight row, the helpers of each primary; and
+  // the exchanges applied.
+  static constexpr size_t kTightRowRows = 4;
+  static constexpr size_t kTightRowPrimaries = 12;
+  static constexpr size_t kTightRowHelpers = 16;
+  size_t nTightRowExchanges = 0;
+
+  // cuOpt's `find_tight_row_exchange`, the pair then applied as two moves.
+  // Only with no row violated and `objectiveWeight` above 0.  Of
+  // `kTightRowRows` consecutive rows from a random one, cyclic, so a model
+  // with fewer rows sees one twice as cuOpt's does, a row is used if `|rhs - lhs|` is within the row tolerance and it has 2
+  // entries or more.  min(`kTightRowPrimaries`, width) cyclic entries of
+  // it from a random one are primaries: an integer column with a cost,
+  // stepped by -1 if the cost is positive and +1 if not, within its bounds
+  // and not barred by cuOpt's relaxed tabu.  min(`kTightRowHelpers`,
+  // width) cyclic entries from a random one are each primary's helpers: a
+  // helper `h` of entry `b` goes to `h - a * delta / b`, which keeps the
+  // row's activity, an integer one rounded away from its value, then
+  // clamped to its bounds.  A zero entry, the primary itself, a non-finite
+  // target, a move below the row tolerance or one the relaxed tabu bars
+  // skips the helper.  Each pair is scored by `pairScore`; the best wins, a
+  // tie going to the smaller objective change, then the older pair
+  // (`pairAge`), then the smaller primary, then the smaller helper, as
+  // `two_opt_move_t::operator>`; it is applied only if its score is above
+  // 0.  Reading: cuOpt's bounds check allows the integrality tolerance;
+  // this solver's integer columns sit on integers inside integral bounds,
+  // so a unit step is in or out by a whole unit and the exact check is the
+  // same test.  Charged per entry read and per pair's entries scored.
+  bool tryTightRowExchange() {
+    const size_t nRows = problem.constraints.size();
+    if (!problem.violatedConstraints.empty() || !(objectiveWeight > 0.0) ||
+        nRows == 0)
+      return false;
+    // Local copies: the header builds as C++11 (`tryCompoundRepair`).
+    const size_t maxRows = kTightRowRows;
+    const size_t maxPrimaries = kTightRowPrimaries;
+    const size_t maxHelpers = kTightRowHelpers;
+    const double tol = problem.rowTolerance();
+    uint32_t first = UINT_MAX;
+    uint32_t second = UINT_MAX;
+    double firstValue = 0.0;
+    double secondValue = 0.0;
+    double bestScore = -std::numeric_limits<double>::infinity();
+    double bestObjectiveDelta = std::numeric_limits<double>::infinity();
+    size_t bestAge = SIZE_MAX;
+    const size_t firstRow = rng() % nRows;
+    for (size_t r = 0; r < maxRows; ++r) {
+      const Constraint& row = problem.constraints[(firstRow + r) % nRows];
+      if (std::fabs(row.rhs - row.incumbentLhs) > tol) continue;
+      const size_t width = row.coeffs.size();
+      if (width < 2) continue;
+      const size_t primaries = std::min(maxPrimaries, width);
+      const size_t helpers = std::min(maxHelpers, width);
+      for (size_t q = 0, p = rng() % width; q < primaries;
+           ++q, p = p + 1 == width ? 0 : p + 1) {
+        totalEffort += 1;
+        const IdxCoeff& entry = row.coeffs[p];
+        const uint32_t primary = entry.idx;
+        const Var& pv = problem.vars[primary];
+        if (entry.coeff == 0.0 || pv.objectiveCoeff == 0.0 ||
+            pv.vartype != VarType::Integer)
+          continue;
+        const double delta = pv.objectiveCoeff > 0.0 ? -1.0 : 1.0;
+        const double value = problem.incumbentAssignment[primary] + delta;
+        if (value < pv.lb || value > pv.ub ||
+            tabuForbids(primary, value, true))
+          continue;
+
+        for (size_t hq = 0, hp = rng() % width; hq < helpers;
+             ++hq, hp = hp + 1 == width ? 0 : hp + 1) {
+          totalEffort += 1;
+          const IdxCoeff& h = row.coeffs[hp];
+          if (h.idx == primary || h.coeff == 0.0) continue;
+          const Var& hv = problem.vars[h.idx];
+          const double old = problem.incumbentAssignment[h.idx];
+          double helperValue = old - entry.coeff * delta / h.coeff;
+          if (hv.vartype == VarType::Integer)
+            helperValue = helperValue > old ? std::ceil(helperValue)
+                                            : std::floor(helperValue);
+          helperValue = std::min(std::max(helperValue, hv.lb), hv.ub);
+          const double helperDelta = helperValue - old;
+          if (!std::isfinite(helperValue) || std::fabs(helperDelta) < tol ||
+              tabuForbids(h.idx, helperValue, true))
+            continue;
+          const double score = pairScore(primary, delta, h.idx, helperDelta);
+          const double objective =
+              pv.objectiveCoeff * delta + hv.objectiveCoeff * helperDelta;
+          const size_t age = pairAge(primary, h.idx);
+          const bool better =
+              score != bestScore ? score > bestScore
+              : objective != bestObjectiveDelta
+                  ? objective < bestObjectiveDelta
+              : age != bestAge   ? age < bestAge
+              : primary != first ? primary < first
+                                 : h.idx < second;
+          if (!better) continue;
+          bestScore = score;
+          bestObjectiveDelta = objective;
+          bestAge = age;
+          first = primary;
+          second = h.idx;
+          firstValue = value;
+          secondValue = helperValue;
+        }
+      }
+    }
+    if (first == UINT_MAX || !(bestScore > 0.0)) return false;
+    moveVariable(first, firstValue);
+    moveVariable(second, secondValue);
+    nTightRowExchanges += 1;
+    return true;
+  }
+
+  // Set `varIdx` to `newValue` and update every move it touches: upstream's
+  // `doVariableMove` tail, shared with the exchange (#218).
+]=])
+    foreach(_a field reserve clear api local_min impl)
+        string(FIND "${FJ_TR}" "${_fj_tr_${_a}_old}" _fj_tr_${_a}_at)
+        if(_fj_tr_${_a}_at EQUAL -1)
+            message(FATAL_ERROR
+                "feasibilityjump.hh patch failed: the #400 anchor '${_a}' no "
+                "longer matches (upstream reformat?). Re-anchor the block. "
+                "${CLEAN_REBUILD}")
+        endif()
+        string(REPLACE "${_fj_tr_${_a}_old}" "${_fj_tr_${_a}_new}" FJ_TR "${FJ_TR}")
+    endforeach()
+    file(WRITE "${MIP_DIR}/feasibilityjump.hh" "${FJ_TR}")
+    message(STATUS "Applied tight-row exchange patch to feasibilityjump.hh")
+else()
+    message(STATUS "Tight-row exchange patch already applied to feasibilityjump.hh, skipping")
 endif()
 
 # Note: upstream's standalone `feasibilityJump()` is *not* patched to charge

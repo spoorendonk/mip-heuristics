@@ -3611,6 +3611,30 @@ policy draws nothing and searches exactly as upstream does. The parts:
   tie-break, which the issue names, is absent, as `find_compound_repair`
   never sets `objective_delta`. Charged per entry read and per pair's
   entries scored.
+- **Tight-row exchange** (#400; cuOpt's `search/moves.hpp`
+  `find_tight_row_exchange`, every lane but 0, as no flag gates it in
+  cuOpt): at a local minimum with no row violated and the objective weight
+  above 0, after the exchange and the compound repair when neither applied,
+  and not on a perturbation step, as cuOpt's `loop.cpp` orders them. Of
+  `kTightRowRows` consecutive rows from a random one, cyclic (a model with
+  fewer rows sees one twice, as cuOpt's), a row is used if `|rhs - lhs|` is
+  within the row tolerance and it has two entries or more.
+  `min(kTightRowPrimaries, width)` cyclic entries of it from a random one
+  are primaries: an integer column with a cost, stepped by -1 if the cost
+  is positive and +1 if not, within its bounds and not barred by cuOpt's
+  relaxed tabu. `min(kTightRowHelpers, width)` cyclic entries of the same
+  row from a random one are each primary's helpers: entry `b` of column `h`
+  goes to `h - a * delta / b`, which keeps the row's activity, an integer
+  one rounded away from its value, then clamped to its bounds. A zero
+  entry, the primary itself, a non-finite target, a move below the row
+  tolerance or one the relaxed tabu bars skips the helper. A pair is scored
+  as the compound repair's; the best wins, ties to the smaller objective
+  change, then the older pair, then the smaller primary, then helper, as
+  `two_opt_move_t::operator>`; it is the step's move only if its score is
+  above 0. Our reading: cuOpt's bounds check allows the integrality
+  tolerance, this one is exact, the same test on integer columns at
+  integers inside integral bounds. Charged per entry read and per pair's
+  entries scored.
 
 **Mapping notes**: cuOpt samples rows (`mtm_viol_samples` violated rows,
 `mtm_sat_samples` satisfied ones) and scores the columns in them; HiGHS's FJ
@@ -3789,6 +3813,28 @@ objective over certified big-M geometry.
 - **Meaning**: cuOpt's `helper_samples` (#399): the most entries of a
   primary's blocker row a compound-repair search tries as its second
   column.
+
+### `kTightRowRows`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `4`
+- **Meaning**: cuOpt's `row_samples` in `find_tight_row_exchange` (#400):
+  the rows one tight-row-exchange search reads, consecutive and cyclic from
+  a random one; a member of the patched `FeasibilityJumpSolver`.
+
+### `kTightRowPrimaries`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `12`
+- **Meaning**: cuOpt's `primary_samples` (#400): the most entries of each
+  tight row a tight-row-exchange search tries as its stepped column.
+
+### `kTightRowHelpers`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `16`
+- **Meaning**: cuOpt's `helper_samples` (#400): the most entries of the
+  same row a tight-row-exchange search tries as each primary's partner.
 
 ## FJ Exchange (issue #218)
 

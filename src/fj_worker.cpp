@@ -59,6 +59,7 @@ FeasibilityJumpSolver::MovePolicy to_solver_policy(const FjMovePolicy& p, uint32
     out.perturbInterval = p.perturb_interval;
     out.pairLift = p.pair_lift;
     out.compoundRepair = p.compound_repair;
+    out.tightRowExchange = p.tight_row_exchange;
     return out;
 }
 
@@ -231,6 +232,10 @@ bool FjWorker::pair_lift() const {
 
 bool FjWorker::compound_repair() const {
     return impl_ && impl_->solver.movePolicyInUse().compoundRepair;
+}
+
+bool FjWorker::tight_row_exchange() const {
+    return impl_ && impl_->solver.movePolicyInUse().tightRowExchange;
 }
 
 bool FjWorker::add_columns() {

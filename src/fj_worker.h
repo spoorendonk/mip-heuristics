@@ -118,6 +118,9 @@ public:
     [[nodiscard]] bool pair_lift() const;
     // Whether it compound-repairs (#399), on the same terms.  For the tests.
     [[nodiscard]] bool compound_repair() const;
+    // Whether it tight-row-exchanges (#400), on the same terms.  For the
+    // tests.
+    [[nodiscard]] bool tight_row_exchange() const;
 
     // A substituted slot's worker (#387): this worker's model is
     // `reduction`'s, and each find is lifted into `parent`, the slot's

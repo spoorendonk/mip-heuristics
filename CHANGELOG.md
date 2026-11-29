@@ -209,6 +209,13 @@ linked from each entry.
   move leaves violated, when the pair scores above 0 (the weighted
   violation drop, less the objective term). A default run is unchanged: the
   option stays off.
+- **FJ's lanes try cuOpt's tight-row exchange at a feasible local minimum**
+  (#400, part of #375): with `mip_heuristic_fj_personas` on, a worker on
+  any lane but 0, stuck at a feasible point with its objective weight above
+  0, steps an integer column with a cost in a tight row by 1 in its
+  improving direction and moves a second column of that row to keep the
+  row's activity, when the pair scores above 0. A default run is unchanged:
+  the option stays off.
 - **FJ's lanes gain cuOpt's fixed-charge network start** (#383, part of
   #372): with `mip_heuristic_fj_personas` on, every lane but 0 and 8 whose
   first worker starts without a kept point, on a model that certifies as a

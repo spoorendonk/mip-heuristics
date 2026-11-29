@@ -384,6 +384,8 @@ TEST_CASE("move policy: the lane table is cuOpt's", "[core][fj_move_policy]") {
         CHECK(p.pair_lift);
         // cuOpt's `use_compound_repair`, on lanes 3, 5 and 11 (#399).
         CHECK(p.compound_repair == (lane == 3 || lane == 5 || lane == 11));
+        // cuOpt's tight-row exchange, on every lane but 0 (#400).
+        CHECK(p.tight_row_exchange);
         // The slot's lane is what counts, and the draw is the seed's.
         CHECK(lane_move_policy(lane + kLanePeriod, false, kSeed) == p);
         const auto in = [](size_t v, SampleRange r) { return v >= r.lo && v < r.hi; };
@@ -1253,4 +1255,118 @@ TEST_CASE("move policy: a reset search compound-repairs as a fresh one", "[core]
     reused.run(kSteps);
     CHECK(reused.solver.effort() == fresh.solver.effort());
     CHECK(reused.solver.numCompoundRepairs() == fresh.solver.numCompoundRepairs());
+}
+
+namespace {
+
+// Integers in [0, `kTightUb`] in four rows of two, each held tight at every
+// feasible point that pays (two equalities, a `<=` the objective presses up
+// against, a `>=` it presses down against), the column with the larger cost
+// in its row the worse.  From a feasible point, a single move breaks its row
+// or worsens the objective; stepping the worse column by 1 and its partner
+// the other way keeps the row's activity and improves it (#400).
+const std::vector<double> kTightCost = {2.0, 1.0, -1.0, -3.0, -1.0, -3.0, 2.0, 3.0};
+const std::vector<Row> kTightRows = {{fj::RowType::Equal, 3.0, {0, 1}},
+                                     {fj::RowType::Equal, 3.0, {2, 3}},
+                                     {fj::RowType::Lte, 4.0, {4, 5}, {1.0, 2.0}},
+                                     {fj::RowType::Gte, 2.0, {6, 7}}};
+constexpr double kTightUb = 3.0;
+
+// Runs `kSteps` callbacks under `policy` with the tight-row exchange on,
+// and checks, independently of the solver's code, each step that applied
+// one: it started with no row violated, moved exactly two columns, one by
+// exactly 1, both in a row that was tight before and has the same activity
+// after, and lowered the objective.  Returns the exchanges applied.
+size_t check_tight_row_exchanges(Policy policy) {
+    Harness h(kTightCost, kTightRows, kTightUb);
+    policy.tightRowExchange = true;
+    h.solver.setMovePolicy(policy);
+    std::vector<double> before;
+    std::optional<size_t> last_clock;
+    size_t exchanges = 0;
+    h.run(kSteps, [&] {
+        const size_t clock = h.solver.currentMoveClock();
+        const std::vector<double> now = values_of(h);
+        if (last_clock && clock != *last_clock) {
+            REQUIRE(clock == *last_clock + 1);
+            const size_t n = h.solver.numTightRowExchanges();
+            CHECK(n <= exchanges + 1);
+            if (n > exchanges) {
+                CHECK(satisfies(kTightRows, before));
+                std::vector<int> moved;
+                for (size_t col = 0; col < now.size(); ++col) {
+                    if (now[col] != before[col]) {
+                        moved.push_back(static_cast<int>(col));
+                    }
+                }
+                REQUIRE(moved.size() == 2);
+                CHECK(std::ranges::any_of(
+                    moved, [&](int col) { return std::fabs(now[col] - before[col]) == 1.0; }));
+                CHECK(std::ranges::any_of(kTightRows, [&](const Row& r) {
+                    return std::ranges::count(r.index, moved[0]) == 1 &&
+                           std::ranges::count(r.index, moved[1]) == 1 &&
+                           std::fabs(lhs_of(r, before) - r.rhs) <= kTolerance &&
+                           std::fabs(lhs_of(r, now) - lhs_of(r, before)) <= kTolerance;
+                }));
+                CHECK(objective_of(kTightCost, now) < objective_of(kTightCost, before));
+            }
+            exchanges = n;
+        }
+        last_clock = clock;
+        before = now;
+    });
+    return exchanges;
+}
+
+}  // namespace
+
+TEST_CASE("move policy: a tight-row exchange keeps a tight row's activity and lowers the objective",
+          "[core][fj_move_policy]") {
+    const Policy tabu{.tabuTenureMin = 4, .tabuTenureMax = 10};
+    for (const Policy& policy : {Policy{}, tabu}) {
+        CAPTURE(policy.tabuTenureMax);
+        CHECK(check_tight_row_exchanges(policy) > 0);
+    }
+}
+
+TEST_CASE("move policy: no tight-row exchange while a row is violated", "[core][fj_move_policy]") {
+    // `kRows` is never feasible: the exchange leaves the search upstream's,
+    // draw for draw.
+    Harness upstream(kCost, kRows);
+    Harness exchanging(kCost, kRows);
+    exchanging.solver.setMovePolicy(Policy{.tightRowExchange = true});
+    check_same_search(upstream, exchanging);
+    CHECK(exchanging.solver.numTightRowExchanges() == 0);
+}
+
+TEST_CASE("move policy: a tight-row exchange changes the search on a feasible model",
+          "[core][fj_move_policy]") {
+    Harness upstream(kTightCost, kTightRows, kTightUb);
+    Harness defaulted(kTightCost, kTightRows, kTightUb);
+    Harness exchanging(kTightCost, kTightRows, kTightUb);
+    defaulted.solver.setMovePolicy(Policy{});
+    exchanging.solver.setMovePolicy(Policy{.tightRowExchange = true});
+    check_same_search(upstream, defaulted, kTightRows.size());
+    CHECK(defaulted.solver.numTightRowExchanges() == 0);
+    exchanging.run(kSteps);
+    CHECK(exchanging.solver.numTightRowExchanges() > 0);
+    CHECK(exchanging.solver.effort() != upstream.solver.effort());
+}
+
+TEST_CASE("move policy: a reset search tight-row-exchanges as a fresh one",
+          "[core][fj_move_policy]") {
+    const Policy policy{.tightRowExchange = true};
+    Harness fresh(kTightCost, kTightRows, kTightUb);
+    Harness reused(kTightCost, kTightRows, kTightUb);
+    fresh.solver.setMovePolicy(policy);
+    reused.solver.setMovePolicy(policy);
+    reused.run(kSteps);
+    REQUIRE(reused.solver.numTightRowExchanges() > 0);
+    reused.solver.resetWeights();
+    reused.solver.resetSearch(0);
+    CHECK(reused.solver.numTightRowExchanges() == 0);
+    fresh.run(kSteps);
+    reused.run(kSteps);
+    CHECK(reused.solver.effort() == fresh.solver.effort());
+    CHECK(reused.solver.numTightRowExchanges() == fresh.solver.numTightRowExchanges());
 }

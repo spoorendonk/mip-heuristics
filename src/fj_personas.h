@@ -547,6 +547,8 @@ struct FjMovePolicy {
     bool pair_lift = false;
     // cuOpt's compound repair (#399), `MovePolicy::compoundRepair`.
     bool compound_repair = false;
+    // cuOpt's tight-row exchange (#400), `MovePolicy::tightRowExchange`.
+    bool tight_row_exchange = false;
 
     bool operator==(const FjMovePolicy&) const = default;
 };
