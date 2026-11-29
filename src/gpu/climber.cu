@@ -1018,8 +1018,18 @@ std::int32_t default_climbers(std::string& error) {
 bool create_context(std::string& error) {
     // `cudaSetDeviceFlags` initializes an uninitialized device with the
     // flags; `cudaFree(nullptr)` makes sure the context exists either way.
-    return ok(cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync), "create_context", error) &&
-           ok(cudaFree(nullptr), "create_context", error);
+    // A context already live in the process (another library's, or a
+    // caller's) refuses new flags with `cudaErrorSetOnActiveProcess`: it
+    // keeps its own scheduling, which costs a spinning wait at worst, so
+    // that is no failure (#409).  `cudaGetLastError` clears it, or the next
+    // launch check would report it.
+    const cudaError_t flags = cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
+    if (flags == cudaErrorSetOnActiveProcess) {
+        static_cast<void>(cudaGetLastError());
+    } else if (!ok(flags, "create_context", error)) {
+        return false;
+    }
+    return ok(cudaFree(nullptr), "create_context", error);
 }
 
 struct Climber::Impl {
@@ -1225,9 +1235,13 @@ bool Climber::init(std::int32_t k, std::span<const double> start, std::uint64_t 
                                         error, s.m, c.x, c.lhs, c.weight, s.violated_flag.get())) {
         return false;
     }
+    // Synchronized before success (#409): the kernels above are queued on
+    // the default stream, and a fault in one would otherwise surface at the
+    // next `run`'s copy-back, reported as `run`'s.
     const bool built = s.compact(s.m.ncon, s.violated_flag.get(), c.violated, c.violated_pos,
                                  &c.s->n_violated, "violated set", error) &&
-                       s.reset_moves(k, error);
+                       s.reset_moves(k, error) &&
+                       ok(cudaStreamSynchronize(nullptr), "init: sync", error);
     s.initialized[static_cast<std::size_t>(k)] = built ? 1 : 0;
     return built;
 }

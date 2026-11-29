@@ -179,6 +179,19 @@ TEST_CASE("gpu_fj: an empty row gives no constraint, as upstream stores none", "
     REQUIRE(m.row_con_start[2] == 2);
 }
 
+// #409: a context already live in the process refuses new device flags;
+// `create_context` takes it as it is, and leaves no error for the next
+// call to report.
+TEST_CASE("gpu_fj: create_context accepts a context that is already live", "[gpu_fj]") {
+    std::string error;
+    REQUIRE(gpu_fj::create_context(error));
+    REQUIRE(error.empty());
+    REQUIRE(gpu_fj::create_context(error));
+    REQUIRE(error.empty());
+    REQUIRE(gpu_fj::default_climbers(error) > 0);
+    REQUIRE(error.empty());
+}
+
 // #317: the grid climber's fit is the design note's formula on #315, the
 // model once and each climber on top, before any upload; a size no model
 // can have never fits.
