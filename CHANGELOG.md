@@ -7,6 +7,14 @@ linked from each entry.
 
 ### Added
 
+- **FJ's lane 5 tries cuOpt's p-median start** (#396, part of #373): with
+  `mip_heuristic_fj_personas` on, lane 5's first worker recognises a
+  p-median or p-center model (epigraph or chain form) and runs a
+  random-restart swap search over its open facilities, up to a tenth of the
+  worker's effort. It starts from the best point if that point is feasible.
+  The network start after it keeps a tree only if the tree beats that
+  point. A default run is unchanged.
+
 - **A Python package** (#364): `pip install
   git+https://github.com/spoorendonk/mip-heuristics` builds highspy against
   the patched HiGHS and installs it as `mip_heuristics`, beside any upstream

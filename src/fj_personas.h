@@ -786,6 +786,11 @@ bool pmedian_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
 // cuOpt's `check_variable_feasibility`: every column of `x` within its
 // bounds and every integer column integral, to `feastol`.
 bool within_domains(const ProblemView& problem, const std::vector<double>& x, StartBudget& budget);
+// cuOpt's `try_commit_start` objective test: whether `x`'s objective is
+// below `beat` by more than `kStartCommitGain`, charged one pass over the
+// columns; always true, and free, for an infinite `beat` (nothing kept yet).
+bool beats(const ProblemView& problem, const std::vector<double>& x, double beat,
+           StartBudget& budget);
 
 // cuOpt's LP start (#217): `cpu/setup/lp.cpp` `apply_lp_rounded_start`,
 // whose pump (`cpu/search/fp.cpp` `run_cpu_feasibility_pump`) runs only

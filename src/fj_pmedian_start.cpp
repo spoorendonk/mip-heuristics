@@ -720,7 +720,7 @@ bool pmedian_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
     std::vector<double> candidate = build_point(problem, m, best_set, budget);
     if (!within_domains(problem, candidate, budget) ||
         count_violated_rows(problem, candidate, budget) != 0 || budget.expired() ||
-        problem.objective(candidate) >= beat - kStartCommitGain) {
+        !beats(problem, candidate, beat, budget)) {
         return false;
     }
     x = std::move(candidate);

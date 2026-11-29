@@ -1280,6 +1280,15 @@ bool within_domains(const ProblemView& problem, const std::vector<double>& x, St
     return true;
 }
 
+bool beats(const ProblemView& problem, const std::vector<double>& x, double beat,
+           StartBudget& budget) {
+    if (!std::isfinite(beat)) {
+        return true;
+    }
+    budget.charge(static_cast<size_t>(problem.ncol));
+    return problem.objective(x) < beat - kStartCommitGain;
+}
+
 bool affine_equality_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
                            StartBudget& budget) {
     const size_t cap = affine_effort_cap(budget);
@@ -1763,6 +1772,7 @@ void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
     if (persona == FjPersona::kPmedian) {
         Rng rng = pmedian_rng(seed);
         if (pmedian_start(searched, rng, start, budget)) {
+            budget.charge(static_cast<size_t>(searched.ncol));
             kept = searched.objective(start);
         }
     }

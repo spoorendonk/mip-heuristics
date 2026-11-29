@@ -1954,6 +1954,7 @@ TEST_CASE("personas: the p-median start reads the chain form", "[core][fj_person
     const Setup s(lp, highs.getOptions().log_options);
     std::vector<double> x(13, 0.5);
     StartBudget budget(s.exec, 100'000);
+    const size_t cap = pmedian_effort_cap(budget);
     Rng rng = pmedian_rng(0);
     REQUIRE(pmedian_start(s.problem, rng, x, budget));
     CHECK(is_feasible(lp, x));
@@ -1961,7 +1962,7 @@ TEST_CASE("personas: the p-median start reads the chain form", "[core][fj_person
     std::vector<double> expected(13, 0.0);
     expected[1] = expected[3] = 1;
     CHECK(x == expected);
-    CHECK(budget.effort() >= pmedian_effort_cap(budget));
+    CHECK(budget.effort() >= cap);
 }
 
 TEST_CASE("personas: the p-median start leaves a model it does not recognise alone",
