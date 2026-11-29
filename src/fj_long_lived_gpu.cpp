@@ -26,17 +26,6 @@ namespace fj {
 
 namespace {
 
-// How long the race sleeps between two `poll`s of a launch, and between two
-// looks at a CUDA context still being created.  With the two replays a
-// stop's halted steps take (`GridClimber::request_stop`), it is what a join
-// waits on once the owner stops the race.
-constexpr std::chrono::milliseconds kGridPollInterval{1};
-
-// The replays one launch asks for.  A few, as `grid_climber.h` asks: the
-// host looks at its stop, the pool's best and each climber's finds once a
-// launch, and `launch` keeps the next replay queued meanwhile.
-constexpr std::uint64_t kGridLaunchReplays = 4;
-
 // Polls until the CUDA context exists.  False when it failed (`error` set)
 // or the race ended first (`context_pending`), which no warning reports:
 // the context's creation is not the race's to wait for (fj_race.cpp).

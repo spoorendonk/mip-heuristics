@@ -4201,7 +4201,7 @@ must move with them on a HiGHS bump.
 
 ### `kGridPollInterval` — the long-lived race's sleep between two polls
 
-- **File**: `src/fj_long_lived_gpu.cpp`
+- **File**: `src/fj_race.h`
 - **Default**: `1 ms`
 - **Meaning**: long-lived mode's GPU race (#340) sleeps this long between
   two `GridClimber::poll`s of a launch, and between two looks at a CUDA
@@ -4213,7 +4213,7 @@ must move with them on a HiGHS bump.
 
 ### `kGridLaunchReplays` — replays one long-lived launch asks for
 
-- **File**: `src/fj_long_lived_gpu.cpp`
+- **File**: `src/fj_race.h`
 - **Default**: `4`
 - **Meaning**: each `GridClimber::launch` of the long-lived race (#340)
   takes at most this many `steps_per_replay` replays, after which the host

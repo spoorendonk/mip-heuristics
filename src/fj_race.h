@@ -1,7 +1,9 @@
 #pragma once
 #include "heuristic_context.h"
 
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 class SolutionSink;
@@ -88,5 +90,18 @@ void warn_gpu_failure(const HighsLogOptions& log_options, bool raced, const std:
 // Nothing it throws leaves it: a throw is a failure, in `report.error`.
 void race_long_lived(const ProblemView& problem, const ExecutionContext& exec, int worker,
                      const RestartSource& source, SolutionSink& sink, GpuRaceReport& report);
+
+// How long `race_long_lived` sleeps between two `poll`s of a launch, and
+// between two looks at a CUDA context still being created.  With the two
+// replays a stop's halted steps take (`GridClimber::request_stop`), it is
+// what a join waits on once the owner stops the race.  Here so the GPU
+// bench (#325) drives the climber at the race's pace.
+inline constexpr std::chrono::milliseconds kGridPollInterval{1};
+
+// The replays one launch of `race_long_lived` asks for.  A few, as
+// `grid_climber.h` asks: the host looks at its stop, the pool's best and
+// each climber's finds once a launch, and `launch` keeps the next replay
+// queued meanwhile.
+inline constexpr std::uint64_t kGridLaunchReplays = 4;
 
 }  // namespace fj

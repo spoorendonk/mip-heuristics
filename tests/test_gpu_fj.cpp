@@ -1404,43 +1404,53 @@ double seconds_since(Clock::time_point t0) {
 // long from its setup on.  Its throughput is counted past an untimed
 // warm-up, as #278 counted it: the GPU's model build, seed and first launch
 // (which captures the graph), the CPU's first attempt (which builds FJ's
-// model).  Its quality is counted from the setup on, warm-up included.
+// model); NaN when the warm-up took the whole run.  Its quality is counted
+// from the setup on, the host model's build and the warm-up included.
 struct BenchRun {
     double steps_per_s = std::numeric_limits<double>::quiet_NaN();  // NaN: the CPU counts none
-    double effort_per_s = 0.0;  // upstream's effort, the unit GPU and CPU share
+    double effort_per_s =
+        std::numeric_limits<double>::quiet_NaN();  // upstream's effort, the unit GPU and CPU share
     // Seconds from the setup to the first feasible point, seen at the end
     // of the launch or attempt that found it; NaN when none was found.
     double first_feasible_s = std::numeric_limits<double>::quiet_NaN();
     // The best feasible objective, offset included; +inf when none.
     double best_objective = std::numeric_limits<double>::infinity();
     // The fewest rows any point violated (`GridClimber::Stats`); -1 for
-    // the CPU, whose FJ keeps that count private.
+    // the CPU, whose FJ keeps that count private, and for a GPU run whose
+    // model build the deadline cut short.
     std::int64_t min_violated = -1;
     // GPU seeds, the first included; 0 for the CPU.
     std::uint64_t seeds = 0;
 };
 
-// One grid climber under `options`, driven as the long-lived race drives it
-// (`fj_long_lived_gpu.cpp`) with a source that has no point: launches of the
-// race's four replays polled with its 1 ms sleep, each aimed below the best
-// so far, a finished climber seeded again from FJ's own start with its
-// weights kept and the next seed, and the launch the deadline falls in
-// stopped (`request_stop`).
-BenchRun grid_run(const gpu_fj::GridModelData& d, double offset,
-                  const gpu_fj::GridClimber::Options& options, double seconds) {
-    constexpr std::uint64_t kLaunchReplays = 4;    // the race's `kGridLaunchReplays`
-    constexpr std::chrono::milliseconds kPoll{1};  // the race's `kGridPollInterval`
+// One grid climber under `options` on `problem`, driven as the long-lived
+// race drives it (`fj_long_lived_gpu.cpp`) with a source that has no point:
+// the model build stopped at the deadline, launches of `kGridLaunchReplays`
+// replays polled every `kGridPollInterval`, each aimed below the best so
+// far, a finished climber seeded again from FJ's own start with its weights
+// kept and the next seed, and the launch the deadline falls in stopped
+// (`request_stop`).
+BenchRun grid_run(const ProblemView& problem, const gpu_fj::GridClimber::Options& options,
+                  double seconds) {
     std::string error;
+    BenchRun out;
     const Clock::time_point origin = Clock::now();
-    const auto model = gpu_fj::GridModel::build(d, options, error);
-    INFO(error);
-    REQUIRE(model != nullptr);
+    auto past = [&] { return seconds_since(origin) >= seconds; };
+    const gpu_fj::GridHostModel host(problem);
+    REQUIRE(host.legal_bounds());
+    const gpu_fj::GridModelData d = host.data();
+    const auto model =
+        gpu_fj::GridModel::build(d, options, error, std::numeric_limits<std::uint64_t>::max(),
+                                 gpu_fj::kGridRelatedSliceCells, past);
+    if (model == nullptr && error.empty()) {
+        return out;  // the deadline cut the build short
+    }
+    require_ok(model != nullptr, error);
     const auto climber = gpu_fj::GridClimber::create(*model, options, error);
-    REQUIRE(climber != nullptr);
+    require_ok(climber != nullptr, error);
     const std::vector<double> start = bound_start(d);
     std::uint64_t seed = 0;
-    REQUIRE(climber->seed(0, start, seed, false, error));
-    BenchRun out;
+    require_ok(climber->seed(0, start, seed, false, error), error);
     out.seeds = 1;
     std::int64_t min_violated = std::numeric_limits<std::int64_t>::max();
     double best = std::numeric_limits<double>::infinity();  // the model's space
@@ -1451,25 +1461,27 @@ BenchRun grid_run(const gpu_fj::GridModelData& d, double offset,
     double steps_warm = 0.0;
     double effort_warm = 0.0;
     std::optional<Clock::time_point> t0;
+    std::uint64_t timed_launches = 0;
     gpu_fj::GridClimber::Stats st;
-    const auto per_launch = kLaunchReplays * static_cast<std::uint64_t>(options.steps_per_replay);
+    const auto per_launch =
+        fj::kGridLaunchReplays * static_cast<std::uint64_t>(options.steps_per_replay);
     bool stopping = false;
     while (!stopping) {
         climber->set_target_objective(best);
-        REQUIRE(climber->launch(per_launch, error));
+        require_ok(climber->launch(per_launch, error), error);
         for (;;) {
             const gpu_fj::GridClimber::Poll poll = climber->poll(error);
-            REQUIRE(poll != gpu_fj::GridClimber::Poll::kFailed);
+            require_ok(poll != gpu_fj::GridClimber::Poll::kFailed, error);
             if (poll == gpu_fj::GridClimber::Poll::kDone) {
                 break;
             }
-            if (!stopping && seconds_since(origin) >= seconds) {
+            if (!stopping && past()) {
                 climber->request_stop();
                 stopping = true;
             }
-            std::this_thread::sleep_for(kPoll);
+            std::this_thread::sleep_for(fj::kGridPollInterval);
         }
-        REQUIRE(climber->stats(0, st, error));
+        require_ok(climber->stats(0, st, error), error);
         // Every improvement beat the target, so the climber's best is the run's.
         if (st.improvements > 0 && st.best_objective < best) {
             best = st.best_objective;
@@ -1478,23 +1490,27 @@ BenchRun grid_run(const gpu_fj::GridModelData& d, double offset,
             }
         }
         min_violated = std::min(min_violated, st.min_violated_rows);
-        if (!t0) {
+        if (t0) {
+            ++timed_launches;
+        } else {
             t0 = Clock::now();
             steps_warm = static_cast<double>(st.steps);
             effort_warm = static_cast<double>(st.effort);
         }
-        stopping = stopping || seconds_since(origin) >= seconds;
+        stopping = stopping || past();
         if (st.finished && !stopping) {
             steps_before += static_cast<double>(st.steps);
             effort_before += static_cast<double>(st.effort);
-            REQUIRE(climber->seed(0, start, ++seed, true, error));
+            require_ok(climber->seed(0, start, ++seed, true, error), error);
             ++out.seeds;
         }
     }
-    const double elapsed = seconds_since(*t0);
-    out.steps_per_s = (steps_before + static_cast<double>(st.steps) - steps_warm) / elapsed;
-    out.effort_per_s = (effort_before + static_cast<double>(st.effort) - effort_warm) / elapsed;
-    out.best_objective = offset + best;
+    if (t0.has_value() && timed_launches > 0) {
+        const double elapsed = seconds_since(*t0);
+        out.steps_per_s = (steps_before + static_cast<double>(st.steps) - steps_warm) / elapsed;
+        out.effort_per_s = (effort_before + static_cast<double>(st.effort) - effort_warm) / elapsed;
+    }
+    out.best_objective = problem.offset + best;
     out.min_violated = min_violated;
     return out;
 }
@@ -1517,11 +1533,15 @@ BenchRun cpu_run(const Setup& s, double seconds) {
     look();
     const Clock::time_point t0 = Clock::now();
     double effort = 0.0;
+    std::uint64_t timed_attempts = 0;
     while (seconds_since(origin) < seconds && !fj.finished()) {
         effort += static_cast<double>(fj.run_attempt(kAttemptBudget).effort);
+        ++timed_attempts;
         look();
     }
-    out.effort_per_s = effort / seconds_since(t0);
+    if (timed_attempts > 0) {
+        out.effort_per_s = effort / seconds_since(t0);
+    }
     out.best_objective = fj.best_found_objective();
     return out;
 }
@@ -1565,6 +1585,7 @@ BenchInput read_bench_input(const char* file = "gpu_fj_bench.txt") {
 TEST_CASE("gpu_fj: throughput and quality of the grid climber against a CPU FjWorker",
           "[.gpu_fj_bench]") {
     constexpr int kRepeats = 3;
+    constexpr double kWarmUpSeconds = 0.2;
     struct GridConfig {
         const char* name;
         bool objective;
@@ -1578,7 +1599,9 @@ TEST_CASE("gpu_fj: throughput and quality of the grid climber against a CPU FjWo
     const BenchInput input = read_bench_input();
     const double seconds = input.seconds;
     std::string error;
-    REQUIRE(gpu_fj::init_context_seconds(error) >= 0.0);
+    const double context_s = gpu_fj::init_context_seconds(error);
+    INFO(error);
+    REQUIRE(context_s >= 0.0);
     std::printf(
         "instance,ncol,nrow,nnz,config,repeat,steps_per_s,effort_per_s,first_feasible_s,"
         "best_objective,min_violated,seeds\n");
@@ -1602,12 +1625,20 @@ TEST_CASE("gpu_fj: throughput and quality of the grid climber against a CPU FjWo
                         static_cast<unsigned long long>(r.seeds));
             std::fflush(stdout);
         };
+        auto options_of = [](const GridConfig& c) {
+            gpu_fj::GridClimber::Options options;
+            options.objective = c.objective;
+            options.tabu = c.tabu;
+            return options;
+        };
+        // One short untimed run of each configuration first, so a kernel the
+        // runtime loads at its first use is not charged to a timed one.
+        for (const GridConfig& c : kGridConfigs) {
+            static_cast<void>(grid_run(s.problem, options_of(c), kWarmUpSeconds));
+        }
         for (int repeat = 0; repeat < kRepeats; ++repeat) {
             for (const GridConfig& c : kGridConfigs) {
-                gpu_fj::GridClimber::Options options;
-                options.objective = c.objective;
-                options.tabu = c.tabu;
-                print(c.name, repeat, grid_run(d, s.problem.offset, options, seconds));
+                print(c.name, repeat, grid_run(s.problem, options_of(c), seconds));
             }
             print("cpu1", repeat, cpu_run(s, seconds));
         }
