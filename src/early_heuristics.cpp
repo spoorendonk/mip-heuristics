@@ -27,6 +27,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -161,9 +162,11 @@ struct EarlyFj::Run {
                .stop = &stop} {}
 
     // The worker thread's body: build the view, size the budget, search.
-    // Slot 0 is plain FJ, as it has always been.  The lane slot runs its
-    // lane (`fj_personas`), the unit-commitment start first, with a budget
-    // of the same size: each cuOpt lane has its own.
+    // Slot 0 is plain FJ.  The lane slot runs its lane (`fj_personas`), the
+    // unit-commitment start first, with a budget of the same size: each
+    // cuOpt lane has its own.  A rebuilt worker of either slot restarts from
+    // the shared sink, so from the other slot's points too.  A lane thread
+    // that cannot be started leaves slot 0 to run alone.
     void search() {
         std::thread lane_thread;
         try {
@@ -182,14 +185,18 @@ struct EarlyFj::Run {
             if (lane_slot) {
                 HeuristicBudget lane = budget;
                 lane.fj_personas = true;
-                lane_thread = std::thread([this, lane] {
-                    try {
-                        lane_effort = fj::run_until_stopped(
-                            *problem, lane, exec, kUnitCommitmentSlot, RestartSource{}, *sink);
-                    } catch (...) {
-                        lane_error = std::current_exception();
-                    }
-                });
+                try {
+                    lane_thread = std::thread([this, lane] {
+                        try {
+                            lane_effort = fj::run_until_stopped(
+                                *problem, lane, exec, kUnitCommitmentSlot, RestartSource{}, *sink);
+                        } catch (...) {
+                            lane_error = std::current_exception();
+                        }
+                    });
+                } catch (const std::system_error&) {
+                    // No thread to be had: slot 0 alone, as without the lane.
+                }
             }
             effort = fj::run_until_stopped(*problem, budget, exec, 0, RestartSource{}, *sink);
         } catch (...) {
@@ -245,10 +252,12 @@ EarlyFj::EarlyFj(HighsMipSolver& mipsolver) : mipsolver_(mipsolver) {
     if (mipsolver.submip || options.mip_heuristic_early_fj_effort <= 0.0) {
         return;
     }
-    // The chain has a slot on lane 6 when it has that many workers
+    // The chain has a slot on lane 6 when it runs FJ with that many workers
     // (`make_exec`); read here, on the solving thread.
-    const bool lane_slot =
-        options.mip_heuristic_fj_personas && highs::parallel::num_threads() > kUnitCommitmentSlot;
+    const bool lane_slot = options.mip_heuristic_fj_personas &&
+                           options.mip_heuristic_fj_effort > 0.0 &&
+                           options.mip_heuristic_run_feasibility_jump &&
+                           highs::parallel::num_threads() > kUnitCommitmentSlot;
     run_ = std::make_unique<Run>(mipsolver, options.mip_heuristic_early_fj_effort, lane_slot);
     run_->t0_s = EffortLedger(mipsolver).now_s();
     Run* run = run_.get();

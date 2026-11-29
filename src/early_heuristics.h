@@ -19,15 +19,17 @@ namespace heuristics {
 // limit.  Patience and the rebuild restart point are FJ's own
 // (`mip_heuristic_fj_patience`, `mip_heuristic_fj_restart`).
 //
-// With `mip_heuristic_fj_personas` on and at least 7 HiGHS threads, so that
-// the chain has an FJ slot on lane 6, that thread starts a second worker on
+// With `mip_heuristic_fj_personas` and the chain's FJ on and at least 7 HiGHS
+// threads, so that the chain has an FJ slot on lane 6, that thread starts a
+// second worker on
 // the same view once it is built: slot 6, lane 6 of the lane table, whose
 // first start is cuOpt's unit-commitment start (#406).  cuOpt runs that start
 // in its early CPU FJ, on the original model, before its scaling and Papilo
 // (`solve_mip_helper`); HiGHS's presolve scales the rows it reads
 // (`HPresolve::scaleMIP`), so the chain's lane 6 never recognises the family.
 // The slot has a budget of its own, the size of slot 0's, and offers into the
-// same sink.  Slot 0 stays plain FJ.  cuOpt's early FJ runs more lanes than
+// same sink, from which either slot's rebuilt workers restart.  Slot 0 stays
+// plain FJ.  cuOpt's early FJ runs more lanes than
 // these two; only lane 6 is run here, for the one start that needs the
 // original model.
 //

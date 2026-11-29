@@ -2714,8 +2714,9 @@ FJ, on the original model, before its scaling and Papilo; the chain's lane
 scaling (`HPresolve::scaleMIP`, on with `presolve=off` too) and reductions
 take away the structure, so it declines MIPLIB's uccase family. Early FJ
 (`mip_heuristic_early_fj_effort`) therefore runs slot 6 on the original
-model as well, with `mip_heuristic_fj_personas` on and at least 7 HiGHS
-threads (the chain then has a slot 6), on a second thread and a budget
+model as well, with `mip_heuristic_fj_personas` and the chain's FJ on and
+at least 7 HiGHS threads (the chain then has a slot 6), on a second
+thread and a budget
 the size of its slot 0's, where the start sees the unscaled rows.
 **Deviation**: cuOpt's early FJ runs more lanes; early FJ runs slot 0,
 plain FJ, and this one.
