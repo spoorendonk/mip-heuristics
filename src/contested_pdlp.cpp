@@ -15,8 +15,6 @@
 
 namespace {
 
-constexpr HighsInt kMinPdlpIterCap = 100;
-
 // `setOptionValue` reports an unknown or out-of-range option only through
 // its return status plus a HiGHS log line.  We set `output_flag=false` on
 // this instance, so the log line is suppressed and a typo'd or renamed

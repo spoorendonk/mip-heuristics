@@ -1,15 +1,75 @@
 #pragma once
 
-#include <cstddef>
+#include "heuristic_context.h"
+#include "util/HighsInt.h"
 
+#include <cstddef>
+#include <expected>
+#include <memory>
+#include <vector>
+
+class ContestedPdlp;
 class HighsMipSolver;
 class SolutionSink;
-struct DispatchOutcome;
-struct ExecutionContext;
-struct HeuristicBudget;
-struct ProblemView;
 
 namespace scylla {
+
+// What a Scylla run builds on the solving thread before any worker steps
+// (#411): the LP copies, which read `model_` and `mipdata`, and one variable
+// order per `kFprConfigs` entry, which reads the clique table and the live
+// root domain (#99).  Read-only once built, except that each `ContestedPdlp`
+// serialises its own solves; it must outlive every worker that steps on it.
+struct Setup {
+    Setup();
+    Setup(Setup&&) noexcept;
+    Setup& operator=(Setup&&) noexcept;
+    ~Setup();
+
+    std::vector<std::unique_ptr<ContestedPdlp>> pdlps;
+    std::vector<std::vector<HighsInt>> var_orders;
+    // `mip_heuristic_scylla_cuopt_pump`, read by value.
+    bool cuopt = false;
+};
+
+// Build `num_pdlps` LP copies, each capped at `pdlp_iter_cap` PDLP
+// iterations a solve, then the variable orders.  Solving thread only.  The
+// error is the chain's outcome for a setup that went no further: abandoned
+// when `exec`'s deadline passed part-way (#117, #119), a plain zero when an
+// LP copy failed to build.
+[[nodiscard]] std::expected<Setup, DispatchOutcome> build_setup(HighsMipSolver& mipsolver,
+                                                                const ExecutionContext& exec,
+                                                                HighsInt pdlp_iter_cap,
+                                                                int num_pdlps);
+
+// A `run_until_stopped` slot's cap on one PDLP solve (#411): as many
+// iterations as fit in one attempt (`attempt_cap / nnz`), floored at the
+// chain's 100 so a solve can still move the iterate.  The per-round limit;
+// nothing caps the run.
+[[nodiscard]] HighsInt until_stopped_pdlp_iter_cap(size_t attempt_cap, size_t nnz);
+
+// The runner contract's `run_until_stopped` (heuristic_context.h), with the
+// solving thread's `setup` in front: a caller binds it to fit `UntilStopped`.
+// It reads no `model_` and no `mipdata`, so it may run on a long-lived
+// thread over the slot's frozen view.  The slot steps on
+// `setup.pdlps[worker % size]`, charged its PDLP effort in full; slots that
+// share one instance contend on its mutex.  The worker's ceilings are
+// `budget.per_worker` and `budget.worker_stale` (not the chain's dispatch
+// `stale`: a slot is its PDLP's only sharer).  It is rebuilt on a stall, on
+// spending `per_worker`, and when `exec.restart_now` says so, keeping its FJ.
+//
+// Start point: `source`'s, else on a rebuild `budget.restart`'s
+// (`rebuild_restart_point`), stands in for the first fresh round's rounding
+// (`ScyllaWorker::start_from`); with none the pump starts from the plain
+// relaxation, as in the chain.
+//
+// Stop latency: `past_deadline()` is polled before every pump round and,
+// through `exec.deadline`, inside the FPR rounding's DFS.  A PDLP solve in
+// flight is waited out — cuPDLP-C polls no flag — so a stop waits at most one
+// solve of `pdlp_iter_cap` iterations: the contract's other exception beside
+// recombine's bound-prop arm.  Returns the effort charged.
+size_t run_until_stopped(const Setup& setup, const ProblemView& problem,
+                         const HeuristicBudget& budget, const ExecutionContext& exec, int worker,
+                         const RestartSource& source, SolutionSink& sink);
 
 // Patience: `mip_heuristic_scylla_patience`, a multiple of `nnz << 10` —
 // the same unit as this heuristic's effort option (issue #111, made an
@@ -51,8 +111,7 @@ namespace scylla {
 // reproducible under a fixed `random_seed`.
 //
 // Implements the uniform runner contract (see heuristic_context.h) plus the
-// solver itself, because its `ContestedPdlp`, LP relaxation and variable orders are built from
-// it.
+// solver itself, because its `Setup` is built from it (`build_setup`).
 DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
                     const HeuristicBudget& budget, ExecutionContext& exec, SolutionSink& sink);
 

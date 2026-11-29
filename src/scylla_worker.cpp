@@ -6,8 +6,6 @@
 #include "fpr_strategies.h"
 #include "heuristic_common.h"
 #include "heuristic_context.h"
-#include "mip/HighsMipSolver.h"
-#include "mip/HighsMipSolverData.h"
 #include "pump_common.h"
 #include "ruin_repair.h"
 #include "solution_sink.h"
@@ -41,14 +39,13 @@ int select_fpr_config(int worker_idx, uint32_t seed) {
 
 }  // namespace
 
-ScyllaWorker::ScyllaWorker(HighsMipSolver& mipsolver, const ProblemView& problem,
-                           const ExecutionContext& exec, ContestedPdlp& pdlp, SolutionSink& sink,
+ScyllaWorker::ScyllaWorker(bool cuopt, const ProblemView& problem, const ExecutionContext& exec,
+                           ContestedPdlp& pdlp, SolutionSink& sink,
                            const std::vector<std::vector<HighsInt>>& var_orders,
                            size_t total_budget, size_t stale_budget, uint32_t seed, int worker_idx,
                            int pdlp_sharers, WorkerTrace trace,
                            std::atomic<uint64_t>* improvement_gen)
-    : mipsolver_(mipsolver),
-      problem_(problem),
+    : problem_(problem),
       exec_(exec),
       pdlp_(pdlp),
       sink_(sink),
@@ -64,9 +61,8 @@ ScyllaWorker::ScyllaWorker(HighsMipSolver& mipsolver, const ProblemView& problem
         base_.finished = true;
         return;
     }
-    const auto* model = mipsolver_.model_;
-    ncol_ = model->num_col_;
-    nrow_ = model->num_row_;
+    ncol_ = problem_.ncol;
+    nrow_ = problem_.nrow;
     // Release-safe guard against a 0-column model reaching this
     // worker.  The `pdlp_.initialized()` short-circuit above already
     // catches LPs with `ncol_==0` (ContestedPdlp's constructor refuses
@@ -85,8 +81,8 @@ ScyllaWorker::ScyllaWorker(HighsMipSolver& mipsolver, const ProblemView& problem
         std::abort();
     }
 
-    const auto& orig_cost = model->col_cost_;
-    const auto& integrality = model->integrality_;
+    const auto& orig_cost = *problem_.col_cost;
+    const auto& integrality = *problem_.integrality;
     HighsInt num_integers = 0;
     double norm_c_sq = 0.0;
     for (HighsInt j = 0; j < ncol_; ++j) {
@@ -122,7 +118,7 @@ ScyllaWorker::ScyllaWorker(HighsMipSolver& mipsolver, const ProblemView& problem
     // writes `ncol + naux` costs, so this length is the LP's, not the
     // option's (#290 review).
     modified_cost_.resize(ncol_ + pdlp_.aux_cols().size(), 0.0);
-    cuopt_ = mipsolver_.options_mip_->mip_heuristic_scylla_cuopt_pump;
+    cuopt_ = cuopt;
     if (cuopt_) {
         // The first solve is the plain relaxation (aux costs 0, aux rows
         // relaxed) at the loose tolerance; the projections start after it.
@@ -209,15 +205,14 @@ bool ScyllaWorker::absorb_fresh_solve(ContestedPdlp::SolveResult& result, HighsI
 
 void ScyllaWorker::advance_cuopt_projection(const std::vector<double>& x_hat,
                                             const std::vector<double>& x_bar) {
-    const auto* model = mipsolver_.model_;
-    const double feastol = mipsolver_.options_mip_->mip_feasibility_tolerance;
+    const double feastol = problem_.feastol;
     cuopt_alpha_ *= pump::cuopt::kAlphaDecay;
-    pump::cuopt::build_projection(model->col_cost_, x_hat, model->integrality_, model->col_lower_,
-                                  model->col_upper_, pdlp_.aux_cols(), cuopt_alpha_, feastol,
-                                  modified_cost_, aux_row_lower_);
+    pump::cuopt::build_projection(*problem_.col_cost, x_hat, *problem_.integrality,
+                                  *problem_.col_lower, *problem_.col_upper, pdlp_.aux_cols(),
+                                  cuopt_alpha_, feastol, modified_cost_, aux_row_lower_);
     pump::cuopt::build_warm_primal(x_hat, x_bar, pdlp_.aux_cols(), cuopt_warm_primal_);
     epsilon_ = pump::cuopt::lp_tolerance(
-        pump::cuopt::integral_fraction(x_bar, model->integrality_, feastol));
+        pump::cuopt::integral_fraction(x_bar, *problem_.integrality, feastol));
 }
 
 void ScyllaWorker::restart_cuopt_descent() {
@@ -327,8 +322,7 @@ AttemptResult ScyllaWorker::handle_cuopt_cycles(std::vector<double>& x_hat,
                                                 const std::vector<double>& x_bar, bool improved,
                                                 size_t cap) {
     namespace cu = pump::cuopt;
-    const auto* model = mipsolver_.model_;
-    const auto& integrality = model->integrality_;
+    const auto& integrality = *problem_.integrality;
     AttemptResult escape{};
     if (!improved) {
         bool distance_cycle = false;
@@ -351,7 +345,7 @@ AttemptResult ScyllaWorker::handle_cuopt_cycles(std::vector<double>& x_hat,
             // which has just been pushed.
             h = cu::assignment_hash(x_hat, integrality);
             if (cu::in_ring(cuopt_assignments_, h)) {
-                cu::perturb(x_hat, integrality, model->col_lower_, model->col_upper_, rng_);
+                cu::perturb(x_hat, integrality, *problem_.col_lower, *problem_.col_upper, rng_);
                 h = cu::assignment_hash(x_hat, integrality);
             }
             cu::ring_push(cuopt_assignments_, cuopt_assignment_next_, cu::kAssignmentRing, h);
@@ -361,6 +355,57 @@ AttemptResult ScyllaWorker::handle_cuopt_cycles(std::vector<double>& x_hat,
     }
     cuopt_last_rounding_.assign(x_hat.begin(), x_hat.end());
     return escape;
+}
+
+HeuristicResult ScyllaWorker::round_x_bar(const std::vector<double>& x_bar, size_t budget) {
+    const auto& named = kFprConfigs[fpr_config_index_];
+    FprConfig cfg{};
+    cfg.max_effort = budget;
+    cfg.cont_fallback = x_bar.data();
+    // The cuOpt projection rounds with repair on every chain; the
+    // variable strategy stays the chain's own.
+    cfg.mode = cuopt_ ? FrameworkMode::kDfsrep : named.mode;
+    cfg.strategy = &named.strat;
+    // Algorithm 1.1 line 12 (issue #121): x_hat = fix-and-propagate(x_bar).
+    // Every `kFprConfigs` entry now uses an LP-consuming value strategy
+    // (ValStrategy::kLp) that reads this. The variable *order* stays
+    // x_bar-free — `var_order_` is precomputed once per dispatch on the
+    // dispatching thread (`scylla::build_setup`,
+    // `compute_var_order(..., nullptr)`), because a per-iteration
+    // fractionality order would call back into var-order computation
+    // from inside the parallel pump loop, reintroducing the
+    // clique-table-vs-addIncumbent race issue #99 fixed. A deliberate
+    // deviation from the paper's ideal (line 11's variable ranking is,
+    // in principle, also a function of x_bar), not an oversight.
+    //
+    // `fpr_core` indexes `lp_ref[j]` up to `ncol_` with no bounds check
+    // of its own (issue #121 review): both `x_bar_ptr` sources in
+    // `run_attempt` — `warm_start_col_value_` from a fresh PDLP solve and a
+    // peer's published `Snapshot::col_value` on the stale path — are built
+    // from the same LP as `ncol_`, so this should never fire, but a
+    // short vector here would otherwise read out of bounds silently in
+    // a Release build.
+    assert(x_bar.size() == static_cast<size_t>(ncol_) &&
+           "x_bar must be exactly ncol_ long — every fpr_core column read is unguarded");
+    cfg.lp_ref = x_bar.data();
+    cfg.precomputed_var_order = var_order_->data();
+    cfg.precomputed_var_order_size = static_cast<HighsInt>(var_order_->size());
+    cfg.scratch = &fpr_scratch_;
+
+    // No pool restart is pulled here: `fpr_attempt` has no seed
+    // parameter to feed one to (issue #122 removed it — the propagation
+    // engine's own state is never read before Phase 2/2.5 overwrite it,
+    // on every path). Before that removal, this call already avoided
+    // pulling one deliberately (issue #121), since a restart would have
+    // overridden `cfg.lp_ref`'s reference point and silently re-severed
+    // line 12 above whenever the pool was non-empty. Either way, the
+    // removed `sink_.get_restart(rng_, restart_buf_)` call also drew
+    // from `rng_` whenever the pool was non-empty (a roll, two parent
+    // indices, up to `ncol` crossover coin flips — see
+    // `SolutionPool::get_restart`), so this chain's RNG stream moves
+    // from the point of removal onward, independent of and in addition
+    // to the shift from #122's seeding-block deletion.
+    return fpr_attempt(problem_, exec_.deadline, cfg, rng_, 0);
 }
 
 // Cognitive complexity 99 (threshold 25).  Kept whole: one feasibility-pump chain iteration (Mexi
@@ -373,12 +418,13 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
         return {};
     }
 
-    const auto* model = mipsolver_.model_;
     const std::vector<HighsInt>& ar_start = *problem_.ar_start;
     const std::vector<HighsInt>& ar_index = *problem_.ar_index;
     const std::vector<double>& ar_value = *problem_.ar_value;
-    const auto& integrality = model->integrality_;
-    const auto& orig_cost = model->col_cost_;
+    const auto& integrality = *problem_.integrality;
+    const auto& orig_cost = *problem_.col_cost;
+    const auto& row_lower = *problem_.row_lower;
+    const auto& row_upper = *problem_.row_upper;
 
     AttemptResult attempt{};
 
@@ -553,7 +599,7 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
         // Fast path: PDLP solution already MIP-feasible.
         {
             bool mip_feasible = true;
-            const double feastol = mipsolver_.options_mip_->mip_feasibility_tolerance;
+            const double feastol = problem_.feastol;
             for (HighsInt j = 0; j < ncol_; ++j) {
                 if (!is_integer(integrality, j)) {
                     continue;
@@ -569,18 +615,14 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
                     for (HighsInt k = ar_start[i]; k < ar_start[i + 1]; ++k) {
                         lhs += ar_value[k] * x_bar[ar_index[k]];
                     }
-                    if (lhs > model->row_upper_[i] + feastol ||
-                        lhs < model->row_lower_[i] - feastol) {
+                    if (lhs > row_upper[i] + feastol || lhs < row_lower[i] - feastol) {
                         mip_feasible = false;
                         break;
                     }
                 }
             }
             if (mip_feasible) {
-                double obj = model->offset_;
-                for (HighsInt j = 0; j < ncol_; ++j) {
-                    obj += orig_cost[j] * x_bar[j];
-                }
+                const double obj = problem_.objective(x_bar);
                 // Incumbent improvement, not mere MIP-feasibility (#111)
                 // and not mere pool acceptance (#116).  The `continue`
                 // stays unconditional: an integral x_bar means this pump
@@ -605,65 +647,24 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
             }
         }
 
-        size_t remaining_budget =
-            std::min(attempt_budget - std::min(attempt_budget, attempt.effort),
-                     base_.total_budget - std::min(base_.total_budget, base_.total_effort));
-        if (remaining_budget == 0) {
-            break;
+        HeuristicResult rounded;
+        if (fresh && !start_point_.empty()) {
+            // `start_from`'s point stands in for this round's rounding
+            // (#411): it costs nothing and is not offered, since
+            // `found_feasible` stays false; the pump advances on it below.
+            rounded.solution = std::exchange(start_point_, {});
+        } else {
+            const size_t remaining_budget =
+                std::min(attempt_budget - std::min(attempt_budget, attempt.effort),
+                         base_.total_budget - std::min(base_.total_budget, base_.total_effort));
+            if (remaining_budget == 0) {
+                break;
+            }
+            rounded = round_x_bar(x_bar, remaining_budget);
+            base_.total_effort += rounded.effort;
+            base_.effort_since_improvement += rounded.effort;
+            attempt.effort += rounded.effort;
         }
-
-        const auto& named = kFprConfigs[fpr_config_index_];
-        FprConfig cfg{};
-        cfg.max_effort = remaining_budget;
-        cfg.cont_fallback = x_bar.data();
-        // The cuOpt projection rounds with repair on every chain; the
-        // variable strategy stays the chain's own.
-        cfg.mode = cuopt_ ? FrameworkMode::kDfsrep : named.mode;
-        cfg.strategy = &named.strat;
-        // Algorithm 1.1 line 12 (issue #121): x_hat = fix-and-propagate(x_bar).
-        // Every `kFprConfigs` entry now uses an LP-consuming value strategy
-        // (ValStrategy::kLp) that reads this. The variable *order* stays
-        // x_bar-free — `var_order_` is precomputed once per dispatch on the
-        // dispatching thread (`scylla::precompute_config_var_orders`,
-        // `compute_var_order(..., nullptr)`), because a per-iteration
-        // fractionality order would call back into var-order computation
-        // from inside the parallel pump loop, reintroducing the
-        // clique-table-vs-addIncumbent race issue #99 fixed. A deliberate
-        // deviation from the paper's ideal (line 11's variable ranking is,
-        // in principle, also a function of x_bar), not an oversight.
-        //
-        // `fpr_core` indexes `lp_ref[j]` up to `ncol_` with no bounds check
-        // of its own (issue #121 review): both `x_bar_ptr` sources above —
-        // `warm_start_col_value_` from a fresh PDLP solve and a peer's
-        // published `Snapshot::col_value` on the stale path — are built
-        // from the same LP as `ncol_`, so this should never fire, but a
-        // short vector here would otherwise read out of bounds silently in
-        // a Release build.
-        assert(x_bar.size() == static_cast<size_t>(ncol_) &&
-               "x_bar must be exactly ncol_ long — every fpr_core column read is unguarded");
-        cfg.lp_ref = x_bar.data();
-        cfg.precomputed_var_order = var_order_->data();
-        cfg.precomputed_var_order_size = static_cast<HighsInt>(var_order_->size());
-        cfg.scratch = &fpr_scratch_;
-
-        // No pool restart is pulled here: `fpr_attempt` has no seed
-        // parameter to feed one to (issue #122 removed it — the propagation
-        // engine's own state is never read before Phase 2/2.5 overwrite it,
-        // on every path). Before that removal, this call already avoided
-        // pulling one deliberately (issue #121), since a restart would have
-        // overridden `cfg.lp_ref`'s reference point and silently re-severed
-        // line 12 above whenever the pool was non-empty. Either way, the
-        // removed `sink_.get_restart(rng_, restart_buf_)` call also drew
-        // from `rng_` whenever the pool was non-empty (a roll, two parent
-        // indices, up to `ncol` crossover coin flips — see
-        // `SolutionPool::get_restart`), so this chain's RNG stream moves
-        // from the point of removal onward, independent of and in addition
-        // to the shift from #122's seeding-block deletion.
-        HeuristicResult rounded = fpr_attempt(problem_, exec_.deadline, cfg, rng_, 0);
-
-        base_.total_effort += rounded.effort;
-        base_.effort_since_improvement += rounded.effort;
-        attempt.effort += rounded.effort;
 
         // Same as the fast path above: short-circuit leaves `offer`
         // called on exactly the results it was called on before (#111).
@@ -730,7 +731,7 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
             ++K_;
         } else if (fresh) {
             if (pump::detect_cycling(cycle_history_, x_hat, integrality, ncol_)) {
-                pump::perturb(x_hat, *model, rng_);
+                pump::perturb(x_hat, integrality, *problem_.col_lower, *problem_.col_upper, rng_);
             }
             // Cycle-history invariant (Mexi 2023 Algorithm 1.1, line 13):
             // `cycle_history_` is a ring buffer of size at most
@@ -778,8 +779,8 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
             pump::record_cycle_entry(cycle_history_, K_, x_hat);
 
             alpha_K_ *= pump::kAlpha;
-            pump::compute_pump_objective(orig_cost, x_hat, x_bar, integrality, model->col_lower_,
-                                         model->col_upper_, alpha_K_, cost_scale_, ncol_,
+            pump::compute_pump_objective(orig_cost, x_hat, x_bar, integrality, *problem_.col_lower,
+                                         *problem_.col_upper, alpha_K_, cost_scale_, ncol_,
                                          modified_cost_);
             epsilon_ = std::max(pump::kBeta * epsilon_, pump::kEpsilonFloor);
             ++K_;

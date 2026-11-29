@@ -1,4 +1,5 @@
 #include "contested_pdlp.h"
+#include "core_test_support.h"
 #include "fj_worker.h"
 #include "fpr_core.h"
 #include "fpr_var_order.h"
@@ -21,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -471,7 +473,7 @@ TEST_CASE("Scylla: the pump advances on a failed FPR rounding (#155)",
     // One worker, so every round takes the mutex uncontended and is
     // `fresh` — the guard the pump-state block sits behind.
     constexpr size_t kBudget = size_t{1} << 20;
-    ScyllaWorker worker(*mipsolver, problem, exec, pdlp, sink, var_orders,
+    ScyllaWorker worker(/*cuopt=*/false, problem, exec, pdlp, sink, var_orders,
                         /*total_budget=*/kBudget,
                         /*stale_budget=*/std::numeric_limits<size_t>::max(),
                         /*seed=*/7, /*worker_idx=*/0, /*pdlp_sharers=*/1, WorkerTrace{0, 0});
@@ -529,6 +531,126 @@ TEST_CASE("Scylla: the pump advances on a failed FPR rounding (#155)",
     CHECK(worker.cycle_history_size_for_test() ==
           std::min<size_t>(static_cast<size_t>(worker.fresh_solves()), pump::kCycleWindow));
     CHECK(worker.cycle_history_size_for_test() >= 2);
+}
+
+// ── `run_until_stopped` (#411) ──
+
+TEST_CASE("Scylla run_until_stopped: steps without the solver and stops on the flag (#411)",
+          "[heuristic][scylla][until_stopped]") {
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    auto mipsolver = build_bare_mipsolver(highs, cb, "egout.mps");
+
+    // The view is over a copy of the model, through the core `make_problem`,
+    // so its arrays are not the solver's: a step that read `model_` or
+    // `mipdata` would find them gone below.
+    const HighsLp model = *mipsolver->model_;
+    const core_test::Setup s(model, highs.getOptions().log_options);
+    REQUIRE(s.problem.col_cost != &mipsolver->model_->col_cost_);
+
+    std::atomic<bool> stop{false};
+    ExecutionContext exec = s.exec;
+    exec.stop = &stop;
+    exec.deadline.stop = &stop;
+    int restart_calls = 0;
+    exec.restart_now = [&] {
+        if (++restart_calls == 3) {
+            stop.store(true);
+        }
+        return false;
+    };
+
+    constexpr size_t kAttemptCap = size_t{1} << 18;
+    const HighsInt cap = scylla::until_stopped_pdlp_iter_cap(kAttemptCap, s.problem.nnz);
+    auto built = scylla::build_setup(*mipsolver, exec, cap, /*num_pdlps=*/1);
+    REQUIRE(built.has_value());
+
+    // What a long-lived thread may not touch.  The solver itself stays, for
+    // the timer the PDLP copy's deadline reads; `model_` is put back before
+    // it is destroyed.
+    const HighsLp* solver_model = mipsolver->model_;
+    mipsolver->model_ = nullptr;
+    mipsolver->mipdata_.reset();
+
+    core_test::BestSink sink(*s.problem.integrality, 0);
+    const size_t effort = scylla::run_until_stopped(
+        *built, s.problem, make_until_stopped_budget(kAttemptCap, /*patience=*/0), exec,
+        /*worker=*/0, RestartSource{}, sink);
+    mipsolver->model_ = solver_model;
+
+    // `restart_now` runs before every attempt, and the flag it set on its
+    // third call ends the run at the runner's next check, after that
+    // attempt's first poll.
+    CHECK(restart_calls == 3);
+    CHECK(effort > 0);
+    // Whatever was found is feasible for the model itself.
+    if (sink.found) {
+        CHECK(core_test::is_feasible(model, sink.solution));
+    }
+}
+
+TEST_CASE("Scylla run_until_stopped: the source's point is the first projection's target (#411)",
+          "[heuristic][scylla][until_stopped]") {
+    // Two points that no single rounding could both be: each must reach the
+    // second solve's cost on its own.
+    const auto point = GENERATE(std::vector<double>{1.0, 0.0}, std::vector<double>{0.0, 1.0});
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    auto mipsolver = bare_mipsolver_on_parity(highs, cb);
+
+    CscMatrix csc;
+    const ProblemView problem = make_problem(*mipsolver, csc);
+
+    scylla::Setup setup;
+    auto recording = std::make_unique<RecordingPdlp>(*mipsolver, /*pdlp_iter_cap=*/1000);
+    REQUIRE(recording->initialized());
+    const RecordingPdlp& pdlp = *recording;
+    setup.pdlps.push_back(std::move(recording));
+    Rng order_rng(11);
+    for (int i = 0; i < kNumFprConfigs; ++i) {
+        setup.var_orders.push_back(
+            compute_var_order(*mipsolver, kFprConfigs[i].strat.var_strategy, order_rng, nullptr));
+    }
+
+    std::atomic<bool> stop{false};
+    ExecutionContext exec = make_exec(*mipsolver);
+    exec.stop = &stop;
+    exec.deadline.stop = &stop;
+    exec.terminator = {};
+    // One whole attempt, then the stop.
+    int restart_calls = 0;
+    exec.restart_now = [&] {
+        if (++restart_calls == 2) {
+            stop.store(true);
+        }
+        return false;
+    };
+    int source_calls = 0;
+    const RestartSource source = [&](Rng& /*rng*/, std::vector<double>& out) {
+        ++source_calls;
+        out = point;
+        return true;
+    };
+
+    core_test::BestSink sink(*problem.integrality, 0);
+    static_cast<void>(scylla::run_until_stopped(
+        setup, problem, make_until_stopped_budget(size_t{1} << 14, /*patience=*/0), exec,
+        /*worker=*/0, source, sink));
+
+    // The first worker took the point; the zero objective makes the
+    // expected cost independent of the LP point for these binaries.
+    CHECK(source_calls >= 1);
+    REQUIRE(pdlp.calls.size() >= 2);
+    const std::vector<double> zero(2, 0.0);
+    std::vector<double> expected(2, 0.0);
+    pump::compute_pump_objective(zero, point, point, *problem.integrality, *problem.col_lower,
+                                 *problem.col_upper, pump::kAlpha, /*cost_scale=*/1.0, 2, expected);
+    CAPTURE(point, pdlp.calls[1].modified_cost);
+    CHECK(pdlp.calls[1].modified_cost == expected);
 }
 
 // ── cuOpt projection (#290, `mip_heuristic_scylla_cuopt_pump`) ──
@@ -778,7 +900,7 @@ int drive_cuopt_alpha_chain(const char* inst, int worker_idx) {
             compute_var_order(*mipsolver, kFprConfigs[i].strat.var_strategy, order_rng, nullptr));
     }
     constexpr size_t kBudget = size_t{1} << 20;
-    ScyllaWorker worker(*mipsolver, problem, exec, pdlp, sink, var_orders, kBudget,
+    ScyllaWorker worker(/*cuopt=*/true, problem, exec, pdlp, sink, var_orders, kBudget,
                         std::numeric_limits<size_t>::max(), /*seed=*/7, worker_idx,
                         /*pdlp_sharers=*/1, WorkerTrace{0, 0});
     CHECK(worker.cuopt_alpha_for_test() == pump::cuopt::kAlphaInit);
@@ -869,7 +991,7 @@ TEST_CASE("cuOpt cycles: the worker's detectors, perturbation and restarts",
         var_orders.push_back(
             compute_var_order(*mipsolver, kFprConfigs[i].strat.var_strategy, order_rng, nullptr));
     }
-    ScyllaWorker worker(*mipsolver, problem, exec, pdlp, sink, var_orders, size_t{1} << 20,
+    ScyllaWorker worker(/*cuopt=*/true, problem, exec, pdlp, sink, var_orders, size_t{1} << 20,
                         std::numeric_limits<size_t>::max(), /*seed=*/7, 0,
                         /*pdlp_sharers=*/1, WorkerTrace{0, 0});
     const std::vector<double> x_bar = {0.5, 0.5};  // L1 distance 1 to any 0/1 point
@@ -974,7 +1096,7 @@ TEST_CASE("cuOpt cycles: a cycle reaches the FJ escape before perturbing",
         var_orders.push_back(
             compute_var_order(*mipsolver, kFprConfigs[i].strat.var_strategy, order_rng, nullptr));
     }
-    ScyllaWorker worker(*mipsolver, problem, exec, pdlp, sink, var_orders, size_t{1} << 20,
+    ScyllaWorker worker(/*cuopt=*/true, problem, exec, pdlp, sink, var_orders, size_t{1} << 20,
                         std::numeric_limits<size_t>::max(), /*seed=*/7, 0,
                         /*pdlp_sharers=*/1, WorkerTrace{0, 0});
     const std::vector<double> x_bar = {0.5, 0.5};
@@ -1018,7 +1140,7 @@ TEST_CASE("cuOpt pump: a failed rounding reaches FJ once its credit is due",
         var_orders.push_back(
             compute_var_order(*mipsolver, kFprConfigs[i].strat.var_strategy, order_rng, nullptr));
     }
-    ScyllaWorker worker(*mipsolver, problem, exec, pdlp, sink, var_orders, size_t{1} << 24,
+    ScyllaWorker worker(/*cuopt=*/true, problem, exec, pdlp, sink, var_orders, size_t{1} << 24,
                         std::numeric_limits<size_t>::max(), /*seed=*/7, 0,
                         /*pdlp_sharers=*/1, WorkerTrace{0, 0});
     // A round worth just under one FJ period at the ratio: credit only.
@@ -1107,7 +1229,7 @@ TEST_CASE("cuOpt pump: one reset FJ escapes as fresh ones do", "[scylla][cuopt][
         PumpOfferLog fresh_sink(*problem.integrality, 0);
         const auto make_worker = [&](SolutionSink& sink) {
             return std::make_unique<ScyllaWorker>(
-                *mipsolver, problem, exec, pdlp, sink, var_orders, size_t{1} << 26,
+                /*cuopt=*/true, problem, exec, pdlp, sink, var_orders, size_t{1} << 26,
                 std::numeric_limits<size_t>::max(),
                 /*seed=*/7, 0, /*pdlp_sharers=*/1, WorkerTrace{0, 0});
         };

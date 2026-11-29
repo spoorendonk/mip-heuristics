@@ -147,18 +147,15 @@ inline bool perturb_range(double x, double lb, double ub, double& lo, int64_t& i
 }
 
 // Perturb a rounded solution to break cycling (Algorithm 1.1, line 14).
-inline void perturb(std::vector<double>& x, const HighsLp& model, Rng& rng) {
+// Over the columns of `x`, with the model's integrality and column bounds.
+inline void perturb(std::span<double> x, const std::vector<HighsVarType>& integrality,
+                    std::span<const double> lb, std::span<const double> ub, Rng& rng) {
     // `kInfBoundShiftWindow` and `kSafeInt64DoubleRange` are shared
     // with `local_mip_detail::perturb_solution` via heuristic_common.h
     // (R1-4 / R3-11 round-5 review): the two perturbation paths must
     // use the same window so their bound-clamping behaviour stays
     // identical.
-    const HighsInt ncol = model.num_col_;
-    const auto& integrality = model.integrality_;
-    const auto& lb = model.col_lower_;
-    const auto& ub = model.col_upper_;
-
-    for (HighsInt j = 0; j < ncol; ++j) {
+    for (HighsInt j = 0; std::cmp_less(j, x.size()); ++j) {
         if (!is_integer(integrality, j)) {
             continue;
         }

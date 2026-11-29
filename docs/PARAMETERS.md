@@ -1192,12 +1192,14 @@ Three things to carry forward.
 
 ### `kMinPdlpIterCap` — floor on the shared PDLP instance's iteration limit
 
-- **File**: `src/contested_pdlp.cpp` (anonymous namespace)
+- **File**: `src/contested_pdlp.h`
 - **Default**: `100`
 - **Meaning**: `ContestedPdlp`'s constructor writes
   `pdlp_iteration_limit` as `max(pdlp_iter_cap, kMinPdlpIterCap)`, so a
   caller-derived cap can never starve a solve into returning nothing
-  useful. It interacts with `kMaxPdlpStalls`: a solve that returns zero
+  useful. Scylla's two cap derivations floor at it too:
+  `compute_pdlp_iter_cap` (the chain's) and `until_stopped_pdlp_iter_cap`
+  (a `run_until_stopped` slot's, one attempt's worth of iterations, #411). It interacts with `kMaxPdlpStalls`: a solve that returns zero
   PDLP iterations three times in a row retires the chain, and this floor is
   what keeps a small derived cap from manufacturing that retirement.
 - **Suggested range**: 50–500. Raising it makes a contended pump round

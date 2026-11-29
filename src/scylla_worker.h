@@ -17,7 +17,6 @@
 #include <vector>
 
 class FjWorker;
-class HighsMipSolver;
 class SolutionSink;
 struct ExecutionContext;
 
@@ -101,12 +100,22 @@ public:
     // on the dispatching thread and must outlive the worker: this constructor also runs on a task
     // thread when `scylla::run` rebuilds a retired worker, and computing a var order there would
     // read the live root domain and mutate the clique table under a concurrent `addIncumbent`.
-    ScyllaWorker(HighsMipSolver& mipsolver, const ProblemView& problem,
-                 const ExecutionContext& exec, ContestedPdlp& pdlp, SolutionSink& sink,
+    // `cuopt` is `mip_heuristic_scylla_cuopt_pump`, read by the caller.  The worker names no
+    // solver (#411): everything it reads of the model during a step is `problem`'s, so it may
+    // step on a thread that must not read `model_` or `mipdata`.
+    ScyllaWorker(bool cuopt, const ProblemView& problem, const ExecutionContext& exec,
+                 ContestedPdlp& pdlp, SolutionSink& sink,
                  const std::vector<std::vector<HighsInt>>& var_orders, size_t total_budget,
                  size_t stale_budget, uint32_t seed, int worker_idx, int pdlp_sharers,
                  WorkerTrace trace, std::atomic<uint64_t>* improvement_gen = nullptr);
     ~ScyllaWorker();
+
+    // A start point for the pump (#411), `ncol` long, in the view's bounds:
+    // it stands in for the first fresh round's rounding, so the plain
+    // relaxation is solved and the pump then advances with `x_hat = point`
+    // against that solve's `x_bar`.  The point is not offered: it came from
+    // a pool.  Call before the first `run_attempt`.
+    void start_from(std::vector<double> point) { start_point_ = std::move(point); }
 
     // The pump's FJ (#323): this worker takes `retired`'s, model and all,
     // when `scylla::run` rebuilds its slot.  Both must share the problem,
@@ -196,6 +205,10 @@ private:
     bool absorb_fresh_solve(ContestedPdlp::SolveResult& result, HighsInt& iters_out,
                             const std::vector<double>*& x_bar_ptr);
 
+    // Algorithm 1.1 line 12: fix-and-propagate `x_bar` with this chain's FPR
+    // config, within `budget`.  Charges nothing itself.
+    HeuristicResult round_x_bar(const std::vector<double>& x_bar, size_t budget);
+
     // One fresh round of the cuOpt projection (#290): decay `cuopt_alpha_`,
     // rebuild the objective and aux row lowers around `x_hat`, the warm
     // primal from `x_hat` and `x_bar`, and the next tolerance from how
@@ -220,7 +233,6 @@ private:
     // upstream's callback period so each run searches at least one.
     AttemptResult run_cuopt_fj(std::vector<double>& x_hat, size_t budget, bool hold_to_budget);
 
-    HighsMipSolver& mipsolver_;
     // Must outlive the worker.
     const ProblemView& problem_;
     // The dispatch's deadline, one source of truth with the other three
@@ -325,6 +337,9 @@ private:
     // The FJ both of those run (#323), built by the first and reset by every
     // later one: FJ's model once per slot, not once per run.
     std::unique_ptr<FjWorker> fj_;
+
+    // `start_from`'s point until the first fresh round takes it; else empty.
+    std::vector<double> start_point_;
 
     // Mexi's cycle window; unused in the cuOpt variant.
     std::vector<std::vector<double>> cycle_history_;

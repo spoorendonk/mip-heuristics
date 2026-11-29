@@ -16,7 +16,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <utility>
+#include <vector>
 
 namespace scylla {
 
@@ -95,13 +98,129 @@ void log_overlap_ratio(const HighsLogOptions& log_options,
 
 HighsInt compute_pdlp_iter_cap(size_t max_effort, size_t nnz_lp) {
     if (nnz_lp == 0) {
-        return 100;
+        return kMinPdlpIterCap;
     }
     auto cap = static_cast<HighsInt>((max_effort >> 2) / nnz_lp);
-    return cap < 100 ? 100 : cap;
+    return cap < kMinPdlpIterCap ? kMinPdlpIterCap : cap;
 }
 
 }  // namespace
+
+Setup::Setup() = default;
+Setup::Setup(Setup&&) noexcept = default;
+Setup& Setup::operator=(Setup&&) noexcept = default;
+Setup::~Setup() = default;
+
+std::expected<Setup, DispatchOutcome> build_setup(HighsMipSolver& mipsolver,
+                                                  const ExecutionContext& exec,
+                                                  HighsInt pdlp_iter_cap, int num_pdlps) {
+    Setup setup;
+    setup.cuopt = mipsolver.options_mip_->mip_heuristic_scylla_cuopt_pump;
+    // Built here, on the dispatching thread, as the shared instance always
+    // was: the LP copy reads `model_` and `mipdata`.  Each instance builds
+    // its own copy, so the setup is N times the shared one's, uncharged as
+    // effort like it.  `mip_heuristic_scylla_cuopt_pump` (#290): the
+    // cuOpt-style projection, whose exact L1 distance needs the auxiliary
+    // columns built with the copy.
+    setup.pdlps.reserve(static_cast<size_t>(num_pdlps));
+    for (int i = 0; i < num_pdlps; ++i) {
+        // Each further copy is another unbounded, effort-independent setup,
+        // so it is deadline-gated as the var orders below are (#117, #119).
+        // The copies built so far are dropped rather than run shared: past
+        // the deadline, the var orders' own gate abandons the dispatch next.
+        if (i > 0 && exec.past_deadline()) {
+            return std::unexpected(DispatchOutcome::abandoned());
+        }
+        setup.pdlps.push_back(
+            std::make_unique<ContestedPdlp>(mipsolver, pdlp_iter_cap, setup.cuopt));
+        // A plain zero, not an abandoned setup: an LP copy failed to build,
+        // which is a Scylla-specific declination and not the clock cutting a
+        // dispatch short.  Only the deadline bails report one (issue #119).
+        if (!setup.pdlps.back()->initialized()) {
+            return std::unexpected(DispatchOutcome{});
+        }
+    }
+
+    // Sequential: `compute_var_order` reaches the clique table and the live
+    // root domain, neither of which is safe from a worker thread (#99).
+    //
+    // Deadline-gated for the reason `fpr::run`'s is (issue #117): a Scylla
+    // dispatch's setup is unbounded and effort-independent — building the
+    // shared LP copy plus these five orders measured 20.7 s on `rail02`,
+    // during which nothing in the dispatch was watching the clock.  The
+    // pump loop below is where the deadline was already polled, and it
+    // never got to run.
+    //
+    // Reported as an abandoned setup rather than a plain zero (issue
+    // #119), for the reason `fpr::run`'s is: nothing downstream can
+    // otherwise distinguish this from a dispatch that pumped and found
+    // nothing.
+    if (!precompute_config_var_orders(mipsolver, exec.deadline, setup.var_orders)) {
+        return std::unexpected(DispatchOutcome::abandoned());
+    }
+    return setup;
+}
+
+HighsInt until_stopped_pdlp_iter_cap(size_t attempt_cap, size_t nnz) {
+    if (nnz == 0) {
+        return kMinPdlpIterCap;
+    }
+    const size_t cap = std::min<size_t>(attempt_cap / nnz, std::numeric_limits<HighsInt>::max());
+    return std::max(static_cast<HighsInt>(cap), kMinPdlpIterCap);
+}
+
+size_t run_until_stopped(const Setup& setup, const ProblemView& problem,
+                         const HeuristicBudget& budget, const ExecutionContext& exec, int worker,
+                         const RestartSource& source, SolutionSink& sink) {
+    if (problem.degenerate() || setup.pdlps.empty()) {
+        return 0;
+    }
+    ContestedPdlp& pdlp = *setup.pdlps[static_cast<size_t>(worker) % setup.pdlps.size()];
+    struct SlotState {
+        std::unique_ptr<ScyllaWorker> worker;
+        WorkerTrace trace;
+    };
+    const auto build = [&](uint32_t seed, WorkerTrace trace) {
+        return std::make_unique<ScyllaWorker>(setup.cuopt, problem, exec, pdlp, sink,
+                                              setup.var_orders, budget.per_worker,
+                                              budget.worker_stale, seed, worker,
+                                              /*pdlp_sharers=*/1, trace);
+    };
+    return run_on_caller_thread(
+        exec, budget, worker,
+        [&](int worker_idx, Rng& rng) -> SlotState {
+            SlotState state{build(static_cast<uint32_t>(rng()), WorkerTrace{worker_idx, 0}),
+                            WorkerTrace{worker_idx, 0}};
+            std::vector<double> start;
+            if (take_restart(source, rng, start, problem)) {
+                state.worker->start_from(std::move(start));
+            }
+            return state;
+        },
+        [&](SlotState& state, Rng& rng, size_t run_cap) -> AttemptResult {
+            const auto rebuild = [&] {
+                state.trace.effort_base = state.worker->traced_effort();
+                auto fresh = build(static_cast<uint32_t>(rng()), state.trace);
+                fresh->take_fj(*state.worker);
+                std::vector<double> start;
+                if (take_restart(source, rng, start, problem) ||
+                    rebuild_restart_point(budget.restart, {}, sink, rng, start, problem)) {
+                    fresh->start_from(std::move(start));
+                }
+                state.worker = std::move(fresh);
+            };
+            if (exec.restart_now && exec.restart_now()) {
+                rebuild();
+            }
+            AttemptResult attempt = attempt_with_rebuild(state.worker, run_cap, rebuild);
+            // As in the chain: a live chain whose attempt charged nothing
+            // reports a nominal unit, so the slot does not retire on it.
+            if (attempt.effort == 0 && !state.worker->finished()) {
+                attempt.effort = 1;
+            }
+            return attempt;
+        });
+}
 
 DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
                     const HeuristicBudget& budget, ExecutionContext& exec, SolutionSink& sink) {
@@ -134,55 +253,17 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
     // still move the iterate, as the shared cap's floor is.
     const HighsInt pdlp_iter_cap =
         compute_pdlp_iter_cap(budget.total / static_cast<size_t>(num_pdlps), problem.nnz);
-    // Built here, on the dispatching thread, as the shared instance always
-    // was: the LP copy reads `model_` and `mipdata`.  Each instance builds
-    // its own copy, so the setup is N times the shared one's, uncharged as
-    // effort like it.  `mip_heuristic_scylla_cuopt_pump` (#290): the
-    // cuOpt-style projection, whose exact L1 distance needs the auxiliary
-    // columns built with the copy.
-    std::vector<std::unique_ptr<ContestedPdlp>> pdlps;
-    pdlps.reserve(static_cast<size_t>(num_pdlps));
-    for (int i = 0; i < num_pdlps; ++i) {
-        // Each further copy is another unbounded, effort-independent setup,
-        // so it is deadline-gated as the var orders below are (#117, #119).
-        // The copies built so far are dropped rather than run shared: past
-        // the deadline, the var orders' own gate abandons the dispatch next.
-        if (i > 0 && exec.past_deadline()) {
-            return DispatchOutcome::abandoned();
-        }
-        pdlps.push_back(std::make_unique<ContestedPdlp>(
-            mipsolver, pdlp_iter_cap, mipsolver.options_mip_->mip_heuristic_scylla_cuopt_pump));
-        // A plain zero, not an abandoned setup: an LP copy failed to build,
-        // which is a Scylla-specific declination and not the clock cutting a
-        // dispatch short.  Only the deadline bails report one (issue #119).
-        if (!pdlps.back()->initialized()) {
-            return {};
-        }
+    auto built = build_setup(mipsolver, exec, pdlp_iter_cap, num_pdlps);
+    if (!built) {
+        return built.error();
     }
+    const Setup& setup = *built;
+    const auto& var_orders = setup.var_orders;
     const auto pdlp_of = [&](int worker_idx) -> ContestedPdlp& {
-        return *pdlps[num_pdlps == 1 ? 0 : static_cast<size_t>(worker_idx)];
+        return *setup.pdlps[num_pdlps == 1 ? 0 : static_cast<size_t>(worker_idx)];
     };
 
     std::atomic<uint64_t> improvement_gen{0};
-
-    // Sequential: `compute_var_order` reaches the clique table and the live
-    // root domain, neither of which is safe from a worker thread (#99).
-    //
-    // Deadline-gated for the reason `fpr::run`'s is (issue #117): a Scylla
-    // dispatch's setup is unbounded and effort-independent — building the
-    // shared LP copy plus these five orders measured 20.7 s on `rail02`,
-    // during which nothing in the dispatch was watching the clock.  The
-    // pump loop below is where the deadline was already polled, and it
-    // never got to run.
-    //
-    // Reported as an abandoned setup rather than a plain zero (issue
-    // #119), for the reason `fpr::run`'s is: nothing downstream can
-    // otherwise distinguish this from a dispatch that pumped and found
-    // nothing.
-    std::vector<std::vector<HighsInt>> var_orders;
-    if (!precompute_config_var_orders(mipsolver, exec.deadline, var_orders)) {
-        return DispatchOutcome::abandoned();
-    }
 
     // Pre-construct workers outside the parallel region so MakeState
     // can hand them back by index without racing on std::make_unique.
@@ -200,7 +281,7 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
         // effort of its own, where dividing the ceiling by N as well would
         // retire a chain after about one pump round.
         workers.push_back(std::make_unique<ScyllaWorker>(
-            mipsolver, problem, exec, pdlp_of(w), sink, var_orders, budget.total, budget.stale,
+            setup.cuopt, problem, exec, pdlp_of(w), sink, var_orders, budget.total, budget.stale,
             seed, w, pdlp_sharers, WorkerTrace{w, 0}, &improvement_gen));
     }
 
@@ -243,7 +324,7 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
                 // underlying LP stays.
                 auto new_seed = static_cast<uint32_t>(rng());
                 auto fresh = std::make_unique<ScyllaWorker>(
-                    mipsolver, problem, exec, pdlp_of(state.worker_idx), sink, var_orders,
+                    setup.cuopt, problem, exec, pdlp_of(state.worker_idx), sink, var_orders,
                     budget.total, budget.stale, new_seed, state.worker_idx, pdlp_sharers,
                     state.trace, &improvement_gen);
                 // The pump's FJ model stays with the slot (#323).
