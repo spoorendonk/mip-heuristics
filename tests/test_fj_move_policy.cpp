@@ -1264,7 +1264,7 @@ namespace {
 // against, a `>=` it presses down against), the column with the larger cost
 // in its row the worse.  From a feasible point, a single move breaks its row
 // or worsens the objective; stepping the worse column by 1 and its partner
-// the other way keeps the row's activity and improves it (#400).
+// by what keeps the row's activity improves it (#400).
 const std::vector<double> kTightCost = {2.0, 1.0, -1.0, -3.0, -1.0, -3.0, 2.0, 3.0};
 const std::vector<Row> kTightRows = {{fj::RowType::Equal, 3.0, {0, 1}},
                                      {fj::RowType::Equal, 3.0, {2, 3}},
@@ -1272,13 +1272,33 @@ const std::vector<Row> kTightRows = {{fj::RowType::Equal, 3.0, {0, 1}},
                                      {fj::RowType::Gte, 2.0, {6, 7}}};
 constexpr double kTightUb = 3.0;
 
+// The same model as the adapter writes it (`FjWorker::add_rows`): each
+// equality a `>=` then a `<=` over the same entries, and the `<=` row a
+// ranged one, `1 <= x4 + 2 x5 <= 4`, tight on its `<=` half only.
+const std::vector<Row> kSplitTightRows = {{fj::RowType::Gte, 3.0, {0, 1}},
+                                          {fj::RowType::Lte, 3.0, {0, 1}},
+                                          {fj::RowType::Gte, 3.0, {2, 3}},
+                                          {fj::RowType::Lte, 3.0, {2, 3}},
+                                          {fj::RowType::Gte, 1.0, {4, 5}, {1.0, 2.0}},
+                                          {fj::RowType::Lte, 4.0, {4, 5}, {1.0, 2.0}},
+                                          {fj::RowType::Gte, 2.0, {6, 7}}};
+// That ranged row alone: an exchange there is found only through its `<=`
+// half.
+const std::vector<double> kRangedCost = {-1.0, -3.0};
+const std::vector<Row> kRangedRows = {{fj::RowType::Gte, 1.0, {0, 1}, {1.0, 2.0}},
+                                      {fj::RowType::Lte, 4.0, {0, 1}, {1.0, 2.0}}};
+
 // Runs `kSteps` callbacks under `policy` with the tight-row exchange on,
 // and checks, independently of the solver's code, each step that applied
 // one: it started with no row violated, moved exactly two columns, one by
 // exactly 1, both in a row that was tight before and has the same activity
-// after, and lowered the objective.  Returns the exchanges applied.
-size_t check_tight_row_exchanges(Policy policy) {
-    Harness h(kTightCost, kTightRows, kTightUb);
+// after, and lowered the objective.  With `allow_clamp`, the activity may
+// move when a column lands on a bound: a helper whose target lies past its
+// bound is clamped there, as cuOpt's, which a ranged row tight on its `>=`
+// half meets.  Returns the exchanges applied.
+size_t check_tight_row_exchanges(const std::vector<double>& cost, const std::vector<Row>& rows,
+                                 Policy policy, bool allow_clamp = false) {
+    Harness h(cost, rows, kTightUb);
     policy.tightRowExchange = true;
     h.solver.setMovePolicy(policy);
     std::vector<double> before;
@@ -1292,7 +1312,7 @@ size_t check_tight_row_exchanges(Policy policy) {
             const size_t n = h.solver.numTightRowExchanges();
             CHECK(n <= exchanges + 1);
             if (n > exchanges) {
-                CHECK(satisfies(kTightRows, before));
+                CHECK(satisfies(rows, before));
                 std::vector<int> moved;
                 for (size_t col = 0; col < now.size(); ++col) {
                     if (now[col] != before[col]) {
@@ -1302,13 +1322,16 @@ size_t check_tight_row_exchanges(Policy policy) {
                 REQUIRE(moved.size() == 2);
                 CHECK(std::ranges::any_of(
                     moved, [&](int col) { return std::fabs(now[col] - before[col]) == 1.0; }));
-                CHECK(std::ranges::any_of(kTightRows, [&](const Row& r) {
+                CHECK(std::ranges::any_of(rows, [&](const Row& r) {
                     return std::ranges::count(r.index, moved[0]) == 1 &&
                            std::ranges::count(r.index, moved[1]) == 1 &&
                            std::fabs(lhs_of(r, before) - r.rhs) <= kTolerance &&
-                           std::fabs(lhs_of(r, now) - lhs_of(r, before)) <= kTolerance;
+                           (std::fabs(lhs_of(r, now) - lhs_of(r, before)) <= kTolerance ||
+                            (allow_clamp && std::ranges::any_of(moved, [&](int col) {
+                                 return now[col] == 0.0 || now[col] == kTightUb;
+                             })));
                 }));
-                CHECK(objective_of(kTightCost, now) < objective_of(kTightCost, before));
+                CHECK(objective_of(cost, now) < objective_of(cost, before));
             }
             exchanges = n;
         }
@@ -1325,7 +1348,9 @@ TEST_CASE("move policy: a tight-row exchange keeps a tight row's activity and lo
     const Policy tabu{.tabuTenureMin = 4, .tabuTenureMax = 10};
     for (const Policy& policy : {Policy{}, tabu}) {
         CAPTURE(policy.tabuTenureMax);
-        CHECK(check_tight_row_exchanges(policy) > 0);
+        CHECK(check_tight_row_exchanges(kTightCost, kTightRows, policy) > 0);
+        CHECK(check_tight_row_exchanges(kTightCost, kSplitTightRows, policy, true) > 0);
+        CHECK(check_tight_row_exchanges(kRangedCost, kRangedRows, policy, true) > 0);
     }
 }
 

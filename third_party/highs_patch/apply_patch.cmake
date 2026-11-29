@@ -3864,15 +3864,53 @@ if(_fj_tr_found EQUAL -1)
   static constexpr size_t kTightRowPrimaries = 12;
   static constexpr size_t kTightRowHelpers = 16;
   size_t nTightRowExchanges = 0;
+  // The first constraint of each model row, and the constraints that list
+  // was built over (#400).  The model's equality or ranged row reaches this
+  // solver as a `>=` and a `<=` over the same entries, one after the other,
+  // and cuOpt draws over model rows, where that is one row.
+  std::vector<uint32_t> tightRowStarts;
+  size_t tightRowStartsOver = 0;
+
+  // Whether constraint `k` is the `<=` half of a model row whose `>=` half
+  // is constraint `k - 1`: the same entries, in the same order.
+  bool secondHalfOfRow(size_t k) const {
+    if (k == 0) return false;
+    const Constraint& lo = problem.constraints[k - 1];
+    const Constraint& up = problem.constraints[k];
+    if (lo.sense != RowType::Gte || up.sense != RowType::Lte ||
+        lo.coeffs.size() != up.coeffs.size())
+      return false;
+    for (size_t e = 0; e < lo.coeffs.size(); ++e)
+      if (lo.coeffs[e].idx != up.coeffs[e].idx ||
+          lo.coeffs[e].coeff != up.coeffs[e].coeff)
+        return false;
+    return true;
+  }
+
+  // `tightRowStarts` over the current constraints, rebuilt only when
+  // constraints were added since: once per model, not per step.
+  void refreshTightRowStarts() {
+    const size_t n = problem.constraints.size();
+    if (tightRowStartsOver == n) return;
+    tightRowStarts.clear();
+    tightRowStarts.reserve(n);
+    for (size_t k = 0; k < n; ++k)
+      if (!secondHalfOfRow(k)) tightRowStarts.push_back(uint32_t(k));
+    tightRowStartsOver = n;
+  }
 
   // cuOpt's `find_tight_row_exchange`, the pair then applied as two moves.
   // Only with no row violated and `objectiveWeight` above 0.  Of
-  // `kTightRowRows` consecutive rows from a random one, cyclic, so a model
-  // with fewer rows sees one twice as cuOpt's does, a row is used if
-  // `|rhs - lhs|` is within the row tolerance and it has 2 entries or more.  min(`kTightRowPrimaries`, width) cyclic entries of
-  // it from a random one are primaries: an integer column with a cost,
-  // stepped by -1 if the cost is positive and +1 if not, within its bounds
-  // up to the row tolerance and not barred by cuOpt's relaxed tabu.  min(`kTightRowHelpers`,
+  // `kTightRowRows` consecutive model rows (`tightRowStarts`) from a random
+  // one, cyclic, so a model with fewer rows sees one twice as cuOpt's
+  // does, a row is used if `|rhs - lhs|` is within the row tolerance for
+  // either of its halves and it has 2 entries or more.  Reading: the
+  // objective cutoff row, which this solver may carry as its last
+  // constraint, is a row of the model here and is drawn like any other.
+  // min(`kTightRowPrimaries`, width) cyclic entries of it from a random one
+  // are primaries: an integer column with a cost, stepped by -1 if the cost
+  // is positive and +1 if not, within its bounds up to the row tolerance
+  // and not barred by cuOpt's relaxed tabu.  min(`kTightRowHelpers`,
   // width) cyclic entries from a random one are each primary's helpers: a
   // helper `h` of entry `b` goes to `h - a * delta / b`, which keeps the
   // row's activity, an integer one rounded away from its value, then
@@ -3887,10 +3925,11 @@ if(_fj_tr_found EQUAL -1)
   // HiGHS uses as its integrality tolerance too.  Charged per entry read
   // and per pair's entries scored.
   bool tryTightRowExchange() {
-    const size_t nRows = problem.constraints.size();
     if (!problem.violatedConstraints.empty() || !(objectiveWeight > 0.0) ||
-        nRows == 0)
+        problem.constraints.empty())
       return false;
+    refreshTightRowStarts();
+    const size_t nRows = tightRowStarts.size();
     // Local copies: the header builds as C++11 (`tryCompoundRepair`).
     const size_t maxRows = kTightRowRows;
     const size_t maxPrimaries = kTightRowPrimaries;
@@ -3905,8 +3944,18 @@ if(_fj_tr_found EQUAL -1)
     size_t bestAge = SIZE_MAX;
     const size_t firstRow = rng() % nRows;
     for (size_t r = 0; r < maxRows; ++r) {
-      const Constraint& row = problem.constraints[(firstRow + r) % nRows];
-      if (std::fabs(row.rhs - row.incumbentLhs) > tol) continue;
+      const size_t at = (firstRow + r) % nRows;
+      const size_t k = tightRowStarts[at];
+      const Constraint& row = problem.constraints[k];
+      // The row's `<=` half follows it when the next start is not `k + 1`.
+      const size_t next =
+          at + 1 < nRows ? tightRowStarts[at + 1] : problem.constraints.size();
+      const bool split = next > k + 1;
+      const auto tight = [&](const Constraint& c) {
+        return std::fabs(c.rhs - c.incumbentLhs) <= tol;
+      };
+      if (!tight(row) && !(split && tight(problem.constraints[k + 1])))
+        continue;
       const size_t width = row.coeffs.size();
       if (width < 2) continue;
       const size_t primaries = std::min(maxPrimaries, width);
