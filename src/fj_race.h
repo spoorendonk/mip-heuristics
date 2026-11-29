@@ -9,7 +9,7 @@ class SolutionSink;
 namespace fj {
 
 // What the long-lived GPU race (`race_long_lived`) reports once its thread
-// is joined, for its `[Heur] name=fj_gpu` line and its warning, which both
+// is joined, for its `[Heur]` line (`name=fj`, with `gpu_steps`) and its warning, which both
 // go out on the solving thread (#340).
 struct GpuRaceReport {
     // Upstream FJ's effort (`GridClimber::Stats::effort`) and steps, each

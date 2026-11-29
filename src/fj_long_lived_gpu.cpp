@@ -164,7 +164,8 @@ private:
                 }
                 if (!best_.empty()) {
                     static_cast<void>(sink_.offer(problem_.offset + lane.stats.best_objective,
-                                                  best_, lane.trace, lane.stats.effort));
+                                                  best_, lane.trace,
+                                                  lane.trace.at(lane.stats.effort)));
                 }
             }
             tally();
@@ -234,13 +235,11 @@ private:
 
 void race_on_gpu(const ProblemView& problem, const ExecutionContext& exec, int worker,
                  const RestartSource& source, SolutionSink& sink, GpuRaceReport& report) {
-    if (!await_context(exec, report)) {
-        return;
-    }
+    // The host model first, as the chain's race: FJ refuses these bounds
+    // on the CPU too, so the option changes nothing and no warning is due
+    // (`climb_on_gpu`), not even a failed context's.
     const gpu_fj::GridHostModel host(problem);
-    // FJ refuses these bounds on the CPU too, so the option changes nothing
-    // and no warning is due (`climb_on_gpu`).
-    if (!host.legal_bounds() || exec.past_deadline()) {
+    if (!host.legal_bounds() || !await_context(exec, report)) {
         return;
     }
     const gpu_fj::GridModelData data = host.data();

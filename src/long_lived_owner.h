@@ -215,7 +215,7 @@ public:
     // before the stop, else `why` (`restart` or `end`), or `done` when the
     // slot returned before either; `join_ms` is how long after the first of
     // the two it returned, 0 for `done`.  The GPU race's line, last, is
-    // `name=fj_gpu` with its `gpu_steps`, and `gpu_context=pending` when it
+    // `name=fj` with its `gpu_steps`, and `gpu_context=pending` when it
     // ended before the CUDA context existed; its warning, if it failed,
     // goes out here (`fj::warn_gpu_failure`).  Solving thread, after `stop`.
     void charge_slots(SlotStop why);
@@ -335,6 +335,10 @@ private:
     std::vector<std::unique_ptr<Slot>> slots_;
     // The GPU race's slot, null while it does not run.
     std::unique_ptr<Slot> gpu_slot_;
+    // Across restarts, for the solve's one warning: some phase's race had
+    // every climber seeded; some phase's failed, so none starts again.
+    bool gpu_raced_ = false;
+    bool gpu_failed_ = false;
     std::vector<std::thread> threads_;
     std::mutex error_mtx_;
     std::exception_ptr error_;

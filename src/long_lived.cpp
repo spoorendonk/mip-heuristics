@@ -206,14 +206,19 @@ Deadline LongLivedOwner::slot_deadline() const {
 
 void LongLivedOwner::start_gpu() {
     const HighsOptions& options = *mipsolver_.options_mip_;
-    if (gpu_slot_ || !long_lived_gpu_requested(options) || stop_requested() ||
+    // A device that failed once stays failed for the solve, as the chain's
+    // race tries only the first dispatch (#283's review).
+    if (gpu_slot_ || gpu_failed_ || !long_lived_gpu_requested(options) || stop_requested() ||
         deadline_.expired()) {
         return;
     }
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
     const ProblemView& problem = view();
     const LongLivedSlotSpec spec{
-        .name = "fj_gpu",
+        // FJ's name, as its `[HeurSol]` lines (from the source tag) carry
+        // it, so the parser binds them by name and dispatch; `gpu_steps`
+        // tells its `[Heur]` line from a CPU FJ slot's.
+        .name = "fj",
         .source = kSolutionSourceFJ,
         .policy = SolutionPool::RestartPolicy::kMixed,
         .worker = static_cast<int>(options.mip_heuristic_long_lived_threads)};
@@ -291,10 +296,16 @@ void LongLivedOwner::charge_slots(SlotStop why) {
     if (gpu_slot_) {
         book(*gpu_slot_);
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
+        // One warning per solve; the bench-contract string only when no
+        // phase of the solve raced.
         const std::optional<fj::GpuRaceReport>& report = gpu_slot_->gpu;
-        if (report.has_value() && !report->error.empty()) {
-            fj::warn_gpu_failure(mipsolver_.options_mip_->log_options, report->raced,
-                                 report->error);
+        if (report.has_value()) {
+            gpu_raced_ = gpu_raced_ || report->raced;
+            if (!report->error.empty()) {
+                fj::warn_gpu_failure(mipsolver_.options_mip_->log_options, gpu_raced_,
+                                     report->error);
+                gpu_failed_ = true;
+            }
         }
 #endif
     }
@@ -473,10 +484,11 @@ LongLived::LongLived(HighsMipSolver& mipsolver) : mipsolver_(mipsolver) {
         return;
     }
     owner_ = std::make_unique<LongLivedOwner>(mipsolver);
-    mipsolver.long_lived_ = owner_.get();
     // Right after `runSetup`: the GPU race needs no presolve chain, and
-    // spans it.
+    // spans it.  Before the pointer is published, so a throw here (the
+    // view's copy, the thread's start) leaves no dangling `long_lived_`.
     owner_->start_gpu();
+    mipsolver.long_lived_ = owner_.get();
 }
 
 LongLived::~LongLived() {

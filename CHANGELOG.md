@@ -21,7 +21,7 @@ linked from each entry.
   feasibility mode) runs on an owner thread from right after setup to the
   end. It pauses at each restart and starts again on the new model. Its
   finds reach HiGHS through the long-lived queue. It books a
-  `[Heur] name=fj_gpu phase=longlived` line with its `gpu_steps` (real
+  `[Heur] name=fj phase=longlived` line with its `gpu_steps` (real
   steps), and `gpu_context=pending` when the CUDA context never came. The
   chain's FJ then runs on the CPU only. A default run is unchanged: both
   options are off.

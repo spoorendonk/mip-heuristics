@@ -975,7 +975,8 @@ void gpu_on(Highs& h, int threads) {
 std::vector<std::string> gpu_lines(const std::vector<std::string>& lines) {
     std::vector<std::string> out;
     for (const std::string& line : slot_lines(lines)) {
-        if (field(line, "name") == "fj_gpu") {
+        // FJ's name, told from a CPU FJ slot's line by its `gpu_steps`.
+        if (field(line, "name") == "fj" && !field(line, "gpu_steps").empty()) {
             out.push_back(line);
         }
     }
@@ -1010,9 +1011,10 @@ TEST_CASE("long-lived gpu: the race spans the solve and the time limit stops it"
     REQUIRE(field(last, "stopped_by") == "deadline");
     REQUIRE(field(last, "gpu_context").empty());
     REQUIRE(std::stoull(field(last, "gpu_steps")) > 0);
-    // Two replays of 50 steps on a model this size, polled every
-    // millisecond: one-sided, with room for a loaded machine.
-    REQUIRE(std::stod(field(last, "join_ms")) < 1000.0);
+    // The join's latency is reported, not asserted against the clock: the
+    // device side's bound is the grid climber's stop test's (CLAUDE.md,
+    // Testing).
+    REQUIRE_FALSE(field(last, "join_ms").empty());
 
     const auto chain = std::ranges::find_if(solve.lines, [](const std::string& l) {
         return l.contains("[Heur] name=fj phase=presolve ");
@@ -1036,6 +1038,7 @@ TEST_CASE("long-lived gpu: a restart pauses the race and it resumes in the new s
     REQUIRE(solve.status == HighsModelStatus::kOptimal);
     REQUIRE(solve.objective == Catch::Approx(1120.0));
     REQUIRE_FALSE(log_contains(solve.lines, "FeasibilityJump runs on the CPU only"));
+    REQUIRE_FALSE(log_contains(solve.lines, "stopped mid-race"));
 
     const auto restarts =
         static_cast<size_t>(std::ranges::count_if(solve.lines, [](const std::string& l) {
@@ -1052,7 +1055,8 @@ TEST_CASE("long-lived gpu: a restart pauses the race and it resumes in the new s
     for (size_t i = 0; i < slots.size(); i += 2) {
         REQUIRE(field(slots[i], "name") == "fj");
         const std::string& gpu = slots[i + 1];
-        REQUIRE(field(gpu, "name") == "fj_gpu");
+        REQUIRE(field(slots[i], "gpu_steps").empty());
+        REQUIRE(field(gpu, "name") == "fj");
         // A phase too short for the context says so, and took no step.
         REQUIRE_FALSE(field(gpu, "gpu_steps").empty());
         if (field(gpu, "gpu_context") == "pending") {
