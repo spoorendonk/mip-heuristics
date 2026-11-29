@@ -54,7 +54,7 @@ void add_side(Score& s, double old_excess, double new_excess, std::int64_t w, do
 }
 
 struct Candidate {
-    double delta = 0.0;
+    double value = 0.0;  // the column's own value without a candidate
     Score score{kNoMove, kNoMove};
 };
 
@@ -64,8 +64,7 @@ Candidate best_candidate(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridM
                          const GridClimber::State& st, std::int32_t j) {
     const double x = st.x[j];
     const double tol = d.violation_tol;
-    Candidate best;
-    double best_value = x;
+    Candidate best{x};
     const auto consider = [&](double v) {
         if (v == x) {
             return;
@@ -87,9 +86,8 @@ Candidate best_candidate(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridM
         }
         const Score& b = best.score;
         if (s.base > b.base || (s.base == b.base && s.bonus > b.bonus) ||
-            (s.base == b.base && s.bonus == b.bonus && v < best_value)) {
-            best = {delta, s};
-            best_value = v;
+            (s.base == b.base && s.bonus == b.bonus && v < best.value)) {
+            best = {v, s};
         }
     };
     if (a.col_is_bin[j] != 0 && (x == 0.0 || x == 1.0)) {
@@ -169,7 +167,7 @@ void require_state(Seen& seen, const gpu_fj::GridModel::Arrays& a, const gpu_fj:
         REQUIRE(st.refresh[j] == 0);
         REQUIRE(st.cand_base[j] == want.score.base);
         REQUIRE(st.cand_bonus[j] == want.score.bonus);
-        REQUIRE(st.cand_delta[j] == want.delta);
+        REQUIRE(st.cand_value[j] == want.value);
         if (want.score.base != kNoMove) {
             const bool flip = a.col_is_bin[j] != 0 && (st.x[j] == 0.0 || st.x[j] == 1.0);
             (flip ? seen.flips : seen.mtm) += 1;
@@ -356,10 +354,10 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
                     GridClimber::State st;
                     REQUIRE(climber->read_state(k, st, error));
                     REQUIRE(st.last_move == want[k]);
+                    // The moved column takes its candidate's value exactly.
                     std::vector<double> x = before[k].x;
                     if (const std::int32_t j = want[k]; j >= 0) {
-                        x[j] = std::fmin(std::fmax(x[j] + before[k].cand_delta[j], a.col_lower[j]),
-                                         a.col_upper[j]);
+                        x[j] = before[k].cand_value[j];
                     }
                     REQUIRE(st.x == x);
                     const bool recomputed =
@@ -403,10 +401,20 @@ TEST_CASE("gpu_fj: a grid climber is refused when misused or when it does not fi
                                 error) == nullptr);
     REQUIRE(error.starts_with("grid climber: needs "));
 
-    for (const auto& bad : {std::pair{0.0, 0}, std::pair{-0.1, 1}, std::pair{1.5, 1}}) {
+    const std::vector<void (*)(GridClimber::Options&)> bad = {
+        [](GridClimber::Options& o) { o.lhs_refresh_period = 0; },
+        [](GridClimber::Options& o) { o.max_scanned_candidates = 0; },
+        [](GridClimber::Options& o) { o.no_move_probability = -0.1; },
+        [](GridClimber::Options& o) { o.no_move_probability = 1.5; },
+        [](GridClimber::Options& o) { o.random_pick_probability = 1.5; },
+        [](GridClimber::Options& o) {
+            o.random_pick_probability = std::numeric_limits<double>::quiet_NaN();
+        },
+    };
+    for (std::size_t i = 0; i < bad.size(); ++i) {
+        INFO("bad option " << i);
         GridClimber::Options options = feasibility();
-        options.lhs_refresh_period = bad.second;
-        options.no_move_probability = bad.first;
+        bad[i](options);
         error.clear();
         REQUIRE(GridClimber::create(*model, options, error) == nullptr);
         REQUIRE(error.starts_with("grid climber: lhs_refresh_period"));

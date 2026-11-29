@@ -233,7 +233,8 @@ public:
     // For tests: every climber takes `steps` steps, and the call returns
     // once they are done.  Each `lhs_refresh_period`-th step of a climber
     // since its `seed` is followed by its full LHS recompute.  False, with
-    // `error` set, when a climber has had no `seed`, or on a CUDA failure.
+    // `error` set, when a climber has had no `seed`, or on a CUDA failure,
+    // which leaves every climber needing a new `seed`.
     [[nodiscard]] bool run(std::uint64_t steps, std::string& error);
 
     enum class Poll : std::uint8_t {
@@ -308,7 +309,7 @@ public:
     [[nodiscard]] bool import_weights(std::int32_t climber, const Weights& in, std::string& error);
 
     // For tests: climber `climber`'s device state, copied back.  Per column
-    // the point, the best candidate's move (`cand_delta`, 0 without one) and
+    // the point, the best candidate's value (`cand_value`, `x` without one) and
     // score (`kNoMove` in both parts without one), and whether it waits for
     // a refresh; per row the LHS (`lhs - lhs_comp` is the compensated sum),
     // the weights, and the violated set as its list, each row's position
@@ -317,7 +318,7 @@ public:
     struct State {
         static constexpr std::int64_t kNoMove = std::numeric_limits<std::int64_t>::min();
         std::int32_t last_move = -1;
-        std::vector<double> x, cand_delta;
+        std::vector<double> x, cand_value;
         std::vector<std::int64_t> cand_base, cand_bonus;
         std::vector<std::uint8_t> refresh;
         std::vector<double> lhs, lhs_comp;
