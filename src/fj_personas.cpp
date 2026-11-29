@@ -750,23 +750,6 @@ Rng affine_rng(uint32_t seed) {
 
 namespace {
 
-// cuOpt's `compensated_dot2`: Ogita, Rump and Oishi's Dot2, a running sum
-// and the rounding errors of each product (TwoProduct, by `fma`) and each
-// sum (TwoSum) beside it.
-struct Dot2 {
-    double sum = 0.0;
-    double err = 0.0;
-
-    void add(double u, double v) {
-        const double h = u * v;
-        const double t = sum + h;
-        const double z = t - sum;
-        err += ((sum - (t - z)) + (h - z)) + std::fma(u, v, -h);
-        sum = t;
-    }
-    [[nodiscard]] double value() const { return sum + err; }
-};
-
 double dot2(const double* u, const double* v, size_t n) {
     Dot2 acc;
     for (size_t k = 0; k < n; ++k) {
@@ -1620,18 +1603,18 @@ bool extreme_hub_model(const ProblemView& problem) {
     return max_degree > kHubDegreeFloor && max_degree > kHubDegreePerMean * mean_degree;
 }
 
-void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
+bool apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
                       const RowStructure& structure, uint32_t seed, std::vector<double>& start,
                       StartBudget& budget, LaneDomains* domains, FjNetworkBasis* basis) {
     if (!start.empty()) {
         if (!lane_ignores_point(slot)) {
-            return;
+            return false;
         }
         start.clear();
     }
     const bool network = lane_runs_network(slot) && problem.nnz <= kPersonaNnzLimit &&
                          network_start_applies(structure);
-    apply_persona(persona, network, problem, structure, seed, start, budget, domains, basis);
+    return apply_persona(persona, network, problem, structure, seed, start, budget, domains, basis);
 }
 
 bool lp_rounded_start(const ProblemView& problem, std::span<const double> lp_x, Rng& rng,
@@ -1738,7 +1721,7 @@ void apply_construction_steps(FjPersona persona, const ProblemView& problem,
 
 }  // namespace
 
-void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
+bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
                    const RowStructure& structure, uint32_t seed, std::vector<double>& start,
                    StartBudget& budget, LaneDomains* domains, FjNetworkBasis* basis) {
     if (domains != nullptr) {
@@ -1746,7 +1729,7 @@ void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
     }
     // The zero charge polls the deadline before anything is touched.
     if ((persona == FjPersona::kSeeded && !network && domains == nullptr) || budget.charge(0)) {
-        return;
+        return false;
     }
     // A propagating lane builds its start even when seeded, to clamp it.
     if (persona != FjPersona::kSeeded || domains != nullptr) {
@@ -1786,10 +1769,18 @@ void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
     }
     // cuOpt's lanes 2, 4 and 11 run the affine start last; a kept point sets
     // cuOpt's `feasible_found`, which the affine start returns on.
-    if (!kept_tree && kept == kHighsInf &&
-        (persona == FjPersona::kAffine ||
-         (persona == FjPersona::kCoveringCompletion && affine_start_applies(structure)))) {
-        Rng rng = affine_rng(seed);
-        affine_equality_start(searched, rng, start, budget);
+    if (kept_tree || kept != kHighsInf) {
+        return true;
     }
+    if (persona == FjPersona::kAffine ||
+        (persona == FjPersona::kCoveringCompletion && affine_start_applies(structure))) {
+        Rng rng = affine_rng(seed);
+        // The affine start sets `feasible_found` only on a point with no
+        // violated row within the domains, which a kept result need not be.
+        // An expired budget's count is partial, so it proves nothing.
+        return affine_equality_start(searched, rng, start, budget) &&
+               count_violated_rows(searched, start, budget) == 0 && !budget.expired() &&
+               within_domains(searched, start, budget);
+    }
+    return false;
 }

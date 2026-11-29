@@ -13,6 +13,7 @@
 #include <vector>
 
 class SolutionSink;
+struct EqualityReduction;
 
 // Upstream FJ's `CALLBACK_EFFORT` (`feasibilityjump.hh`): FjWorker reads
 // its budgets, its stall counter and the clock only at FJ's callback, so
@@ -108,9 +109,28 @@ public:
     // Pivots the current search applied, for the tests.
     [[nodiscard]] size_t network_pivots() const;
 
+    // A substituted slot's worker (#387): this worker's model is
+    // `reduction`'s, and each find is lifted into `parent`, the slot's
+    // model, and checked there (`lift_solution`) before it is offered, at
+    // `parent`'s objective; `best_found` holds the lifted point.  A find
+    // that fails the check is not offered and retires the worker
+    // (`lift_rejected`); `lifted_find` says one was offered since the last
+    // `reset`.  Both must outlive the worker; set before its first attempt,
+    // and kept across `reset`.
+    void set_reduction(const EqualityReduction* reduction, const ProblemView* parent) {
+        reduction_ = reduction;
+        parent_ = parent;
+    }
+    [[nodiscard]] bool lift_rejected() const { return lift_rejected_; }
+    [[nodiscard]] bool lifted_find() const { return lifted_find_; }
+
     // Test hook (#323): FJ models built in this process so far, so a test
     // can tell a reset worker from a rebuilt one.
     [[nodiscard]] static size_t models_built();
+    // Test hook (#387): the `nth` lift from now (1-based; 0: none) is
+    // refused as if it failed `lift_solution`'s check.  Returns the count
+    // the previous call left, 0 once its lift was refused.
+    static size_t reject_lift_for_test(size_t nth);
 
     [[nodiscard]] bool finished() const { return base_.finished; }
 
@@ -159,6 +179,11 @@ private:
     double network_temperature_ = 0.0;
     std::vector<double> best_found_;
     double best_found_objective_ = std::numeric_limits<double>::infinity();
+    const EqualityReduction* reduction_ = nullptr;
+    const ProblemView* parent_ = nullptr;
+    std::vector<double> lifted_;
+    bool lift_rejected_ = false;
+    bool lifted_find_ = false;
 
     // Effort / finished bookkeeping.  Both budgets come from the caller:
     // FJ's patience has always been an absolute `nnz << 8` rather than a

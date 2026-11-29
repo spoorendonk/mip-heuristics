@@ -5,6 +5,7 @@
 #include "core_test_support.h"
 #include "fj.h"
 #include "fj_personas.h"
+#include "fj_substitution.h"
 #include "fj_worker.h"
 #include "heuristic_common.h"
 #include "heuristic_context.h"
@@ -21,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -1914,6 +1916,21 @@ HighsLp pmedian_chain() {
     return lp;
 }
 
+// x0 + x1 - x2 = 2 and x0 + x2 <= 5 on [0, 10], costs 1, 2 and 3: x1, in
+// the equality alone, is its cheapest pivot.
+HighsLp substitution_model(HighsVarType type) {
+    HighsLp lp = model(std::vector<HighsVarType>(3, type), std::vector<double>(3, 10.0),
+                       {{2, 2, {{0, 1}, {1, 1}, {2, -1}}}, {-kHighsInf, 5, {{0, 1}, {2, 1}}}});
+    lp.col_cost_ = {1, 2, 3};
+    return lp;
+}
+
+std::unique_ptr<EqualityReduction> reduce(const ProblemView& problem,
+                                          const ExecutionContext& exec) {
+    StartBudget budget(exec, size_t{1} << 30);
+    return reduce_equalities(problem, budget);
+}
+
 }  // namespace
 
 TEST_CASE("personas: the p-median start finds the epigraph model's optimum",
@@ -2053,4 +2070,229 @@ TEST_CASE("personas: lane 5 starts from the p-median point, which the network st
     };
     CHECK(kept_below(tree + (2 * kStartCommitGain)));
     CHECK_FALSE(kept_below(tree + (kStartCommitGain / 2)));
+}
+
+TEST_CASE("substitution: an equality's cheapest pivot leaves the model, its domain kept as a row",
+          "[core][fj_personas][fj_substitution]") {
+    CHECK(lane_substitutes(4));
+    CHECK(lane_substitutes(8));
+    CHECK(lane_substitutes(12));
+    CHECK(lane_substitutes(20));
+    CHECK_FALSE(lane_substitutes(0));
+    CHECK_FALSE(lane_substitutes(16));
+    CHECK_FALSE(lane_substitutes(2));
+
+    const HighsLp lp = substitution_model(HighsVarType::kContinuous);
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const auto reduction = reduce(s.problem, s.exec);
+    REQUIRE(reduction);
+    // x1 = 2 - x0 + x2.
+    REQUIRE(reduction->substitutions.size() == 1);
+    const EqualitySubstitution& sub = reduction->substitutions[0];
+    CHECK(sub.column == 1);
+    CHECK(sub.constant == 2.0);
+    CHECK(sub.terms == std::vector<std::pair<HighsInt, double>>{{0, -1.0}, {2, 1.0}});
+    CHECK(reduction->retained == std::vector<HighsInt>{0, 2});
+    // The equality bounds -x0 + x2 by x1's domain less the constant; the
+    // other row never held x1; the costs and offset take x1's.
+    const ProblemView& view = reduction->view;
+    CHECK(view.ncol == 2);
+    CHECK(view.nrow == 2);
+    CHECK(view.nnz == 4);
+    CHECK(*view.row_lower == std::vector<double>{-2, -kHighsInf});
+    CHECK(*view.row_upper == std::vector<double>{8, 5});
+    CHECK(*view.ar_value == std::vector<double>{-1, 1, 1, 1});
+    CHECK(*view.col_cost == std::vector<double>{-1, 5});
+    CHECK(view.offset == 4.0);
+
+    // A reduced point lifts to the model's, at the same objective.
+    std::vector<double> lifted;
+    REQUIRE(lift_solution(*reduction, s.problem, std::vector<double>{1, 3}, lifted));
+    CHECK(lifted == std::vector<double>{1, 4, 3});
+    CHECK(s.problem.objective(lifted) == 18.0);
+    CHECK(view.objective({1, 3}) == 18.0);
+    // One that breaks a row of the model is refused, as is one whose pivot
+    // leaves its domain (x1 = 11, clamped to 10, breaks the equality).
+    CHECK_FALSE(lift_solution(*reduction, s.problem, std::vector<double>{4, 3}, lifted));
+    CHECK_FALSE(lift_solution(*reduction, s.problem, std::vector<double>{0, 9}, lifted));
+    CHECK_FALSE(lift_solution(*reduction, s.problem, std::vector<double>{1}, lifted));
+
+    // A start keeps the retained columns, clamped into the reduced domains;
+    // a short one becomes the bound start.
+    LaneDomains domains{.lower = {0, 0}, .upper = {10, 4}};
+    std::vector<double> start{1.5, 7, 9};
+    project_start(*reduction, domains, start);
+    CHECK(start == std::vector<double>{1.5, 4});
+    std::vector<double> short_start{1, 2};
+    project_start(*reduction, domains, short_start);
+    CHECK(short_start.empty());
+}
+
+TEST_CASE("substitution: an integer pivot needs the gcd of its row",
+          "[core][fj_personas][fj_substitution]") {
+    Highs highs;
+    const auto integers = std::vector<HighsVarType>(2, HighsVarType::kInteger);
+    // 2y + 4z = 6: the gcd is 2, so y, at 2, is admissible: y = 3 - 2z,
+    // integral at every integral z.
+    const HighsLp even = model(integers, {10, 10}, {{6, 6, {{0, 2}, {1, 4}}}});
+    const Setup s(even, highs.getOptions().log_options);
+    const auto reduction = reduce(s.problem, s.exec);
+    REQUIRE(reduction);
+    REQUIRE(reduction->substitutions.size() == 1);
+    CHECK(reduction->substitutions[0].column == 0);
+    CHECK(reduction->substitutions[0].constant == 3.0);
+    CHECK(reduction->substitutions[0].terms == std::vector<std::pair<HighsInt, double>>{{1, -2.0}});
+    std::vector<double> lifted;
+    REQUIRE(lift_solution(*reduction, s.problem, std::vector<double>{1}, lifted));
+    CHECK(lifted == std::vector<double>{1, 1});
+
+    // 3y + 2z = 6: the gcd is 1, and neither coefficient is.
+    const HighsLp odd = model(integers, {10, 10}, {{6, 6, {{0, 3}, {1, 2}}}});
+    const Setup t(odd, highs.getOptions().log_options);
+    CHECK_FALSE(reduce(t.problem, t.exec));
+
+    // 2y + w = 3 with w continuous: not an integer row, so only w pivots.
+    const HighsLp mixed = model({HighsVarType::kInteger, HighsVarType::kContinuous}, {10, 10},
+                                {{3, 3, {{0, 2}, {1, 1}}}});
+    const Setup u(mixed, highs.getOptions().log_options);
+    const auto mixed_reduction = reduce(u.problem, u.exec);
+    REQUIRE(mixed_reduction);
+    CHECK(mixed_reduction->substitutions[0].column == 1);
+}
+
+TEST_CASE("substitution: a column binary at the slot's domains never pivots",
+          "[core][fj_personas][fj_substitution]") {
+    // y + z = 1 on integers [0, 10]: both pivot alike, so y, first, does;
+    // once the slot's domains narrow y to [0, 1] it is binary, and z does.
+    Highs highs;
+    const HighsLp lp = model(std::vector<HighsVarType>(2, HighsVarType::kInteger), {10, 10},
+                             {{1, 1, {{0, 1}, {1, 1}}}});
+    const Setup s(lp, highs.getOptions().log_options);
+    const auto wide = reduce(s.problem, s.exec);
+    REQUIRE(wide);
+    CHECK(wide->substitutions[0].column == 0);
+    const LaneDomains domains{.lower = {0, 0}, .upper = {1, 10}};
+    const ProblemView narrowed = with_domains(s.problem, domains);
+    const auto narrow = reduce(narrowed, s.exec);
+    REQUIRE(narrow);
+    CHECK(narrow->substitutions[0].column == 1);
+}
+
+TEST_CASE("substitution: a pivot whose rewrite passes the fill cap is rejected",
+          "[core][fj_personas][fj_substitution]") {
+    // x0 + b1 + ... + b5 = 0, x0 on [-5, 0] the only column that may pivot
+    // (the b's are binary), and `singletons` rows x0 >= -4: each rewritten
+    // row grows from one entry to five.  Two leave 5 + 2 * 5 = 15 nonzeros,
+    // within twice the model's 8; three would leave 20, past its 18.
+    Highs highs;
+    const auto fill_model = [](int singletons) {
+        std::vector<HighsVarType> integrality(6, HighsVarType::kInteger);
+        integrality[0] = HighsVarType::kContinuous;
+        std::vector<Row> rows{{0, 0, {{0, 1}, {1, 1}, {2, 1}, {3, 1}, {4, 1}, {5, 1}}}};
+        for (int k = 0; k < singletons; ++k) {
+            rows.push_back({-4, kHighsInf, {{0, 1}}});
+        }
+        HighsLp lp = model(integrality, std::vector<double>(6, 1.0), rows);
+        lp.col_lower_[0] = -5;
+        lp.col_upper_[0] = 0;
+        return lp;
+    };
+    const HighsLp two = fill_model(2);
+    const Setup s(two, highs.getOptions().log_options);
+    const auto reduction = reduce(s.problem, s.exec);
+    REQUIRE(reduction);
+    CHECK(reduction->view.nnz == 15);
+    CHECK(*reduction->view.row_lower == std::vector<double>{-5, -4, -4});
+
+    const HighsLp three = fill_model(3);
+    const Setup t(three, highs.getOptions().log_options);
+    CHECK_FALSE(reduce(t.problem, t.exec));
+
+    // No effort left for the reduction: nothing is built.
+    StartBudget broke(s.exec, 0);
+    CHECK_FALSE(reduce_equalities(s.problem, broke));
+}
+
+TEST_CASE("substitution: lane 8 searches the reduced model and offers only lifted points",
+          "[core][fj_personas][fj_substitution]") {
+    const HighsLp lp = substitution_model(HighsVarType::kInteger);
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    highs::parallel::initialize_scheduler();
+    const Setup s(lp, highs.getOptions().log_options);
+    // One slot on the caller's thread, so the slot surely runs; FJ checks
+    // its cap only at a callback, so the total allows a few dozen attempts,
+    // rebuilds from the pool among them.
+    HeuristicBudget budget = make_until_stopped_budget(1024, 1);
+    budget.total = size_t{1} << 24;
+    budget.fj_personas = true;
+    const RestartSource no_source;
+    // Slot 8 starts every worker, rebuilds included, in the reduced space;
+    // slot 2, which propagates but does not substitute, in the model's, as
+    // does slot 4, whose affine start solves the model: a feasible start
+    // skips the substitution, as cuOpt's `feasible_found` does.
+    for (const auto& [slot, width] :
+         {std::pair{8, size_t{2}}, std::pair{2, size_t{3}}, std::pair{4, size_t{3}}}) {
+        StartLog log;
+        SolutionSink sink(*s.problem.integrality, 0);
+        REQUIRE(fj::run_until_stopped(s.problem, budget, s.exec, slot, no_source, sink) > 0);
+        REQUIRE_FALSE(log.starts.empty());
+        for (size_t i = 0; i < log.starts.size(); ++i) {
+            CHECK(log.uppers[i].size() == width);
+            CHECK((log.points[i].empty() || log.points[i].size() == width));
+        }
+        CHECK(log.first(slot).size() == width);
+        // What reached the pool is a point of the model, and feasible.
+        std::vector<double> best;
+        REQUIRE(sink.copy_best(best));
+        CHECK(is_feasible(lp, best));
+    }
+}
+
+TEST_CASE("substitution: a rejected lift drops the reduction only if the slot found nothing",
+          "[core][fj_personas][fj_substitution]") {
+    const HighsLp lp = substitution_model(HighsVarType::kInteger);
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    highs::parallel::initialize_scheduler();
+    const Setup s(lp, highs.getOptions().log_options);
+    HeuristicBudget budget = make_until_stopped_budget(1024, 1);
+    budget.total = size_t{1} << 24;
+    budget.fj_personas = true;
+    const RestartSource no_source;
+    const auto run = [&](size_t rejected, StartLog& log, SolutionSink& sink) {
+        FjWorker::reject_lift_for_test(rejected);
+        // Slot 8: its lane runs no affine or network start, so its start is
+        // never feasible ahead of the substitution.
+        REQUIRE(fj::run_until_stopped(s.problem, budget, s.exec, 8, no_source, sink) > 0);
+        // The refused lift happened.
+        CHECK(FjWorker::reject_lift_for_test(0) == 0);
+        REQUIRE(log.starts.size() >= 2);
+        CHECK(log.uppers.front().size() == 2);
+    };
+    // The first find refused: nothing was offered, so the slot goes on in
+    // its own model, on a fresh worker, and finds there; a run that ends on
+    // a stall goes on too.
+    for (const bool stall_ends : {false, true}) {
+        budget.fj_stall_ends_run = stall_ends;
+        StartLog log;
+        SolutionSink sink(*s.problem.integrality, 0);
+        run(1, log, sink);
+        for (size_t i = 1; i < log.starts.size(); ++i) {
+            CHECK(log.uppers[i].size() == 3);
+        }
+        std::vector<double> best;
+        REQUIRE(sink.copy_best(best));
+        CHECK(is_feasible(lp, best));
+    }
+    // The second refused, after a lifted find was offered: the slot stays in
+    // the reduced model.
+    budget.fj_stall_ends_run = false;
+    StartLog log;
+    SolutionSink sink(*s.problem.integrality, 0);
+    run(2, log, sink);
+    for (const std::vector<double>& upper : log.uppers) {
+        CHECK(upper.size() == 2);
+    }
 }

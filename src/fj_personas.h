@@ -585,6 +585,24 @@ inline double fj_clamped_start(double lower, double upper, double value) {
                                 : fj_bound_start(lower, upper);
 }
 
+// cuOpt's `compensated_dot2`: Ogita, Rump and Oishi's Dot2, a running sum
+// and the rounding errors of each product (TwoProduct, by `fma`) and each
+// sum (TwoSum) beside it.  The affine start and the substituted lane's
+// lift (`fj_substitution.h`) share it.
+struct Dot2 {
+    double sum = 0.0;
+    double err = 0.0;
+
+    void add(double u, double v) {
+        const double h = u * v;
+        const double t = sum + h;
+        const double z = t - sum;
+        err += ((sum - (t - z)) + (h - z)) + std::fma(u, v, -h);
+        sum = t;
+    }
+    [[nodiscard]] double value() const { return sum + err; }
+};
+
 // A propagating lane's own column domains (#386): the model's bounds or
 // tighter, and what its propagation did.  `fj::run` keeps a slot's for the
 // slot's whole run, as cuOpt's lane keeps its domains, and every worker of
@@ -597,8 +615,9 @@ struct LaneDomains {
 };
 
 // `problem` with `domains`' column bounds, pointing at them: `domains` must
-// outlive it.  Nothing else is reclassified, as cuOpt rebuilds its binary
-// index: nothing after propagation reads `ProblemView::binary`.
+// outlive it.  Nothing else is reclassified: the one reader after
+// propagation, the equality substitution (#387), classifies binaries from
+// the domains itself, as cuOpt rebuilds its binary index.
 ProblemView with_domains(const ProblemView& problem, const LaneDomains& domains);
 
 // cuOpt's `apply_bound_propagation` (#386) on `domains`, which hold
@@ -634,8 +653,12 @@ void bound_propagation(const ProblemView& problem, LaneDomains& domains, StartBu
 // bound propagation, network start, affine start.  A seeded persona then
 // builds its start too.  Charged to `budget`; a deadline already passed
 // returns `start` as it came.  A kept tree fills `basis`, when given
-// (#384).  Reads the view only; safe on any thread.
-void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
+// (#384).  True when the start is feasible as cuOpt's `feasible_found`
+// would have it: the p-median start kept its point (#396), the network
+// start kept its tree, or the affine start kept
+// a point with no violated row within the domains (#387).  Reads the view
+// only; safe on any thread.
+bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
                    const RowStructure& structure, uint32_t seed, std::vector<double>& start,
                    StartBudget& budget, LaneDomains* domains = nullptr,
                    FjNetworkBasis* basis = nullptr);
@@ -648,7 +671,8 @@ void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
 // `basis` when given, and with `domains` for a slot that `lane_propagates`
 // (which ignores a point).
 // Rebuilds never call this (cuOpt's lanes never return to their start).
-void apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
+// Returns `apply_persona`'s feasibility, false when it did not run.
+bool apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem,
                       const RowStructure& structure, uint32_t seed, std::vector<double>& start,
                       StartBudget& budget, LaneDomains* domains = nullptr,
                       FjNetworkBasis* basis = nullptr);

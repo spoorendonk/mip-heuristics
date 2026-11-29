@@ -206,6 +206,16 @@ linked from each entry.
   and 13, by annealing at temperatures 0.05 and 0.2) and keeps every
   touched column and row feasible. A rebuilt worker has no tree. A default
   run is unchanged: the option stays off.
+- **FJ's lanes 4, 8 and 12 search an equality-reduced model** (#387, part
+  of #374): with `mip_heuristic_fj_personas` on, after their start and
+  bound propagation, unless that start is already feasible, they eliminate
+  columns through the model's exact
+  equalities (cuOpt's `make_equality_reduced_climber`: unit or gcd pivots,
+  fill capped at twice the nonzeros), and every worker of the slot searches
+  the reduced model on a lane-local copy; each find is lifted back and
+  checked against every row of the model before it reaches the pool. A
+  per-slot `[FjPersonas]` line gives `substitution pivots= columns= rows=
+  nonzeros=`. A default run is unchanged: the option stays off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper

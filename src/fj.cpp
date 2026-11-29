@@ -1,6 +1,7 @@
 #include "fj.h"
 
 #include "fj_personas.h"
+#include "fj_substitution.h"
 #include "fj_worker.h"
 #include "heuristic_common.h"
 #include "heuristic_context.h"
@@ -36,10 +37,18 @@ struct StartCharge {
 
 // A propagating slot's domains (#386) and the view its workers search,
 // which points at them; behind a pointer, so the view survives `FjState`'s
-// moves.
+// moves.  A substituting slot (#387) whose reduction applies searches the
+// reduced model instead, with domains of its own, propagated in turn (cuOpt's
+// child keeps `use_bound_prop`), and lifts its finds into `view`.
 struct LaneView {
     LaneDomains domains;
     ProblemView view;
+    std::unique_ptr<EqualityReduction> reduction;
+    LaneDomains reduced_domains;
+    ProblemView reduced_view;
+    // A worker of the slot has offered a lifted find (cuOpt's parent
+    // `feasible_found`, which its child's finds set).
+    bool lifted_find = false;
 };
 
 struct FjState {
@@ -201,10 +210,14 @@ AttemptResult attempt_after_start(StartCharge start, size_t run_cap, Attempt&& a
     return result;
 }
 
-// The lane table's start for the slot's first worker, in place of `start`:
-// with its propagated domains, built here and kept in `state.lane` for the
-// slot's whole run (#386), and with a pivoting lane's kept network tree into
-// `basis` (#384).  Returns what it cost.
+// The lane table's start for the slot's first worker, in place of `start`,
+// and the model its workers will search: with its propagated domains, built
+// here and kept in `state.lane` for the slot's whole run (#386), with a
+// pivoting lane's kept network tree into `basis` (#384), and a substituting
+// slot's reduction (#387), built after the lane's start and propagation, as
+// cuOpt's `cpufj_solve` tries the substitution after its starts.  Charged to
+// one `StartBudget` off the worker's effort, which also sets the affine
+// start's share of it (#371) and the reduction's.  Returns what it cost.
 StartCharge lane_first_start(FjState& state, const ProblemView& problem,
                              const HeuristicBudget& budget, const ExecutionContext& exec,
                              const Lanes& lanes, std::vector<double>& start,
@@ -213,20 +226,52 @@ StartCharge lane_first_start(FjState& state, const ProblemView& problem,
     if (lane_propagates(slot)) {
         state.lane = std::make_unique<LaneView>();
     }
-    // The worker's effort, which the start's charge comes off, sets the
-    // affine start's share of it (#371).
     StartBudget start_budget(exec, budget.per_worker);
-    apply_lane_start(slot, state.persona, problem, lanes.structure, state.initial_seed, start,
-                     start_budget, state.lane ? &state.lane->domains : nullptr,
-                     lane_pivots(slot) ? &basis : nullptr);
+    const bool feasible = apply_lane_start(
+        slot, state.persona, problem, lanes.structure, state.initial_seed, start, start_budget,
+        state.lane ? &state.lane->domains : nullptr, lane_pivots(slot) ? &basis : nullptr);
     if (state.lane) {
-        state.lane->view = with_domains(problem, state.lane->domains);
+        LaneView& lane = *state.lane;
+        lane.view = with_domains(problem, lane.domains);
         highsLogDev(exec.log_options, HighsLogType::kVerbose,
                     "[FjPersonas] slot=%d boundprop_passes=%d bounds_tightened=%d\n",
-                    state.trace.worker, state.lane->domains.passes,
-                    static_cast<int>(state.lane->domains.tightened));
+                    state.trace.worker, lane.domains.passes,
+                    static_cast<int>(lane.domains.tightened));
+        // A start already feasible skips it, as cuOpt's
+        // `try_equality_substituted_solve` returns on `feasible_found`.
+        lane.reduction = lane_substitutes(slot) && !feasible && !start_budget.expired()
+                             ? reduce_equalities(lane.view, start_budget)
+                             : nullptr;
+        if (lane.reduction) {
+            lane.reduced_domains.lower = lane.reduction->col_lower;
+            lane.reduced_domains.upper = lane.reduction->col_upper;
+            bound_propagation(lane.reduction->view, lane.reduced_domains, start_budget);
+            lane.reduced_view = with_domains(lane.reduction->view, lane.reduced_domains);
+            highsLogDev(exec.log_options, HighsLogType::kVerbose,
+                        "[FjPersonas] slot=%d substitution pivots=%d columns=%d rows=%d "
+                        "nonzeros=%d\n",
+                        state.trace.worker, static_cast<int>(lane.reduction->substitutions.size()),
+                        static_cast<int>(lane.reduced_view.ncol),
+                        static_cast<int>(lane.reduced_view.nrow),
+                        static_cast<int>(lane.reduced_view.nnz));
+        }
     }
     return {.effort = start_budget.effort(), .cut = start_budget.expired()};
+}
+
+// Whether a substituted slot leaves its reduced model: when its outgoing
+// worker had a find rejected and the slot has offered no lifted find (#387;
+// cuOpt falls back to the lane's own search only when nothing was found,
+// `!rejected_lift || c.feasible_found`).  Such a slot goes on in its own
+// model, on a fresh worker; one that has lifted a find stays reduced.
+// Records the outgoing worker's lifted find on the slot.
+bool drops_reduction(FjState& state) {
+    if (!state.lane || !state.lane->reduction || !state.worker) {
+        return false;
+    }
+    LaneView& lane = *state.lane;
+    lane.lifted_find = lane.lifted_find || state.worker->lifted_find();
+    return state.worker->lift_rejected() && !lane.lifted_find;
 }
 
 // Put a fresh worker in the slot, replacing a finished one.  A lane start's
@@ -267,6 +312,8 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
         }
     }
     // The lane table sets the first worker's start only (#206, #365).
+    // A propagating slot's domains, and a substituting slot's reduction, are
+    // built with its first start and kept for its whole run (#386, #387).
     StartCharge charge;
     const auto slot = static_cast<size_t>(state.trace.worker);
     // A pivoting lane's kept network tree (#384), for its first worker.
@@ -274,9 +321,17 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
     if (!restart && budget.fj_personas) {
         charge = lane_first_start(state, problem, budget, exec, lanes, start, basis);
     }
-    // The model every worker of the slot searches: its propagated domains',
-    // if it has them.
-    const ProblemView& searched = state.lane ? state.lane->view : problem;
+    const bool drop_reduction = drops_reduction(state);
+    // The model every worker of the slot searches: its reduced model's, else
+    // its propagated domains', if it has them.  A point of the slot's model
+    // is projected onto the reduced one.
+    const bool reduced = state.lane && state.lane->reduction && !drop_reduction;
+    const ProblemView* searched_view = state.lane ? &state.lane->view : &problem;
+    if (reduced) {
+        project_start(*state.lane->reduction, state.lane->reduced_domains, start);
+        searched_view = &state.lane->reduced_view;
+    }
+    const ProblemView& searched = *searched_view;
     if (g_start_observer) {
         g_start_observer({.slot = state.trace.worker,
                           .rebuild = restart,
@@ -306,7 +361,7 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
                        : std::span<const ExactKRow>();
     // The model, the exchange rows and the absent cutoff are the slot's, so
     // a rebuild resets the worker it has (#323): as a fresh one would search.
-    if (state.worker && !g_fresh_rebuilds) {
+    if (state.worker && !g_fresh_rebuilds && !drop_reduction) {
         state.worker->reset(start, seed, per_worker, budget.worker_stale, state.trace);
     } else {
         state.worker = std::make_unique<FjWorker>(
@@ -314,9 +369,18 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
             state.trace, std::numeric_limits<double>::infinity(), exchange_rows);
         state.worker->set_weight_policy(state.weights);
         state.worker->set_move_policy(state.moves);
+        if (reduced) {
+            state.worker->set_reduction(state.lane->reduction.get(), &state.lane->view);
+        }
     }
     if (!basis.arcs.empty()) {
         state.worker->set_network_basis(std::move(basis), lane_pivot_temperature(slot));
+    }
+    // The worker that searched the reduced model is gone with it.
+    if (drop_reduction) {
+        state.lane->reduction.reset();
+        state.lane->reduced_domains = {};
+        state.lane->reduced_view = {};
     }
     return charge;
 }
@@ -408,7 +472,10 @@ size_t run_until_stopped(const ProblemView& problem, const HeuristicBudget& budg
                 state.pending.effort += lanes.effort;
             }
             // A retired worker ends the run: zero effort retires the slot.
-            if (budget.fj_stall_ends_run && state.worker->finished()) {
+            // One whose lift was rejected is rebuilt instead (#387): the
+            // slot goes on, as cuOpt's lane falls back to its own search.
+            if (budget.fj_stall_ends_run && state.worker->finished() &&
+                !state.worker->lift_rejected()) {
                 return {};
             }
             auto rebuild = [&] {

@@ -1,6 +1,7 @@
 #include "fj_worker.h"
 
 #include "fj_personas.h"
+#include "fj_substitution.h"
 #include "heuristic_context.h"
 #include "io/HighsIO.h"
 #include "lp_data/HighsLp.h"
@@ -125,6 +126,8 @@ void FjWorker::reset(std::span<const double> start, uint32_t seed, size_t total_
     trace_ = trace;
     best_found_.clear();
     best_found_objective_ = std::numeric_limits<double>::infinity();
+    lift_rejected_ = false;
+    lifted_find_ = false;
     base_ = WorkerBudgetState{.total_budget = total_budget, .stale_budget = stale_budget};
     // A model whose build was refused stays refused.
     base_.finished = problem_.degenerate() || (initialized_ && !impl_) || cutoff_kind_changed;
@@ -154,11 +157,25 @@ std::pair<double, double> fj_bounds(const ProblemView& problem, HighsInt col) {
 }
 
 std::atomic<size_t> g_models_built{0};
+// Lifts left until one is refused (`reject_lift_for_test`); 0: none.
+std::atomic<size_t> g_lifts_until_reject{0};
+
+bool forced_lift_reject() {
+    size_t left = g_lifts_until_reject.load(std::memory_order_relaxed);
+    while (left != 0 &&
+           !g_lifts_until_reject.compare_exchange_weak(left, left - 1, std::memory_order_relaxed)) {
+    }
+    return left == 1;
+}
 
 }  // namespace
 
 size_t FjWorker::models_built() {
     return g_models_built.load(std::memory_order_relaxed);
+}
+
+size_t FjWorker::reject_lift_for_test(size_t nth) {
+    return g_lifts_until_reject.exchange(nth, std::memory_order_relaxed);
 }
 
 void FjWorker::build_model() {
@@ -407,8 +424,27 @@ AttemptResult FjWorker::run_attempt(size_t attempt_budget) {
         // cumulative charge, which is exactly what the trailing offer used
         // to reconstruct as `base_.total_effort + attempt_effort_consumed`.
         if (status.solution != nullptr) {
-            best_found_.assign(status.solution, status.solution + status.numVars);
-            const double obj = problem_.offset + status.solutionObjectiveValue;
+            double obj = problem_.offset + status.solutionObjectiveValue;
+            // A substituted slot's find is lifted into the slot's model and
+            // offered there, at its objective (#387); one that fails the
+            // check retires the worker, as cuOpt halts its child, and leaves
+            // the last lifted find as the worker's best.
+            if (reduction_ != nullptr) {
+                if (forced_lift_reject() ||
+                    !lift_solution(*reduction_, *parent_,
+                                   std::span<const double>(status.solution,
+                                                           static_cast<size_t>(status.numVars)),
+                                   lifted_)) {
+                    lift_rejected_ = true;
+                    stalled = true;
+                    return CallbackControlFlow::Terminate;
+                }
+                lifted_find_ = true;
+                best_found_.swap(lifted_);
+                obj = parent_->objective(best_found_);
+            } else {
+                best_found_.assign(status.solution, status.solution + status.numVars);
+            }
             best_found_objective_ = obj;
             if (sink_.offer(obj, best_found_, trace_, trace_.at(status.totalEffort))
                     .improved_incumbent) {

@@ -2701,6 +2701,39 @@ steps before this one, its absolute tolerance FJ's `feastol`, and a row is
 satisfied as FJ counts it, its activity recomputed in long double as
 cuOpt's is.
 
+Equality substitution (#387; cuOpt's `use_equality_substitution`,
+`make_equality_reduced_climber` and `try_equality_substituted_solve`) runs
+on lanes 4, 8 and 12 (`lane_substitutes`: cuOpt's `lane % 4 == 0`, but
+lane 0), after the lane's start and bound propagation, on the propagated
+view (`reduce_equalities`, `src/fj_substitution.cpp`), unless the start is
+already feasible (cuOpt's `feasible_found`: the network start kept its tree
+or the affine start found a point with no violated row). Each exact
+equality, shortest first, eliminates one column: never a binary (integer on
+[0, 1] at the propagated domains, as cuOpt rebuilds its binary index after
+propagation) or a fixed one, a
+coefficient of ±1, or for an integer column one equal to the gcd of an
+all-integer row and its side, so every lifted value stays integral; of the
+admissible columns, the one whose rewrite touches the fewest entries. Every
+other row holding it is rewritten, and the equality is kept as a row
+bounding the rest by the pivot's domain. A pivot is rejected when a
+rewritten entry or side is not finite or past `kSubstitutionMaxCoef`, or
+the rows would pass the fill limit (`kSubstitutionFill`, or
+`kSubstitutionChainFill` on a cumulative-chain scheduling model). When a
+column was eliminated, the reduced model is propagated again (cuOpt's child
+keeps `use_bound_prop`), the start is projected onto it, and every worker
+of the slot, rebuilds included, searches it. Each find is lifted
+(`lift_solution`: the substitutions backwards, compensated, each pivot
+clamped and rounded) and checked against the slot's columns and every row
+of the model within `feastol` before it reaches the sink, at the model's
+objective. A `[FjPersonas] slot= substitution pivots= columns= rows=
+nonzeros=` verbose line gives each slot's result. **Deviations**: the
+budget is effort and the deadline (`kSubstitutionEffortCap`); a rejected
+lift retires the worker, and the slot goes on in its own model if none of
+its workers had offered a lifted find (cuOpt's fallback), else in the
+reduced model, where cuOpt's lane ends; and the reduced model
+re-runs none of the lane's on-worker starts, which cuOpt's child does
+(#392).
+
 The structural completion (#369; cuOpt's
 `apply_structural_completion_start`) is the lock-weighted start
 (`lock_weighted_start`), the exact-k start, the covering start, then the
@@ -2793,7 +2826,8 @@ limit, and its absolute tolerance, for the commit threshold, as
 row's two activities in one read, the same sums; lane 0 does not run it;
 a deadline cut keeps the bounds it proved, each step being valid on its
 own; and no binary index is rebuilt after it, as cuOpt's is, since
-nothing after it reads `ProblemView::binary`. With no
+the one reader after it, the equality substitution, classifies binaries
+from the propagated domains itself. With no
 `cap_integer_domains` (#379), a row with an unbounded integer column has
 an infinite activity and stays inert, where cuOpt's capped ±1e7 domain
 lets it propagate.
@@ -3127,6 +3161,47 @@ lets it propagate.
   over the closed arcs, and the temperature decays over 16 sweeps by
   `exp(-sweep / 4)`, then starts again; members of the patched
   `FeasibilityJumpSolver`.
+
+### `kSubstitutionEffortCap`, `kSubstitutionLaneShareNum`, `kSubstitutionLaneShareDen`
+
+- **File**: `src/fj_substitution.h`
+- **Default**: `300'000'000`, `15`, `100`
+- **Meaning**: the equality substitution's cap (#387;
+  `substitution_effort_cap`), in effort units of its own charge, one per
+  entry read or merged, in place of cuOpt's `min(0.75 s, 0.15 × the lane's
+  time)`: `kSubstitutionEffortCap`, or `kSubstitutionLaneShareNum /
+  kSubstitutionLaneShareDen` of what the worker's effort has left past the
+  starts before it, whichever is less. **Reading taken**: 0.75 s at the
+  precedence start's estimate of 4e8 units a second. Reached, or at the
+  deadline, the pivots made so far are kept and the pivot being staged is
+  dropped, as cuOpt's clock does.
+
+### `kSubstitutionFill`, `kSubstitutionChainFill`
+
+- **File**: `src/fj_substitution.h`
+- **Default**: `2`, `8`
+- **Meaning**: cuOpt's fill limit (#387): the reduced rows hold at most
+  this many times the model's nonzeros; the wider one on a cumulative-chain
+  scheduling model (`kChainMaxDegree`).
+
+### `kSubstitutionMaxCoef`
+
+- **File**: `src/fj_substitution.h`
+- **Default**: `1e12`
+- **Meaning**: cuOpt's literal (#387): a rewritten coefficient past this
+  magnitude rejects the pivot, and an equality whose side or a coefficient
+  is past it is not an integer row.
+
+### `kChainMaxDegree`, `kChainEqualityShare`, `kChainMinRows`
+
+- **File**: `src/fj_substitution.h`
+- **Default**: `4`, `0.75`, `16`
+- **Meaning**: cuOpt's cumulative-chain test (#387), which picks
+  `kSubstitutionChainFill`: more than half the columns binary, no column in
+  more than `kChainMaxDegree` rows, more than `kChainEqualityShare` of the
+  rows equalities, and at least `kChainMinRows` zero-sided equalities whose
+  non-binary part is two unit, costless, bounded columns of opposite sign,
+  each in at most two rows, covering half the non-binary columns.
 
 ### `kStartPollEffort`
 
