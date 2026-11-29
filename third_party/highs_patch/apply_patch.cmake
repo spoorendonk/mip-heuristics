@@ -3868,11 +3868,11 @@ if(_fj_tr_found EQUAL -1)
   // cuOpt's `find_tight_row_exchange`, the pair then applied as two moves.
   // Only with no row violated and `objectiveWeight` above 0.  Of
   // `kTightRowRows` consecutive rows from a random one, cyclic, so a model
-  // with fewer rows sees one twice as cuOpt's does, a row is used if `|rhs - lhs|` is within the row tolerance and it has 2
-  // entries or more.  min(`kTightRowPrimaries`, width) cyclic entries of
+  // with fewer rows sees one twice as cuOpt's does, a row is used if
+  // `|rhs - lhs|` is within the row tolerance and it has 2 entries or more.  min(`kTightRowPrimaries`, width) cyclic entries of
   // it from a random one are primaries: an integer column with a cost,
   // stepped by -1 if the cost is positive and +1 if not, within its bounds
-  // and not barred by cuOpt's relaxed tabu.  min(`kTightRowHelpers`,
+  // up to the row tolerance and not barred by cuOpt's relaxed tabu.  min(`kTightRowHelpers`,
   // width) cyclic entries from a random one are each primary's helpers: a
   // helper `h` of entry `b` goes to `h - a * delta / b`, which keeps the
   // row's activity, an integer one rounded away from its value, then
@@ -3882,10 +3882,10 @@ if(_fj_tr_found EQUAL -1)
   // tie going to the smaller objective change, then the older pair
   // (`pairAge`), then the smaller primary, then the smaller helper, as
   // `two_opt_move_t::operator>`; it is applied only if its score is above
-  // 0.  Reading: cuOpt's bounds check allows the integrality tolerance;
-  // this solver's integer columns sit on integers inside integral bounds,
-  // so a unit step is in or out by a whole unit and the exact check is the
-  // same test.  Charged per entry read and per pair's entries scored.
+  // 0.  Reading: cuOpt's bounds check allows its integrality tolerance;
+  // the row tolerance here is HiGHS's `mip_feasibility_tolerance`, which
+  // HiGHS uses as its integrality tolerance too.  Charged per entry read
+  // and per pair's entries scored.
   bool tryTightRowExchange() {
     const size_t nRows = problem.constraints.size();
     if (!problem.violatedConstraints.empty() || !(objectiveWeight > 0.0) ||
@@ -3922,7 +3922,7 @@ if(_fj_tr_found EQUAL -1)
           continue;
         const double delta = pv.objectiveCoeff > 0.0 ? -1.0 : 1.0;
         const double value = problem.incumbentAssignment[primary] + delta;
-        if (value < pv.lb || value > pv.ub ||
+        if (value < pv.lb - tol || value > pv.ub + tol ||
             tabuForbids(primary, value, true))
           continue;
 

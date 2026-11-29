@@ -3621,8 +3621,8 @@ policy draws nothing and searches exactly as upstream does. The parts:
   within the row tolerance and it has two entries or more.
   `min(kTightRowPrimaries, width)` cyclic entries of it from a random one
   are primaries: an integer column with a cost, stepped by -1 if the cost
-  is positive and +1 if not, within its bounds and not barred by cuOpt's
-  relaxed tabu. `min(kTightRowHelpers, width)` cyclic entries of the same
+  is positive and +1 if not, within its bounds up to the row tolerance and
+  not barred by cuOpt's relaxed tabu. `min(kTightRowHelpers, width)` cyclic entries of the same
   row from a random one are each primary's helpers: entry `b` of column `h`
   goes to `h - a * delta / b`, which keeps the row's activity, an integer
   one rounded away from its value, then clamped to its bounds. A zero
@@ -3631,9 +3631,9 @@ policy draws nothing and searches exactly as upstream does. The parts:
   as the compound repair's; the best wins, ties to the smaller objective
   change, then the older pair, then the smaller primary, then helper, as
   `two_opt_move_t::operator>`; it is the step's move only if its score is
-  above 0. Our reading: cuOpt's bounds check allows the integrality
-  tolerance, this one is exact, the same test on integer columns at
-  integers inside integral bounds. Charged per entry read and per pair's
+  above 0. Our reading: cuOpt's bounds check allows its integrality
+  tolerance; the row tolerance here is HiGHS's `mip_feasibility_tolerance`,
+  which HiGHS uses as its integrality tolerance too. Charged per entry read and per pair's
   entries scored.
 
 **Mapping notes**: cuOpt samples rows (`mtm_viol_samples` violated rows,

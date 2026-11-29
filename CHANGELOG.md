@@ -213,8 +213,9 @@ linked from each entry.
   (#400, part of #375): with `mip_heuristic_fj_personas` on, a worker on
   any lane but 0, stuck at a feasible point with its objective weight above
   0, steps an integer column with a cost in a tight row by 1 in its
-  improving direction and moves a second column of that row to keep the
-  row's activity, when the pair scores above 0. A default run is unchanged:
+  improving direction and moves a second column of that row the other way
+  by what keeps the row's activity, rounded for an integer column, when the
+  pair scores above 0. A default run is unchanged:
   the option stays off.
 - **FJ's lanes gain cuOpt's fixed-charge network start** (#383, part of
   #372): with `mip_heuristic_fj_personas` on, every lane but 0 and 8 whose
