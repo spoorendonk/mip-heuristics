@@ -81,6 +81,12 @@ struct Setup {
 // re-checked once taken — so a stop waits out one solve of the setup's
 // `pdlp_iter_cap` iterations per slot queued on the same instance, its own
 // included: the contract's exception beside recombine's bound-prop arm.
+//
+// Early return: with `mip_heuristic_scylla_objective_cut` on, a slot returns
+// before the stop once a solve on its instance has proven the cut
+// infeasible (`ContestedPdlp::cut_infeasible_at`): the best can only fall,
+// so every later cut is infeasible too, and the rebuilt worker stops at no
+// effort, which retires the slot.  It reaches every slot on that instance.
 // Returns the effort charged.
 size_t run_until_stopped(const Setup& setup, const ProblemView& problem,
                          const HeuristicBudget& budget, const ExecutionContext& exec, int worker,

@@ -1407,6 +1407,11 @@ public:
                         /*objective_cut=*/true) {}
     std::vector<double> cut_levels;
     double infeasible_below = -kHighsInf;
+    // Stands in for an unbounded projection: a solve with any nonzero cost
+    // ends `kUnboundedOrInfeasible` after `kUnboundedIters`, as cuPDLP-C
+    // reports either; a zero-cost one goes to the real solver.
+    bool unbounded_costed = false;
+    static constexpr HighsInt kUnboundedIters = 17;
 
 protected:
     SolveResult solve_locked(const std::vector<double>& modified_cost,
@@ -1418,6 +1423,16 @@ protected:
             SolveResult r;
             r.status = HighsStatus::kOk;
             r.model_status = HighsModelStatus::kInfeasible;
+            return r;
+        }
+        if (unbounded_costed &&
+            std::ranges::any_of(modified_cost, [](double c) { return c != 0.0; })) {
+            SolveResult r;
+            r.status = HighsStatus::kOk;
+            r.model_status = HighsModelStatus::kUnboundedOrInfeasible;
+            r.pdlp_iters = kUnboundedIters;
+            r.value_valid = true;
+            r.col_value.assign(modified_cost.size(), 0.0);
             return r;
         }
         return ContestedPdlp::solve_locked(modified_cost, warm_start_col_value, warm_start_row_dual,
@@ -1476,6 +1491,20 @@ TEST_CASE("Objective cut: one row, relaxed until a level, moved down only", "[sc
     CHECK(pdlp.cut_moves() == std::vector<double>{1.5, 1.2});
     CHECK(pdlp.cut_infeasible_at() == -kHighsInf);
 
+    // An unbounded projection under a finite cut stops only its caller: the
+    // zero-cost re-solve under the same cut finds the LP feasible, so no
+    // level is recorded, and the re-solve's iterations are reported too.
+    pdlp.unbounded_costed = true;
+    const size_t solves = pdlp.cut_levels.size();
+    auto unbounded = pdlp.solve(cost, {}, {}, false, 1e-8, {{}, 1.1});
+    CHECK(pdlp.cut_levels.size() == solves + 2);
+    CHECK(pdlp.cut_levels.back() == 1.1);
+    CHECK_FALSE(unbounded.value_valid);
+    CHECK(unbounded.model_status == HighsModelStatus::kUnboundedOrInfeasible);
+    CHECK(unbounded.pdlp_iters >= CutPdlp::kUnboundedIters);
+    CHECK(pdlp.cut_infeasible_at() == -kHighsInf);
+    pdlp.unbounded_costed = false;
+
     // An infeasible solve under a finite cut records its level.
     pdlp.infeasible_below = 1.0;
     auto infeasible = pdlp.solve(cost, {}, {}, false, 1e-8, {{}, 0.5});
@@ -1523,19 +1552,22 @@ TEST_CASE(
     HighsCallback cb(&highs);
     auto mipsolver = bare_mipsolver_on_parity(highs, cb, /*rhs=*/2.0, /*cost=*/1.0);
     CscMatrix csc;
-    const ProblemView problem = make_problem(*mipsolver, csc);
+    // An offset of 2: the pool's objectives carry it, the cut row's `c.x`
+    // does not, and the margin is taken on `c.x`, as cuOpt's is.
+    ProblemView problem = make_problem(*mipsolver, csc);
     REQUIRE(problem.offset == 0.0);
+    problem.offset = 2.0;
     ExecutionContext exec = make_exec(*mipsolver);
     const auto var_orders = dispatch_var_orders(*mipsolver);
     CutPdlp pdlp(*mipsolver);
     REQUIRE(pdlp.has_objective_cut());
-    // Every LP point costs 1, so any cut below 1 is infeasible.
+    // Every LP point has `c.x = 1`, so any cut below 1 is infeasible.
     pdlp.infeasible_below = 1.0;
 
     // A plain sink seeded with a worse incumbent than the pump will find: the
-    // pool takes the point as given.
+    // pool takes the point as given, at `c.x = 5`.
     SolutionSink sink(mipsolver->model_->integrality_, kSolutionSourceHeuristic);
-    REQUIRE(sink.offer(5.0, {1.0, 1.0}, WorkerTrace{0, 0}, 0).improved_incumbent);
+    REQUIRE(sink.offer(7.0, {1.0, 1.0}, WorkerTrace{0, 0}, 0).improved_incumbent);
 
     constexpr size_t kBudget = size_t{1} << 20;
     const auto make_worker = [&](uint32_t seed) {
@@ -1550,14 +1582,16 @@ TEST_CASE(
     }
 
     // The first solve runs under the seeded best's cut, the pump finds the
-    // cost-1 point under it, and the next solve's cut is cuOpt's level below
-    // that, which this LP cannot meet: the chain stops there.
+    // `c.x = 1` point under it, and the next solve's cut is cuOpt's level
+    // below that, which this LP cannot meet: the chain stops there.  A margin
+    // taken on the offset-carrying best would put the first cut at
+    // 7 - 0.007 - 2 = 4.993 and the second at 3 - 0.003 - 2 = 0.997.
     REQUIRE(pdlp.cut_levels.size() >= 2);
-    CHECK(pdlp.cut_levels.front() == Catch::Approx(5.0 - 0.005));
-    CHECK(pdlp.cut_levels.back() == Catch::Approx(1.0 - 0.001));
+    CHECK(pdlp.cut_levels.front() == Catch::Approx(5.0 - 0.005).epsilon(0.0).margin(1e-9));
+    CHECK(pdlp.cut_levels.back() == Catch::Approx(1.0 - 0.001).epsilon(0.0).margin(1e-9));
     CHECK(pdlp.cut_moves().size() == 2);
-    CHECK(pdlp.cut_infeasible_at() == Catch::Approx(1.0 - 0.001));
-    CHECK(sink.best_objective() == Catch::Approx(1.0));
+    CHECK(pdlp.cut_infeasible_at() == Catch::Approx(1.0 - 0.001).epsilon(0.0).margin(1e-9));
+    CHECK(sink.best_objective() == Catch::Approx(3.0));
     CHECK(worker->cut_improvements() == 1);
     CHECK(worker->finished());
 

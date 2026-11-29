@@ -319,6 +319,9 @@ private:
     uint64_t stale_rounds_ = 0;
     double cut_level_ = kHighsInf;
     uint64_t cut_improvements_ = 0;
+    // Whether the last round was a cheap stale skip (no new snapshot), after
+    // which the cut level is not read again until a round is forced fresh.
+    bool skipped_last_round_ = false;
 
     // The initialiser `pump::kEpsilonInit` lives in pump_common.h, which
     // this header deliberately does not include (cpp.md: minimise includes

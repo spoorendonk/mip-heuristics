@@ -328,16 +328,18 @@ double ScyllaWorker::objective_cut_level() {
     if (!pdlp_.has_objective_cut()) {
         return kHighsInf;
     }
-    // cuOpt's `save_solution_and_add_cutting_plane`: the best less
-    // `max(|0.001 best|, OBJECTIVE_EPSILON)`.  The pool's best carries the
-    // view's offset and the row does not.
+    // cuOpt's `save_solution_and_add_cutting_plane`: the objective less
+    // `max(|0.001 obj|, OBJECTIVE_EPSILON)`, on the solver objective `c.x`,
+    // which `add_cutting_plane_at_objective` puts on the row's right-hand
+    // side.  The pool's best carries the view's offset and the row does not,
+    // so the offset comes off before the margin is taken.
     const double best = sink_.best_objective();
     if (!std::isfinite(best)) {
         return kHighsInf;
     }
-    const double margin =
-        std::max(std::abs(pump::cuopt::kCutRelativeMargin * best), pump::cuopt::kCutAbsoluteMargin);
-    return best - margin - problem_.offset;
+    const double obj = best - problem_.offset;
+    return obj - std::max(std::abs(pump::cuopt::kCutRelativeMargin * obj),
+                          pump::cuopt::kCutAbsoluteMargin);
 }
 
 // cuOpt's order within a descent (`run_single_fp_descent`, `restart_fp`):
@@ -521,8 +523,16 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
         // first incumbent or with the option off.  At or below a level a
         // solve on this LP proved infeasible, no point can improve, so the
         // chain stops before solving; a rebuilt worker stops the same way,
-        // at no effort, which is what retires its slot.
-        cut_level_ = objective_cut_level();
+        // at no effort, which is what retires its slot.  A round after a
+        // cheap stale skip keeps the last read unless it is forced fresh: a
+        // run of skips is at most `max_stale_rounds_` long and ends in a
+        // forced solve, which reads again, so rounds that do nothing take no
+        // pool lock.  A solve under an older read loses nothing a peer has
+        // seen, as the instance keeps the lowest level in effect.
+        if (!skipped_last_round_ || must_force_fresh) {
+            cut_level_ = objective_cut_level();
+        }
+        skipped_last_round_ = false;
         if (cut_level_ <= pdlp_.cut_infeasible_at()) {
             base_.finished = true;
             break;
@@ -589,6 +599,7 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
                     base_.total_effort += 1;
                     base_.effort_since_improvement += 1;
                     attempt.effort += 1;
+                    skipped_last_round_ = true;
                     continue;
                 }
                 if (snap->generation == last_seen_snapshot_gen_) {
@@ -605,6 +616,7 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
                     base_.total_effort += 1;
                     base_.effort_since_improvement += 1;
                     attempt.effort += 1;
+                    skipped_last_round_ = true;
                     continue;
                 }
                 stale_snapshot_ = snap;

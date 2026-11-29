@@ -655,23 +655,39 @@ ContestedPdlp::SolveResult ContestedPdlp::run_locked_with_accounting(
     // An infeasible LP under a finite cut proves no point reaches the level
     // (#412).  cuPDLP-C never ends on `INFEASIBLE`: an infeasible LP ends
     // `INFEASIBLE_OR_UNBOUNDED` (`PDHG_Solve`), which HiGHS maps to
-    // `kUnboundedOrInfeasible` with a primal it calls valid.  Under a finite
-    // cut it is read as infeasible, a recorded reading: the projection's
-    // objective could in principle be unbounded on an unbounded column, and
-    // the chain then stops where it would have pumped an unbounded iterate.
-    // Either way it is reported as `kInfeasible` with no usable primal, so
-    // no snapshot is published and the caller's chain stops.  The highest
-    // proven level is kept: the level only falls, so a later proof, at a
-    // lower level, says less.  Under `mu_`, so the load-then-store needs no
+    // `kUnboundedOrInfeasible` with a primal it calls valid.  That status is
+    // no proof on its own: a pump cost can make the projection unbounded (a
+    // `-1` on a column with no finite upper bound and no row bounding it,
+    // which the cut row cannot bound either if its cost is zero).  So it is
+    // confirmed by the same LP under a zero cost, which is bounded, so
+    // either status there does mean infeasible; that solve's iterations are
+    // the caller's to charge.  Confirmed, the level is recorded and every
+    // slot on this LP stops at it; unconfirmed (or no time left to check),
+    // only the calling chain stops, and nothing is recorded.  Either way the
+    // primal is unusable, so no snapshot is published.  The highest proven
+    // level is kept: the level only falls, so a later proof, at a lower
+    // level, says less.  Under `mu_`, so the load-then-store needs no
     // compare-exchange.
     if (cut_level_ < kHighsInf &&
         (result.model_status == HighsModelStatus::kInfeasible ||
          result.model_status == HighsModelStatus::kUnboundedOrInfeasible)) {
-        result.model_status = HighsModelStatus::kInfeasible;
         result.value_valid = false;
-        cut_infeasible_at_.store(
-            std::max(cut_infeasible_at_.load(std::memory_order_relaxed), cut_level_),
-            std::memory_order_release);
+        bool proven = result.model_status == HighsModelStatus::kInfeasible;
+        const double check_limit = deadline_.remaining();
+        if (!proven && check_limit > 0.0) {
+            const std::vector<double> zero_cost(modified_cost.size(), 0.0);
+            const auto check = solve_locked(zero_cost, warm_start_col_value, warm_start_row_dual,
+                                            warm_start_valid, epsilon, check_limit, in_effect);
+            result.pdlp_iters += check.pdlp_iters;
+            proven = check.model_status == HighsModelStatus::kInfeasible ||
+                     check.model_status == HighsModelStatus::kUnboundedOrInfeasible;
+        }
+        if (proven) {
+            result.model_status = HighsModelStatus::kInfeasible;
+            cut_infeasible_at_.store(
+                std::max(cut_infeasible_at_.load(std::memory_order_relaxed), cut_level_),
+                std::memory_order_release);
+        }
     }
     // The aux columns are this class's own: callers, snapshots and `x_bar`
     // see the model columns.  Cut here rather than in `solve_locked`, so a

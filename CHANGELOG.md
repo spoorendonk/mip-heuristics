@@ -10,9 +10,10 @@ linked from each entry.
 - **`mip_heuristic_scylla_objective_cut`** (bool, default `false`; #412,
   part of #338): Scylla's pump keeps going after the first incumbent, as
   cuOpt's does. Its projection LP carries the row
-  `obj <= best - max(0.1% of |best|, 1e-7)`, relaxed until an incumbent
-  exists and moved down as the incumbent improves. A chain whose LP is
-  proven infeasible under the cut stops. `log_dev_level=3` logs each level
+  `c.x <= obj - max(0.1% of |obj|, 1e-7)`, `obj` the incumbent's objective
+  less its constant term, relaxed until an incumbent exists and moved down
+  as the incumbent improves. A chain whose LP is infeasible under the cut
+  stops; once a zero-cost re-solve confirms it, every chain on that LP does. `log_dev_level=3` logs each level
   and a summary as `[ScyllaCut]` lines. A default run is unchanged.
 
 - **`mip_heuristic_scylla_pdlp_per_worker`** (bool, default `false`; #410,

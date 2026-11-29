@@ -1143,7 +1143,8 @@ Three things to carry forward.
 - **Default**: `1e-3` and `1e-7`
 - **Meaning**: Only with `mip_heuristic_scylla_objective_cut` (#412). Once
   an incumbent exists, the projection LP's cut row is
-  `obj <= best - max(|kCutRelativeMargin * best|, kCutAbsoluteMargin)`, as
+  `c.x <= obj - max(|kCutRelativeMargin * obj|, kCutAbsoluteMargin)` with
+  `obj = best - offset`, the solver objective without its constant term, as
   cuOpt's `save_solution_and_add_cutting_plane` sets it (its
   `OBJECTIVE_EPSILON` is 1e-7). A larger relative margin asks each pump for
   a bigger improvement and proves the cut infeasible sooner.
@@ -1162,11 +1163,14 @@ Three things to carry forward.
   (none for a model without one), relaxed until the pool has an
   incumbent. Each pump round then reads the pool's best and solves under
   the cut at `kCutRelativeMargin`/`kCutAbsoluteMargin` below it; an
-  instance keeps the lowest level it was given. A solve proven infeasible
-  under a cut stops its chain, and a chain whose next cut is at or below a
-  proven-infeasible level stops before solving, so a rebuilt worker
-  retires its slot. It claims nothing to HiGHS. Off, the LP and the draws
-  are today's.
+  instance keeps the lowest level it was given. A solve that ends
+  infeasible (or, from cuPDLP-C, infeasible-or-unbounded) under a cut stops
+  its chain; it records the level as proven only if the same LP under a
+  zero cost, which is bounded, also ends that way. A chain whose next cut
+  is at or below a proven level stops before solving, so a rebuilt worker
+  retires its slot: the proof reaches every slot on that instance. It
+  claims nothing to HiGHS. Off, the LP and the draws are today's; the
+  charging of a chain's last solve (#412, CHANGELOG) applies either way.
 
 ---
 
