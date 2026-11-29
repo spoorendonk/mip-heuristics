@@ -68,10 +68,10 @@
 //   check, where cuOpt reads its row and variable tolerances; its exchange
 //   draws are an `Rng` of the slot's seed and `kAffineStream`, not cuOpt's
 //   PCG.  On lanes 2 and 4 it follows bound propagation (#386) and reads
-//   the propagated domains, as cuOpt's; it follows no unit-commitment start,
-//   which is not ported, and shares no lane with the p-median start (#396;
-//   it follows the network start, #383); like every lane, lanes 2 and 4 are seeded above
-//   `kPersonaNnzLimit`.
+//   the propagated domains, as cuOpt's; it shares no lane with the
+//   unit-commitment start (lane 6, #397) or the p-median start (#396; it
+//   follows the network start, #383); like every lane, lanes 2 and 4 are
+//   seeded above `kPersonaNnzLimit`.
 // - No `cap_integer_domains` / `clamp_start_magnitude` (cuOpt's ±1e7 on
 //   integer domains and on every start), so a lock step can send a column
 //   to a far finite bound (#379).
