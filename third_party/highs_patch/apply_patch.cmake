@@ -3004,8 +3004,10 @@ if(_fj_np_found EQUAL -1)
     cycleSigns.reserve(nodes + 1);
     variableDelta.assign(problem.vars.size(), 0.0);
     touchedVars.clear();
+    touchedVars.reserve(2 * (nodes + 1));
     rowTouched.assign(problem.constraints.size(), 0);
     touchedRows.clear();
+    touchedRows.reserve(problem.constraints.size());
   }
   // Disarm it: a rebuilt search has no tree (cuOpt's new climber).
   void clearNetworkBasis() {
@@ -3075,6 +3077,13 @@ if(_fj_np_found EQUAL -1)
     for (uint32_t v : touchedVars) variableDelta[v] = 0.0;
     touchedVars.clear();
     return false;
+  }
+  // Column `varIdx`'s value after the pivot.
+  double pivotValue(uint32_t varIdx) const {
+    const Var& var = problem.vars[varIdx];
+    double target = problem.incumbentAssignment[varIdx] + variableDelta[varIdx];
+    if (var.vartype == VarType::Integer) target = std::round(target);
+    return std::min(var.ub, std::max(var.lb, target));
   }
 
   // cuOpt's `try_fundamental_cycle_pivot`: the next closed arc enters, the
@@ -3209,6 +3218,7 @@ if(_fj_np_found EQUAL -1)
           (var.vartype == VarType::Integer &&
            std::fabs(candidate - std::round(candidate)) > feastol))
         valid = false;
+      totalEffort += var.coeffs.size();
       for (const IdxCoeff& cell : var.coeffs) {
         if (rowTouched[cell.idx]) continue;
         rowTouched[cell.idx] = 1;
@@ -3230,16 +3240,17 @@ if(_fj_np_found EQUAL -1)
     if (!valid) return dropPivot();
 
     // One network move: binaries open before the flows change and close
-    // after.
+    // after, each value rounded if integer and clamped into its bounds, as
+    // cuOpt's `apply_move` sets it.
     for (uint32_t v : touchedVars)
       if (problem.vars[v].vartype == VarType::Integer && variableDelta[v] > 0.0)
-        moveVariable(v, value[v] + variableDelta[v]);
+        moveVariable(v, pivotValue(v));
     for (uint32_t v : touchedVars)
       if (problem.vars[v].vartype != VarType::Integer)
-        moveVariable(v, value[v] + variableDelta[v]);
+        moveVariable(v, pivotValue(v));
     for (uint32_t v : touchedVars)
       if (problem.vars[v].vartype == VarType::Integer && variableDelta[v] < 0.0)
-        moveVariable(v, value[v] + variableDelta[v]);
+        moveVariable(v, pivotValue(v));
     dropPivot();
     network.inTree[entering] = 1;
     network.inTree[leaving] = 0;

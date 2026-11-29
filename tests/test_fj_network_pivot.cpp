@@ -181,7 +181,7 @@ TEST_CASE("network pivot: a dearer pivot is refused cold and taken hot",
     CHECK(hot.objective() == 10.0);
 }
 
-TEST_CASE("network pivot: a cleared basis is the unpatched search", "[core][fj_network_pivot]") {
+TEST_CASE("network pivot: a cleared basis searches as one never set", "[core][fj_network_pivot]") {
     constexpr size_t kSteps = 2000;
     Network plain(kDirect);
     Network cleared(kDirect);
