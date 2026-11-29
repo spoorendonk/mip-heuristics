@@ -8,12 +8,12 @@
 #include <cub/block/block_reduce.cuh>
 #include <cub/block/block_scan.cuh>
 #include <cub/device/device_select.cuh>
-#include <cuda/iterator>
 #include <cuda_runtime.h>
 #include <limits>
 #include <memory>
 #include <span>
 #include <string>
+#include <thrust/iterator/counting_iterator.h>
 #include <vector>
 
 // The grid climber (parts 2b-i and 2b-ii of #318, #393 and #394): each
@@ -67,6 +67,9 @@ constexpr std::int64_t kNoScore = GridClimber::State::kNoMove;
 // Blocks per climber in a step's grid-wide kernels (the selection's scan,
 // the related marking): each grid-strides over its range.
 constexpr int kStepBlocks = 64;
+// Blocks per climber in a step's candidate refresh, a column per block at
+// a time.
+constexpr int kRefreshBlocks = 1024;
 static_assert(kStepBlocks <= kThreads, "select_reduce takes one key per thread");
 
 std::int64_t padded(std::int64_t count) {
@@ -679,7 +682,7 @@ struct GridClimber::Impl {
             return false;
         }
         if (!ok(cub::DeviceSelect::If(nullptr, select_temp_bytes,
-                                      cuda::counting_iterator<std::int32_t>(0), admissible.get(),
+                                      thrust::counting_iterator<std::int32_t>(0), admissible.get(),
                                       admissible_count.get(), m.ncol, Admissible{cand_base.get()}),
                 "grid climber: cub::DeviceSelect::If", error) ||
             !select_temp.allocate(std::max<std::size_t>(select_temp_bytes, 1), what, error)) {
@@ -748,7 +751,7 @@ struct GridClimber::Impl {
             const std::int64_t col = k * view.col_stride;
             std::size_t bytes = select_temp_bytes;
             if (!ok(cub::DeviceSelect::If(select_temp.get(), bytes,
-                                          cuda::counting_iterator<std::int32_t>(0),
+                                          thrust::counting_iterator<std::int32_t>(0),
                                           view.admissible + col, view.admissible_count + k, m.ncol,
                                           Admissible{view.cand_base + col}, stream),
                     "grid climber: cub::DeviceSelect::If", error)) {
@@ -761,7 +764,10 @@ struct GridClimber::Impl {
         select_reduce<<<cl, kThreads, 0, stream>>>(view, 0, ch);
         apply_move<<<cl, kThreads, 0, stream>>>(m, view, 0);
         mark_related<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0);
-        refresh_candidates<<<dim3(grid_for(m.ncol), cl), kThreads, 0, stream>>>(m, view, 0);
+        // A fixed grid: the kernel strides over the listed columns, which
+        // the host does not know, and an ncol-sized grid would schedule
+        // blocks per column for a handful of them.
+        refresh_candidates<<<dim3(kRefreshBlocks, cl), kThreads, 0, stream>>>(m, view, 0);
         return ok(cudaGetLastError(), "grid climber: step", error);
     }
 
@@ -859,7 +865,7 @@ bool GridClimber::seed(std::int32_t climber, std::span<const double> point, std:
         fill_weights<<<grid_for((m.nrow + kThreads - 1) / kThreads), kThreads, 0, s.stream>>>(
             s.view, climber, m.nrow, s.options.initial_weight);
     }
-    // The stream is synchronized below, so `seed` outlives its copy.
+    // From pageable memory: the copy has read `seed` when the call returns.
     const char* what = "grid climber: seed";
     if (!ok(cudaMemcpyAsync(s.view.seeds + climber, &seed, sizeof(seed), cudaMemcpyHostToDevice,
                             s.stream),
@@ -973,6 +979,7 @@ bool GridClimber::run(std::uint64_t steps, std::string& error) {
     if (!steps_all()) {
         // Part of a step may have run: nothing is read until a new `seed`.
         std::ranges::fill(s.seeded, std::uint8_t{0});
+        std::ranges::fill(s.weighted, std::uint8_t{0});
         return false;
     }
     return true;

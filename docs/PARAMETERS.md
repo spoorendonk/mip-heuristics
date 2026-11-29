@@ -3782,6 +3782,16 @@ must move with them on a HiGHS bump.
   the argmax ties to the larger column, a total order any reduction finds.
   A starting point for #322's load balancing.
 
+### `kRefreshBlocks` — blocks per climber in a grid step's candidate refresh
+
+- **File**: `src/gpu/grid_climber.cu`
+- **Default**: `1024`
+- **Meaning**: a step's `refresh_candidates` runs this many blocks per
+  climber, each taking one listed column at a time from the refresh list
+  the move's related columns filled. Fixed because the list's length is
+  known only on the device. Moves no result, since each column's refresh
+  is independent. A starting point for #322's load balancing.
+
 ### `kGridRelatedSliceCells` — gathered cells per slice of the grid table build
 
 - **File**: `src/gpu/grid_model.h`
