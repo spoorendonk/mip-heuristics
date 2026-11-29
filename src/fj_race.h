@@ -61,9 +61,10 @@ void warm_gpu();
 // (two concurrent solves: the first one's wait holds that solve until the
 // creation ends, so the process still cannot exit during it).  The solve
 // that started it calls this at its end (`EarlyFj`'s destructor), so the
-// creation never runs into the CUDA runtime's exit-time teardown.  That wait
-// is the only one: it costs a solve shorter than the creation the rest of
-// it, never a dispatch.
+// creation never runs into the CUDA runtime's exit-time teardown.  No
+// dispatch waits: the wait costs a solve shorter than the creation the rest
+// of it.  A caller of `race` outside a solve must call this itself before
+// exit, as the test binary's listener does after every case (#424).
 void wait_gpu_warmup();
 
 // Where the creation `warm_gpu` started stands; `error` is set to why it
