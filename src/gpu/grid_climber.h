@@ -294,9 +294,10 @@ public:
     // nonzeros needs, with `options.climbers` climbers on it, the
     // related-variable table left out: the design note's formula on #315,
     // about 92 bytes per nonzero at one climber: the model 48.5 z + 20 m +
-    // 58 n, each climber 28 z + 33 m + 140 n, which holds the load-balanced
-    // refresh's arrays and the lift and breakthrough moves' (40 n) whether or
-    // not they are allocated.  Host arithmetic, inline so
+    // 58 n, each climber 28 z + 33 m + 141 n, which holds the load-balanced
+    // refresh's arrays (36 n) and the lift and breakthrough moves' (40 n)
+    // whether or not they are allocated, and the refresh bitmap (n / 8; the
+    // note's 140 n left it to slack the moves now take).  Host arithmetic, inline so
     // it is tested in every tree; #318 keeps it in step with the arrays it
     // allocates.  A negative size, fewer than one climber, or a total past
     // 64 bits needs more than any device has (the max), so no fit check
@@ -316,7 +317,7 @@ public:
         const auto z = static_cast<std::uint64_t>(nnz);
         const auto c = static_cast<std::uint64_t>(options.climbers);
         const std::uint64_t model = (((97 * z) + 1) / 2) + (20 * m) + (58 * n);
-        const std::uint64_t climber = (28 * z) + (33 * m) + (140 * n);
+        const std::uint64_t climber = (28 * z) + (33 * m) + (141 * n);
         if (climber != 0 && c > (kMax - model) / climber) {
             return kMax;
         }

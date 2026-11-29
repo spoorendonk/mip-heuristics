@@ -1364,7 +1364,7 @@ Candidate lift_move(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelD
 
 // Column `j`'s breakthrough move from state `st` (cuOpt's
 // `get_breakthrough_move`): the step taking the objective to the target,
-// rounded towards it on an integer column, the bound it heads for past one,
+// rounded on an integer column so the objective reaches it, the bound it heads for past one,
 // scored over the column with the objective's base share; `{x, kNoMove}`
 // for none.
 Candidate breakthrough_move(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,

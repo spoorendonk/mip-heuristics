@@ -1079,9 +1079,11 @@ using DoubleReduce = cub::BlockReduce<double, kThreads>;
 // skipped, which ends nothing either way (its delta is infinite, out of a
 // finite bound and no end inside an infinite one); a thread stops at a
 // crossing, as cuOpt's, which tightening only keeps crossed.  At a point
-// violating no row a lower end's delta is at most 0 and an upper end's at
-// least 0, so zeroing and tightening commute, and the result does not depend
-// on which thread takes which cell, nor in what order.
+// within its bounds violating no row a lower end's delta is at most 0 and an
+// upper end's at least 0, so zeroing and tightening commute, and the result
+// does not depend on which thread takes which cell, nor in what order.  A
+// point past a bound by at most `equality_tol` (where a move may leave it)
+// moves the ends by at most that, within the no-move test either way.
 __device__ double lift_delta(const GridModelView& m, const double* lhs, std::int32_t j, double x,
                              DoubleReduce::TempStorage& tmp) {
     double lower = m.col_lower[j] - x;
@@ -1258,11 +1260,11 @@ struct Admissible {
     __device__ bool operator()(std::int32_t j) const {
         const std::int64_t col = (k * c.col_stride) + j;
         if (c.control->halt != 0 || c.tally[k].finished != 0 ||
-            (ch.tabu &&
-             !admitted(m, c, ch, k, j, c.cand_value[col] - c.x[col], GridTabu::kStrong))) {
+            (c.cand_base[col] <= 0 && substitute(m, c, k, j) == Substitute::kNone)) {
             return false;
         }
-        return c.cand_base[col] > 0 || substitute(m, c, k, j) != Substitute::kNone;
+        return !ch.tabu ||
+               admitted(m, c, ch, k, j, c.cand_value[col] - c.x[col], GridTabu::kStrong);
     }
 };
 
@@ -2154,7 +2156,7 @@ struct GridClimber::Impl {
 
     // The lift and breakthrough moves' arrays, zeroed by `zero_moves` so
     // `read_state` reads defined values before a step writes them: within the per-climber share
-    // `device_bytes` counts (40 of its 140 bytes a column).
+    // `device_bytes` counts (40 of its 141 bytes a column).
     bool allocate_moves(std::string& error) {
         const std::size_t cols =
             static_cast<std::size_t>(options.climbers) * static_cast<std::size_t>(view.col_stride);
@@ -2191,7 +2193,7 @@ struct GridClimber::Impl {
 
     // The load-balanced refresh's arrays, its side stream and its events:
     // within the per-climber share `device_bytes` counts (24 of its 28
-    // bytes a nonzero, 36 of its 140 a column).
+    // bytes a nonzero, 36 of its 141 a column).
     bool allocate_balance(std::string& error) {
         const auto cl = static_cast<std::size_t>(options.climbers);
         const std::size_t cols = cl * static_cast<std::size_t>(view.col_stride);
@@ -2349,7 +2351,9 @@ struct GridClimber::Impl {
     }
 
     // Every climber's next step, enqueued: begin (halt on a stop when
-    // `listen`, or on the budget), compact the admissible columns, select,
+    // `listen`, or on the budget), weigh the lift and breakthrough moves
+    // (`objective_moves`), compact the admissible columns, put the
+    // substitutes in place (`substitute_moves`), select,
     // at a local minimum change the weights and find the escape move,
     // apply, check the point, mark the related columns, refresh them; then
     // the periodic recompute of each climber it is due for.  The host
