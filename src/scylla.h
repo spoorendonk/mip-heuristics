@@ -68,7 +68,9 @@ struct Setup {
 // `mipdata`, so it may run on a long-lived thread over the slot's frozen
 // view; a `setup` whose LP has another column count than `problem`, too
 // few var orders, or cut rows built over another view than `problem`
-// (`ObjectiveCutRows::built_over`), returns 0 at once.  The slot steps on
+// (`ObjectiveCutRows::built_over`), returns 0 at once; these checks do not
+// tell a model re-presolved in place to the same sizes, so a caller builds
+// the setup again after a restart.  The slot steps on
 // `setup.pdlps[worker % size]`, charged its PDLP effort in full whether or
 // not slots share the instance (they then contend on its mutex).  The
 // worker's ceilings are `budget.per_worker` and `budget.worker_stale` (not

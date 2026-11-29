@@ -100,8 +100,10 @@ struct ObjectiveCutRows {
     ObjectiveCutRows& operator=(ObjectiveCutRows&&) = delete;
     ~ObjectiveCutRows() = default;
 
-    // Whether `view` was built over `problem`: its columns are `problem`'s
-    // and its rows are `problem`'s plus the cut.
+    // Whether `view` was built over `problem`'s arrays: the same column
+    // arrays and one row more.  It tells another view apart, not a model
+    // re-presolved in place to the same sizes, which the caller rules out
+    // by building the setup again.
     [[nodiscard]] bool built_over(const ProblemView& problem) const;
 
     // The rows, the matrix both ways and the locks; the column fields stay
