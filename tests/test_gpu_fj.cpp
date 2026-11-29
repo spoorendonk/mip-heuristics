@@ -31,6 +31,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
@@ -1395,81 +1396,134 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// One timed run's throughput, summed over its climbers; zero when the
-// run finished in its untimed warm-up.
-struct Rate {
-    double steps_per_s = 0.0;   // NaN for a CPU worker, which counts no steps
-    double effort_per_s = 0.0;  // upstream's effort, the unit GPU and CPU share
-};
-
 double seconds_since(Clock::time_point t0) {
     return std::chrono::duration<double>(Clock::now() - t0).count();
 }
 
-// `count` GPU climbers from FJ's own start, seeds 0.., run in whole
-// chunks for at least `seconds`.
-Rate gpu_rate(const gpu_fj::DeviceModel& device, const gpu_fj::GpuFjModel& m, std::int32_t count,
-              double seconds) {
+// One bench run of one configuration from FJ's own start (#325), `seconds`
+// long from its setup on.  Its throughput is counted past an untimed
+// warm-up, as #278 counted it: the GPU's model build, seed and first launch
+// (which captures the graph), the CPU's first attempt (which builds FJ's
+// model).  Its quality is counted from the setup on, warm-up included.
+struct BenchRun {
+    double steps_per_s = std::numeric_limits<double>::quiet_NaN();  // NaN: the CPU counts none
+    double effort_per_s = 0.0;  // upstream's effort, the unit GPU and CPU share
+    // Seconds from the setup to the first feasible point, seen at the end
+    // of the launch or attempt that found it; NaN when none was found.
+    double first_feasible_s = std::numeric_limits<double>::quiet_NaN();
+    // The best feasible objective, offset included; +inf when none.
+    double best_objective = std::numeric_limits<double>::infinity();
+    // The fewest rows any point violated (`GridClimber::Stats`); -1 for
+    // the CPU, whose FJ keeps that count private.
+    std::int64_t min_violated = -1;
+    // GPU seeds, the first included; 0 for the CPU.
+    std::uint64_t seeds = 0;
+};
+
+// One grid climber under `options`, driven as the long-lived race drives it
+// (`fj_long_lived_gpu.cpp`) with a source that has no point: launches of the
+// race's four replays polled with its 1 ms sleep, each aimed below the best
+// so far, a finished climber seeded again from FJ's own start with its
+// weights kept and the next seed, and the launch the deadline falls in
+// stopped (`request_stop`).
+BenchRun grid_run(const gpu_fj::GridModelData& d, double offset,
+                  const gpu_fj::GridClimber::Options& options, double seconds) {
+    constexpr std::uint64_t kLaunchReplays = 4;    // the race's `kGridLaunchReplays`
+    constexpr std::chrono::milliseconds kPoll{1};  // the race's `kGridPollInterval`
     std::string error;
-    auto batch = gpu_fj::Climber::create(device, count, error);
+    const Clock::time_point origin = Clock::now();
+    const auto model = gpu_fj::GridModel::build(d, options, error);
     INFO(error);
-    REQUIRE(batch != nullptr);
-    const std::vector<double> start = bound_start(m);
-    for (std::int32_t k = 0; k < count; ++k) {
-        require_ok(batch->init(k, start, static_cast<std::uint64_t>(k), error), error);
+    REQUIRE(model != nullptr);
+    const auto climber = gpu_fj::GridClimber::create(*model, options, error);
+    REQUIRE(climber != nullptr);
+    const std::vector<double> start = bound_start(d);
+    std::uint64_t seed = 0;
+    REQUIRE(climber->seed(0, start, seed, false, error));
+    BenchRun out;
+    out.seeds = 1;
+    std::int64_t min_violated = std::numeric_limits<std::int64_t>::max();
+    double best = std::numeric_limits<double>::infinity();  // the model's space
+    // `Stats` restart at a seed: the seeds' before the current one.
+    double steps_before = 0.0;
+    double effort_before = 0.0;
+    // Totals at the end of the warm-up, and when it ended.
+    double steps_warm = 0.0;
+    double effort_warm = 0.0;
+    std::optional<Clock::time_point> t0;
+    gpu_fj::GridClimber::Stats st;
+    const auto per_launch = kLaunchReplays * static_cast<std::uint64_t>(options.steps_per_replay);
+    bool stopping = false;
+    while (!stopping) {
+        climber->set_target_objective(best);
+        REQUIRE(climber->launch(per_launch, error));
+        for (;;) {
+            const gpu_fj::GridClimber::Poll poll = climber->poll(error);
+            REQUIRE(poll != gpu_fj::GridClimber::Poll::kFailed);
+            if (poll == gpu_fj::GridClimber::Poll::kDone) {
+                break;
+            }
+            if (!stopping && seconds_since(origin) >= seconds) {
+                climber->request_stop();
+                stopping = true;
+            }
+            std::this_thread::sleep_for(kPoll);
+        }
+        REQUIRE(climber->stats(0, st, error));
+        // Every improvement beat the target, so the climber's best is the run's.
+        if (st.improvements > 0 && st.best_objective < best) {
+            best = st.best_objective;
+            if (std::isnan(out.first_feasible_s)) {
+                out.first_feasible_s = seconds_since(origin);
+            }
+        }
+        min_violated = std::min(min_violated, st.min_violated_rows);
+        if (!t0) {
+            t0 = Clock::now();
+            steps_warm = static_cast<double>(st.steps);
+            effort_warm = static_cast<double>(st.effort);
+        }
+        stopping = stopping || seconds_since(origin) >= seconds;
+        if (st.finished && !stopping) {
+            steps_before += static_cast<double>(st.steps);
+            effort_before += static_cast<double>(st.effort);
+            REQUIRE(climber->seed(0, start, ++seed, true, error));
+            ++out.seeds;
+        }
     }
-    std::vector<gpu_fj::Climber::Chunk> chunks(static_cast<size_t>(count));
-    // One untimed chunk first: init's effort and the first launch stay out
-    // of the window, as the CPU side's model build does; both counters are
-    // taken as deltas from here.
-    auto finished = [&] {
-        return std::ranges::all_of(chunks, [](const auto& c) { return c.finished; });
-    };
-    require_ok(batch->run(~std::uint64_t{0}, chunks, error), error);
-    if (finished()) {
-        return {};
-    }
-    double steps = 0.0;
-    double effort = 0.0;
-    for (std::int32_t k = 0; k < count; ++k) {
-        steps -= static_cast<double>(read_state(*batch, k).steps);
-        effort -= static_cast<double>(chunks[static_cast<size_t>(k)].total_effort);
-    }
-    const Clock::time_point t0 = Clock::now();
-    double elapsed = 0.0;
-    do {
-        require_ok(batch->run(~std::uint64_t{0}, chunks, error), error);
-        elapsed = seconds_since(t0);
-    } while (elapsed < seconds && !finished());
-    for (std::int32_t k = 0; k < count; ++k) {
-        steps += static_cast<double>(read_state(*batch, k).steps);
-        effort += static_cast<double>(chunks[static_cast<size_t>(k)].total_effort);
-    }
-    return {.steps_per_s = steps / elapsed, .effort_per_s = effort / elapsed};
+    const double elapsed = seconds_since(*t0);
+    out.steps_per_s = (steps_before + static_cast<double>(st.steps) - steps_warm) / elapsed;
+    out.effort_per_s = (effort_before + static_cast<double>(st.effort) - effort_warm) / elapsed;
+    out.best_objective = offset + best;
+    out.min_violated = min_violated;
+    return out;
 }
 
-// One CPU `FjWorker` from FJ's own start, in attempts of upstream's
-// callback effort, for at least `seconds`.
-Rate cpu_rate(const Setup& s, double seconds) {
+// One CPU `FjWorker` from FJ's own start, in attempts of the tests' attempt
+// budget, until `seconds` pass or it finishes.
+BenchRun cpu_run(const Setup& s, double seconds) {
+    const Clock::time_point origin = Clock::now();
     BestSink sink(*s.problem.integrality, 0);
     constexpr size_t kUnlimited = std::numeric_limits<size_t>::max();
     FjWorker fj(s.problem, s.exec, sink, kUnlimited, kUnlimited, /*seed=*/0, /*start=*/{},
                 WorkerTrace{0, 0});
-    // One untimed attempt first: it builds FJ's model, which no effort
-    // counts, and runs upstream's init, as the GPU side's untimed chunk.
+    BenchRun out;
+    auto look = [&] {
+        if (std::isnan(out.first_feasible_s) && !fj.best_found().empty()) {
+            out.first_feasible_s = seconds_since(origin);
+        }
+    };
     static_cast<void>(fj.run_attempt(kAttemptBudget));
-    if (fj.finished()) {
-        return {};
-    }
+    look();
     const Clock::time_point t0 = Clock::now();
-    double elapsed = 0.0;
     double effort = 0.0;
-    do {
+    while (seconds_since(origin) < seconds && !fj.finished()) {
         effort += static_cast<double>(fj.run_attempt(kAttemptBudget).effort);
-        elapsed = seconds_since(t0);
-    } while (elapsed < seconds && !fj.finished());
-    return {.steps_per_s = std::numeric_limits<double>::quiet_NaN(),
-            .effort_per_s = effort / elapsed};
+        look();
+    }
+    out.effort_per_s = effort / seconds_since(t0);
+    out.best_objective = fj.best_found_objective();
+    return out;
 }
 
 // A bench's input, read from `file` in the working directory: one model
@@ -1499,21 +1553,35 @@ BenchInput read_bench_input(const char* file = "gpu_fj_bench.txt") {
 
 }  // namespace
 
-// #278: steps/s of one GPU climber and of a `default_climbers()` batch
-// against one CPU `FjWorker`, by effort/s, the unit both count.  Hidden:
-// run it by hand from a directory holding `gpu_fj_bench.txt` (see
-// `read_bench_input`; `.mps.gz` reads too), three repeats of each timed
-// run.  It prints one CSV line per instance, configuration and repeat.
-// Each model is presolved first, as FJ's dispatch sees it.
-TEST_CASE("gpu_fj: throughput of GPU climbers against a CPU FjWorker", "[.gpu_fj_bench]") {
+// #325 (after #278): the grid climber, its tabu (#403) and its objective
+// mode (#416) each on and off, against one CPU `FjWorker`, by steps/s and
+// upstream's effort/s, the unit both count, and by time to the first
+// feasible point and the best objective (or, without one, the fewest
+// violated rows) at the end.  Simon's decision on #315 dropped the old
+// batch's arm.  Hidden: run it by hand from a directory holding
+// `gpu_fj_bench.txt` (see `read_bench_input`; `.mps.gz` reads too), three
+// repeats of each run.  It prints one CSV line per instance, configuration
+// and repeat.  Each model is presolved first, as FJ's dispatch sees it.
+TEST_CASE("gpu_fj: throughput and quality of the grid climber against a CPU FjWorker",
+          "[.gpu_fj_bench]") {
     constexpr int kRepeats = 3;
+    struct GridConfig {
+        const char* name;
+        bool objective;
+        bool tabu;
+    };
+    constexpr std::array<GridConfig, 4> kGridConfigs{
+        {{.name = "grid", .objective = false, .tabu = false},
+         {.name = "grid_tabu", .objective = false, .tabu = true},
+         {.name = "grid_obj", .objective = true, .tabu = false},
+         {.name = "grid_obj_tabu", .objective = true, .tabu = true}}};
     const BenchInput input = read_bench_input();
     const double seconds = input.seconds;
     std::string error;
-    const std::int32_t k_default = gpu_fj::default_climbers(error);
-    INFO(error);
-    REQUIRE(k_default > 0);
-    std::printf("instance,ncol,ncon,nnz,config,climbers,repeat,steps_per_s,effort_per_s\n");
+    REQUIRE(gpu_fj::init_context_seconds(error) >= 0.0);
+    std::printf(
+        "instance,ncol,nrow,nnz,config,repeat,steps_per_s,effort_per_s,first_feasible_s,"
+        "best_objective,min_violated,seeds\n");
     for (const std::string& path : input.paths) {
         INFO(path);
         Highs highs;
@@ -1522,21 +1590,26 @@ TEST_CASE("gpu_fj: throughput of GPU climbers against a CPU FjWorker", "[.gpu_fj
         REQUIRE(highs.presolve() == HighsStatus::kOk);
         const HighsLp lp = highs.getPresolvedLp();
         const Setup s(lp, highs.getOptions().log_options);
-        const gpu_fj::HostModel host(s.problem);
+        const gpu_fj::GridHostModel host(s.problem);
         REQUIRE(host.legal_bounds());
-        const gpu_fj::GpuFjModel m = host.pod();
-        const auto device = upload(m);
+        const gpu_fj::GridModelData d = host.data();
         const std::string name = path.substr(path.find_last_of('/') + 1);
-        auto print = [&](const char* config, std::int32_t climbers, int repeat, const Rate& r) {
-            std::printf("%s,%d,%d,%lld,%s,%d,%d,%.6g,%.6g\n", name.c_str(), m.ncol, m.ncon,
-                        static_cast<long long>(m.nnz), config, climbers, repeat, r.steps_per_s,
-                        r.effort_per_s);
+        auto print = [&](const char* config, int repeat, const BenchRun& r) {
+            std::printf("%s,%d,%d,%lld,%s,%d,%.6g,%.6g,%.6g,%.17g,%lld,%llu\n", name.c_str(),
+                        d.ncol, d.nrow, static_cast<long long>(d.nnz), config, repeat,
+                        r.steps_per_s, r.effort_per_s, r.first_feasible_s, r.best_objective,
+                        static_cast<long long>(r.min_violated),
+                        static_cast<unsigned long long>(r.seeds));
             std::fflush(stdout);
         };
         for (int repeat = 0; repeat < kRepeats; ++repeat) {
-            print("gpu1", 1, repeat, gpu_rate(*device, m, 1, seconds));
-            print("gpuK", k_default, repeat, gpu_rate(*device, m, k_default, seconds));
-            print("cpu1", 1, repeat, cpu_rate(s, seconds));
+            for (const GridConfig& c : kGridConfigs) {
+                gpu_fj::GridClimber::Options options;
+                options.objective = c.objective;
+                options.tabu = c.tabu;
+                print(c.name, repeat, grid_run(d, s.problem.offset, options, seconds));
+            }
+            print("cpu1", repeat, cpu_run(s, seconds));
         }
     }
 }
