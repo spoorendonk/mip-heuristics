@@ -1549,7 +1549,7 @@ TEST_CASE("move policy: a worker's seed parity sets its restart kind (#385)",
     }
 }
 
-TEST_CASE("move policy: a worker hands FJ its pair lift (#398)",
+TEST_CASE("move policy: a worker hands FJ its pair lift and compound repair (#398, #399)",
           "[core][fj_personas][fj_move_policy]") {
     const HighsLp lp = fixed_charge_network();
     Highs highs;
@@ -1557,13 +1557,17 @@ TEST_CASE("move policy: a worker hands FJ its pair lift (#398)",
     constexpr size_t kLarge = 1'000'000;
     SolutionSink sink(*s.problem.integrality, 0);
     for (const bool lift : {false, true}) {
-        CAPTURE(lift);
-        FjWorker worker(s.problem, s.exec, sink, kLarge, kLarge, 0, {}, WorkerTrace{0, 0});
-        worker.set_move_policy(FjMovePolicy{.pair_lift = lift});
-        (void)worker.run_attempt(1);
-        CHECK(worker.pair_lift() == lift);
-        worker.reset({}, 1, kLarge, kLarge, WorkerTrace{0, 0});
-        CHECK(worker.pair_lift() == lift);
+        for (const bool repair : {false, true}) {
+            CAPTURE(lift, repair);
+            FjWorker worker(s.problem, s.exec, sink, kLarge, kLarge, 0, {}, WorkerTrace{0, 0});
+            worker.set_move_policy(FjMovePolicy{.pair_lift = lift, .compound_repair = repair});
+            (void)worker.run_attempt(1);
+            CHECK(worker.pair_lift() == lift);
+            CHECK(worker.compound_repair() == repair);
+            worker.reset({}, 1, kLarge, kLarge, WorkerTrace{0, 0});
+            CHECK(worker.pair_lift() == lift);
+            CHECK(worker.compound_repair() == repair);
+        }
     }
 }
 

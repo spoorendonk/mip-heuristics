@@ -58,6 +58,7 @@ FeasibilityJumpSolver::MovePolicy to_solver_policy(const FjMovePolicy& p, uint32
     out.softRestart = seed % 2 == 0;
     out.perturbInterval = p.perturb_interval;
     out.pairLift = p.pair_lift;
+    out.compoundRepair = p.compound_repair;
     return out;
 }
 
@@ -226,6 +227,10 @@ bool FjWorker::soft_restart() const {
 
 bool FjWorker::pair_lift() const {
     return impl_ && impl_->solver.movePolicyInUse().pairLift;
+}
+
+bool FjWorker::compound_repair() const {
+    return impl_ && impl_->solver.movePolicyInUse().compoundRepair;
 }
 
 bool FjWorker::add_columns() {

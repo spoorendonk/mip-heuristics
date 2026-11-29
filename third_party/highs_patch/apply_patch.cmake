@@ -298,7 +298,11 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 #
 # Version 65 adds cuOpt's pair lift (#398): `MovePolicy::pairLift`,
 # `tryPairLift` and `numPairLifts`.  Unset, the solver is upstream's.
-set(PATCH_VERSION "65")
+#
+# Version 66 adds cuOpt's compound repair (#399): `MovePolicy::compoundRepair`,
+# `tryCompoundRepair` and `numCompoundRepairs`; the exchange's pair score is
+# `pairScore` over `forPairRows`.  Unset, the solver is upstream's.
+set(PATCH_VERSION "66")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -1430,18 +1434,16 @@ if(_fj_ex_found EQUAL -1)
     double score = -std::numeric_limits<double>::infinity();
   };
 
-  // The score of setting `off` to 0 and `on` to 1 together, in the units of
-  // a scalar move's: the weighted violation change over the union of both
-  // columns' rows, a shared row's two deltas summed first (cuOpt's
-  // `two_opt_compute_pair_score`), less `objectiveWeight` times the change
-  // in objective, as `resetMoves` scores one column.  The deltas gather in a
-  // dense per-row scratch with a touched list, so a pair costs its two
-  // columns' entries, which is what it is charged.
-  double exchangeScore(uint32_t off, uint32_t on) {
-    const double offDelta = 0.0 - problem.incumbentAssignment[off];
-    const double onDelta = 1.0 - problem.incumbentAssignment[on];
-    const std::pair<uint32_t, double> sides[2] = {{off, offDelta},
-                                                  {on, onDelta}};
+  // Moving `first` by `firstDelta` and `second` by `secondDelta` together:
+  // `f(row, lhs after)` for each row of either column, a shared row's two
+  // deltas summed first.  The deltas gather in a dense per-row scratch with
+  // a touched list, left all zero, so a pair costs its two columns'
+  // entries, which is what it is charged.
+  template <typename F>
+  void forPairRows(uint32_t first, double firstDelta, uint32_t second,
+                   double secondDelta, F f) {
+    const std::pair<uint32_t, double> sides[2] = {{first, firstDelta},
+                                                  {second, secondDelta}};
     for (const auto& side : sides) {
       const std::vector<IdxCoeff>& coeffs = problem.vars[side.first].coeffs;
       totalEffort += coeffs.size();
@@ -1453,19 +1455,29 @@ if(_fj_ex_found EQUAL -1)
         exchangeLhsDelta[cell.idx] += cell.coeff * side.second;
       }
     }
-
-    double score = 0.0;
     for (const uint32_t cIdx : exchangeTouched) {
       Constraint& c = problem.constraints[cIdx];
-      score += c.weight * (c.score(c.incumbentLhs + exchangeLhsDelta[cIdx]) -
-                           c.score(c.incumbentLhs));
+      f(c, c.incumbentLhs + exchangeLhsDelta[cIdx]);
       exchangeLhsDelta[cIdx] = 0.0;
       exchangeRowMark[cIdx] = 0;
     }
     exchangeTouched.clear();
-    score -= objectiveWeight * (problem.vars[off].objectiveCoeff * offDelta +
-                                problem.vars[on].objectiveCoeff * onDelta);
-    return score;
+  }
+
+  // The score of that pair of moves, in the units of a scalar move's: the
+  // weighted violation change over its rows (cuOpt's
+  // `two_opt_compute_pair_score`), less `objectiveWeight` times the change
+  // in objective, as `resetMoves` scores one column.
+  double pairScore(uint32_t first, double firstDelta, uint32_t second,
+                   double secondDelta) {
+    double score = 0.0;
+    forPairRows(first, firstDelta, second, secondDelta,
+                [&](Constraint& c, double lhs) {
+                  score += c.weight * (c.score(lhs) - c.score(c.incumbentLhs));
+                });
+    return score -
+           objectiveWeight * (problem.vars[first].objectiveCoeff * firstDelta +
+                              problem.vars[second].objectiveCoeff * secondDelta);
   }
 
   // cuOpt's `find_cardinality_exchange`: the groups met by up to
@@ -1552,10 +1564,14 @@ if(_fj_ex_found EQUAL -1)
       for (size_t i = 0; i < exchangeOffs.size() && scored < maxPairs; i += 1)
         for (size_t j = 0; j < exchangeOns.size() && scored < maxPairs;
              j += 1) {
-          const double score = exchangeScore(exchangeOffs[i], exchangeOns[j]);
+          const uint32_t off = exchangeOffs[i];
+          const uint32_t on = exchangeOns[j];
+          const double score =
+              pairScore(off, 0.0 - problem.incumbentAssignment[off], on,
+                        1.0 - problem.incumbentAssignment[on]);
           if (score > best.score) {
-            best.off = exchangeOffs[i];
-            best.on = exchangeOns[j];
+            best.off = off;
+            best.on = on;
             best.score = score;
           }
           scored += 1;
@@ -1639,7 +1655,7 @@ if(_fj_ex_found EQUAL -1)
   // A drawn group's members that may go off and on, in draw order.
   std::vector<uint32_t> exchangeOffs;
   std::vector<uint32_t> exchangeOns;
-  // `exchangeScore`'s scratch: per-row delta and mark, all zero between
+  // `forPairRows`'s scratch: per-row delta and mark, all zero between
   // calls, and the rows it touched.
   std::vector<double> exchangeLhsDelta;
   std::vector<uint8_t> exchangeRowMark;
@@ -3444,33 +3460,14 @@ if(_fj_pl_found EQUAL -1)
   }
 
   // cuOpt's `paired_flip_keeps_feasible`: no row of either column is
-  // violated after both move.  A shared row's two deltas are summed first,
-  // in the exchange's dense per-row scratch and touched list.
+  // violated after both move (`forPairRows`).
   bool pairKeepsFeasible(uint32_t first, double firstDelta, uint32_t second,
                          double secondDelta) {
-    const std::pair<uint32_t, double> sides[2] = {{first, firstDelta},
-                                                  {second, secondDelta}};
-    for (const std::pair<uint32_t, double>& side : sides) {
-      const std::vector<IdxCoeff>& coeffs = problem.vars[side.first].coeffs;
-      totalEffort += coeffs.size();
-      for (const IdxCoeff& cell : coeffs) {
-        if (!exchangeRowMark[cell.idx]) {
-          exchangeRowMark[cell.idx] = 1;
-          exchangeTouched.push_back(cell.idx);
-        }
-        exchangeLhsDelta[cell.idx] += cell.coeff * side.second;
-      }
-    }
     bool feasible = true;
-    for (const uint32_t cIdx : exchangeTouched) {
-      Constraint& c = problem.constraints[cIdx];
-      if (c.score(c.incumbentLhs + exchangeLhsDelta[cIdx]) <
-          -problem.rowTolerance())
-        feasible = false;
-      exchangeLhsDelta[cIdx] = 0.0;
-      exchangeRowMark[cIdx] = 0;
-    }
-    exchangeTouched.clear();
+    forPairRows(first, firstDelta, second, secondDelta,
+                [&](Constraint& c, double lhs) {
+                  if (c.score(lhs) < -problem.rowTolerance()) feasible = false;
+                });
     return feasible;
   }
 
@@ -3550,6 +3547,245 @@ if(_fj_pl_found EQUAL -1)
     message(STATUS "Applied pair-lift patch to feasibilityjump.hh")
 else()
     message(STATUS "Pair-lift patch already applied to feasibilityjump.hh, skipping")
+endif()
+
+# --- FeasibilityJump: cuOpt's compound repair (#399) ---
+# cuOpt's `find_compound_repair` (`cpu/search/moves.hpp`), which
+# `cpu/loop.cpp` tries at a local minimum while a row is violated, after the
+# weights move and the cardinality exchange, and not on a perturbation step,
+# on lanes 3, 5 and 11 (`cpu/portfolio.cpp`).  With
+# `MovePolicy::compoundRepair` set, `selectScalarVariable`'s local-minimum
+# branch tries it there, when no exchange applied; an applied pair is the
+# step's move.  Unset, the solver is upstream's, draw for draw.  Pinned by
+# `tests/test_fj_move_policy.cpp`.
+file(READ "${MIP_DIR}/feasibilityjump.hh" FJ_CR)
+string(FIND "${FJ_CR}" "bool tryCompoundRepair(" _fj_cr_found)
+if(_fj_cr_found EQUAL -1)
+    set(_fj_cr_field_old [=[
+    bool pairLift = false;
+  };
+]=])
+    set(_fj_cr_field_new [=[
+    bool pairLift = false;
+    // mip-heuristics (#399): cuOpt's compound repair
+    // (`find_compound_repair`).  At a local minimum with a row violated, it
+    // moves a column of a violated row to close that row's gap and a second
+    // column to close the gap the first opens in its worst other row, the
+    // best such pair taken if it scores above 0.
+    bool compoundRepair = false;
+  };
+]=])
+    set(_fj_cr_reserve_old [=[
+    // mip-heuristics (#398): the pair lift draws objective columns too, and
+    // shares the exchange's row scratch, all zero between calls.
+    if (policy.perturbInterval > 0 || policy.pairLift)
+      objectiveVars.reserve(nVars);
+    if (policy.pairLift) {
+]=])
+    set(_fj_cr_reserve_new [=[
+    // mip-heuristics (#398, #399): the pair lift draws objective columns
+    // too; it and the compound repair share the exchange's row scratch, all
+    // zero between calls.
+    if (policy.perturbInterval > 0 || policy.pairLift)
+      objectiveVars.reserve(nVars);
+    if (policy.pairLift || policy.compoundRepair) {
+]=])
+    set(_fj_cr_clear_old [=[
+    nPairLifts = 0;  // mip-heuristics (#398)
+]=])
+    set(_fj_cr_clear_new [=[
+    nPairLifts = 0;  // mip-heuristics (#398)
+    nCompoundRepairs = 0;  // mip-heuristics (#399)
+]=])
+    set(_fj_cr_api_old [=[
+  size_t numPairLifts() const { return nPairLifts; }
+]=])
+    set(_fj_cr_api_new [=[
+  size_t numPairLifts() const { return nPairLifts; }
+  // The compound repairs this search applied (#399).
+  size_t numCompoundRepairs() const { return nCompoundRepairs; }
+]=])
+    set(_fj_cr_local_min_old [=[
+    if (!perturbing && !exchangeSeen.empty() && tryExchange(0.0))
+      return kExchangeMoved;
+]=])
+    set(_fj_cr_local_min_new [=[
+    if (!perturbing && !exchangeSeen.empty() && tryExchange(0.0))
+      return kExchangeMoved;
+    // mip-heuristics (#399): cuOpt's compound repair, when no exchange
+    // applied.
+    if (!perturbing && movePolicy.compoundRepair && tryCompoundRepair())
+      return kExchangeMoved;
+]=])
+    set(_fj_cr_impl_old [=[
+  // Set `varIdx` to `newValue` and update every move it touches: upstream's
+  // `doVariableMove` tail, shared with the exchange (#218).
+]=])
+    set(_fj_cr_impl_new [=[
+  // mip-heuristics (#399): cuOpt's `find_compound_repair` samples: the
+  // violated rows, the primaries of each, the helpers of a blocker; and the
+  // repairs applied.
+  static constexpr size_t kCompoundRepairRows = 4;
+  static constexpr size_t kCompoundRepairPrimaries = 12;
+  static constexpr size_t kCompoundRepairHelpers = 16;
+  size_t nCompoundRepairs = 0;
+
+  // A compound repair's target for `varIdx`, an entry `coeff` of a row
+  // whose `rhs - lhs` is `gap`: a binary flips, landing on 0 or 1 exactly
+  // as the pair lift's; any other column moves by `gap / coeff`, which
+  // closes the row's gap, an integer one rounded away from its value; then
+  // clamped to its bounds.  cuOpt's `slack / a` in its `<=` form, and the
+  // same move for a violated `>=` or `=` row.
+  double repairTarget(uint32_t varIdx, double gap, double coeff) const {
+    const Var& v = problem.vars[varIdx];
+    const double old = problem.incumbentAssignment[varIdx];
+    if (isBinaryVar(varIdx)) return old < 0.5 ? 1.0 : 0.0;
+    double value = old + gap / coeff;
+    if (v.vartype == VarType::Integer)
+      value = value > old ? std::ceil(value) : std::floor(value);
+    return std::min(std::max(value, v.lb), v.ub);
+  }
+
+  // cuOpt's `two_opt_move_t::age`: the later of two columns' last moves in
+  // either direction, a column never moved as at clock 0, as cuOpt's
+  // marks start; 0 for every pair without tabu marks.
+  size_t pairAge(uint32_t a, uint32_t b) const {
+    if (!tabuOn()) return 0;
+    const auto mark = [](size_t m) { return m == SIZE_MAX ? size_t{0} : m; };
+    return std::max(
+        std::max(mark(tabuLastIncrease[a]), mark(tabuLastDecrease[a])),
+        std::max(mark(tabuLastIncrease[b]), mark(tabuLastDecrease[b])));
+  }
+
+  // cuOpt's `find_compound_repair`, the pair then applied as two moves.
+  // From min(`kCompoundRepairRows`, violated) consecutive violated rows
+  // from a random one, min(`kCompoundRepairPrimaries`, width) cyclic
+  // entries of each from a random one are primaries, each moved to its
+  // `repairTarget` for that row.  A primary's blocker is its other row worst
+  // violated after that move, an already-violated row included, as cuOpt's;
+  // with none, the primary is skipped.  min(`kCompoundRepairHelpers`,
+  // width) cyclic entries of the blocker from a random one are helpers,
+  // each moved to its `repairTarget` for the blocker's gap after the
+  // primary's move.  A zero entry, a non-finite target, a move below the
+  // row tolerance or one cuOpt's relaxed tabu bars skips the column.  Each
+  // pair is scored by `pairScore`; the best wins, a tie going to the older
+  // pair (`pairAge`), then the smaller primary, then the smaller helper, as
+  // `two_opt_move_t::operator>`; it is applied only if its score is above
+  // 0.  Reading: `operator>`'s objective tie-break is absent, as
+  // `find_compound_repair` never sets `objective_delta` (#399's text names
+  // it).  Charged per entry read and per pair's entries scored.
+  bool tryCompoundRepair() {
+    const std::vector<uint32_t>& violated = problem.violatedConstraints;
+    if (violated.empty()) return false;
+    // Local copies: the header builds as C++11, where binding a
+    // `static constexpr` member to `std::min`'s reference odr-uses it.
+    const size_t maxRows = kCompoundRepairRows;
+    const size_t maxPrimaries = kCompoundRepairPrimaries;
+    const size_t maxHelpers = kCompoundRepairHelpers;
+    const double tol = problem.rowTolerance();
+    uint32_t first = UINT_MAX;
+    uint32_t second = UINT_MAX;
+    double firstValue = 0.0;
+    double secondValue = 0.0;
+    double bestScore = -std::numeric_limits<double>::infinity();
+    size_t bestAge = SIZE_MAX;
+    const size_t firstRow = rng() % violated.size();
+    const size_t rows = std::min(maxRows, violated.size());
+    for (size_t r = 0; r < rows; ++r) {
+      const uint32_t targetIdx = violated[(firstRow + r) % violated.size()];
+      const Constraint& target = problem.constraints[targetIdx];
+      const size_t width = target.coeffs.size();
+      if (width == 0) continue;
+      const size_t primaries = std::min(maxPrimaries, width);
+      for (size_t q = 0, p = rng() % width; q < primaries;
+           ++q, p = p + 1 == width ? 0 : p + 1) {
+        totalEffort += 1;
+        const IdxCoeff& entry = target.coeffs[p];
+        if (entry.coeff == 0.0) continue;
+        const uint32_t primary = entry.idx;
+        const double value =
+            repairTarget(primary, target.rhs - target.incumbentLhs, entry.coeff);
+        const double delta = value - problem.incumbentAssignment[primary];
+        if (!std::isfinite(value) || std::fabs(delta) < tol ||
+            tabuForbids(primary, value, true))
+          continue;
+
+        // The blocker, and its activity after the primary's move.
+        uint32_t blocker = UINT_MAX;
+        double blockerScore = 0.0;
+        double blockerLhs = 0.0;
+        const std::vector<IdxCoeff>& column = problem.vars[primary].coeffs;
+        totalEffort += column.size();
+        for (const IdxCoeff& cell : column) {
+          if (cell.idx == targetIdx) continue;
+          Constraint& c = problem.constraints[cell.idx];
+          const double lhs = c.incumbentLhs + cell.coeff * delta;
+          const double after = c.score(lhs);
+          if (after < -tol && (blocker == UINT_MAX || after < blockerScore)) {
+            blocker = cell.idx;
+            blockerScore = after;
+            blockerLhs = lhs;
+          }
+        }
+        if (blocker == UINT_MAX) continue;
+
+        // The primary is an entry of its blocker, so the row is not empty.
+        const Constraint& b = problem.constraints[blocker];
+        const size_t helperWidth = b.coeffs.size();
+        const size_t helpers = std::min(maxHelpers, helperWidth);
+        for (size_t hq = 0, hp = rng() % helperWidth; hq < helpers;
+             ++hq, hp = hp + 1 == helperWidth ? 0 : hp + 1) {
+          totalEffort += 1;
+          const IdxCoeff& h = b.coeffs[hp];
+          if (h.idx == primary || h.coeff == 0.0) continue;
+          const double helperValue =
+              repairTarget(h.idx, b.rhs - blockerLhs, h.coeff);
+          const double helperDelta =
+              helperValue - problem.incumbentAssignment[h.idx];
+          if (!std::isfinite(helperValue) || std::fabs(helperDelta) < tol ||
+              tabuForbids(h.idx, helperValue, true))
+            continue;
+          const double score = pairScore(primary, delta, h.idx, helperDelta);
+          const size_t age = pairAge(primary, h.idx);
+          const bool better =
+              score != bestScore ? score > bestScore
+              : age != bestAge   ? age < bestAge
+              : primary != first ? primary < first
+                                 : h.idx < second;
+          if (!better) continue;
+          bestScore = score;
+          bestAge = age;
+          first = primary;
+          second = h.idx;
+          firstValue = value;
+          secondValue = helperValue;
+        }
+      }
+    }
+    if (first == UINT_MAX || !(bestScore > 0.0)) return false;
+    moveVariable(first, firstValue);
+    moveVariable(second, secondValue);
+    nCompoundRepairs += 1;
+    return true;
+  }
+
+  // Set `varIdx` to `newValue` and update every move it touches: upstream's
+  // `doVariableMove` tail, shared with the exchange (#218).
+]=])
+    foreach(_a field reserve clear api local_min impl)
+        string(FIND "${FJ_CR}" "${_fj_cr_${_a}_old}" _fj_cr_${_a}_at)
+        if(_fj_cr_${_a}_at EQUAL -1)
+            message(FATAL_ERROR
+                "feasibilityjump.hh patch failed: the #399 anchor '${_a}' no "
+                "longer matches (upstream reformat?). Re-anchor the block. "
+                "${CLEAN_REBUILD}")
+        endif()
+        string(REPLACE "${_fj_cr_${_a}_old}" "${_fj_cr_${_a}_new}" FJ_CR "${FJ_CR}")
+    endforeach()
+    file(WRITE "${MIP_DIR}/feasibilityjump.hh" "${FJ_CR}")
+    message(STATUS "Applied compound-repair patch to feasibilityjump.hh")
+else()
+    message(STATUS "Compound-repair patch already applied to feasibilityjump.hh, skipping")
 endif()
 
 # Note: upstream's standalone `feasibilityJump()` is *not* patched to charge

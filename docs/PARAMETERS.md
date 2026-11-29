@@ -3561,6 +3561,30 @@ policy draws nothing and searches exactly as upstream does. The parts:
   scans every objective column, ours is the pick alone, so a lift column the
   sample passed over can lose its step to a pair. A flip lands on 0 or 1
   exactly. Charged to FJ's effort per row entry read.
+- **Compound repair** (#399; cuOpt's `search/moves.hpp`
+  `find_compound_repair`, lanes 3, 5 and 11): at a local minimum with a row
+  violated, after the weights move and the exchange when no exchange
+  applied, and not on a perturbation step, as cuOpt's `loop.cpp` orders
+  them. From `min(kCompoundRepairRows, violated)` consecutive violated rows
+  from a random one, `min(kCompoundRepairPrimaries, width)` cyclic entries
+  of each from a random one are primaries. A primary moves to close its
+  row: a binary flips (landing on 0 or 1 exactly), any other column moves
+  by `(rhs - lhs) / a`, cuOpt's `slack / a`, an integer one rounded away
+  from its value, then clamped to its bounds. Its blocker is its other row
+  worst violated after that move, an already-violated row included, as
+  cuOpt's; with none it is skipped. `min(kCompoundRepairHelpers, width)`
+  cyclic entries of the blocker from a random one are helpers, each moved
+  the same way to close the blocker's gap after the primary's move. A zero
+  entry, a non-finite target, a move below the row tolerance or one barred
+  by cuOpt's relaxed tabu skips the column. A pair is scored as an exchange
+  is (the weighted violation change over both columns' rows, less the
+  objective term); the best wins, ties to the older pair (the later of its
+  columns' last moves, a never-moved column at 0), then the smaller
+  primary, then helper, as `two_opt_move_t::operator>`; it is the step's
+  move only if its score is above 0. Our reading: `operator>`'s objective
+  tie-break, which the issue names, is absent, as `find_compound_repair`
+  never sets `objective_delta`. Charged per entry read and per pair's
+  entries scored.
 
 **Mapping notes**: cuOpt samples rows (`mtm_viol_samples` violated rows,
 `mtm_sat_samples` satisfied ones) and scores the columns in them; HiGHS's FJ
@@ -3716,6 +3740,29 @@ objective over certified big-M geometry.
 - **Meaning**: cuOpt's `two_opt_candidates` (#398): the most columns with a
   cost one pair-lift search draws; a member of the patched
   `FeasibilityJumpSolver`.
+
+### `kCompoundRepairRows`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `4`
+- **Meaning**: cuOpt's `row_samples` in `find_compound_repair` (#399): the
+  most violated rows one compound-repair search reads; a member of the
+  patched `FeasibilityJumpSolver`.
+
+### `kCompoundRepairPrimaries`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `12`
+- **Meaning**: cuOpt's `primary_samples` (#399): the most entries of each
+  violated row a compound-repair search tries as its first column.
+
+### `kCompoundRepairHelpers`
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `16`
+- **Meaning**: cuOpt's `helper_samples` (#399): the most entries of a
+  primary's blocker row a compound-repair search tries as its second
+  column.
 
 ## FJ Exchange (issue #218)
 

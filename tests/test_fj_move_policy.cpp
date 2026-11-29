@@ -382,6 +382,8 @@ TEST_CASE("move policy: the lane table is cuOpt's", "[core][fj_move_policy]") {
         CHECK(p.perturb_interval < 2001);
         // cuOpt's pair lift, on every lane but 0 (#398).
         CHECK(p.pair_lift);
+        // cuOpt's `use_compound_repair`, on lanes 3, 5 and 11 (#399).
+        CHECK(p.compound_repair == (lane == 3 || lane == 5 || lane == 11));
         // The slot's lane is what counts, and the draw is the seed's.
         CHECK(lane_move_policy(lane + kLanePeriod, false, kSeed) == p);
         const auto in = [](size_t v, SampleRange r) { return v >= r.lo && v < r.hi; };
@@ -1149,4 +1151,106 @@ TEST_CASE("move policy: a reset search pair-lifts as a fresh one", "[core][fj_mo
     reused.run(kSteps);
     CHECK(reused.solver.effort() == fresh.solver.effort());
     CHECK(reused.solver.numPairLifts() == fresh.solver.numPairLifts());
+}
+
+namespace {
+
+// The rows' violations weighted by the solver's current row weights.
+double weighted_violation(const Harness& h, const std::vector<Row>& rows,
+                          const std::vector<double>& x) {
+    double total = 0.0;
+    for (size_t r = 0; r < rows.size(); ++r) {
+        total += h.solver.constraintWeight(static_cast<int>(r)) * violation_of(rows[r], x);
+    }
+    return total;
+}
+
+// Runs `kSteps` callbacks under `policy` with the compound repair on, and
+// checks, independently of the solver's code, each step that applied one:
+// it started with a row violated, moved exactly two columns, one of them in
+// a row violated before, and lowered the weighted violation (these models
+// are never feasible, so the objective weight stays 0 and the pair's score
+// is that drop).  The weights a step's repair scored with are those after
+// its local minimum's bump, which are the ones read after the step.
+// Returns the repairs applied.
+size_t check_compound_repairs(const std::vector<double>& cost, const std::vector<Row>& rows,
+                              double ub, Policy policy) {
+    Harness h(cost, rows, ub);
+    policy.compoundRepair = true;
+    h.solver.setMovePolicy(policy);
+    std::vector<double> before;
+    std::optional<size_t> last_clock;
+    size_t repairs = 0;
+    h.run(kSteps, [&] {
+        const size_t clock = h.solver.currentMoveClock();
+        const std::vector<double> now = values_of(h);
+        if (last_clock && clock != *last_clock) {
+            REQUIRE(clock == *last_clock + 1);
+            const size_t n = h.solver.numCompoundRepairs();
+            CHECK(n <= repairs + 1);
+            if (n > repairs) {
+                CHECK_FALSE(satisfies(rows, before));
+                std::vector<int> moved;
+                for (size_t col = 0; col < now.size(); ++col) {
+                    if (now[col] != before[col]) {
+                        moved.push_back(static_cast<int>(col));
+                    }
+                }
+                REQUIRE(moved.size() == 2);
+                CHECK(std::ranges::any_of(rows, [&](const Row& r) {
+                    return violation_of(r, before) > kTolerance &&
+                           (std::ranges::count(r.index, moved[0]) == 1 ||
+                            std::ranges::count(r.index, moved[1]) == 1);
+                }));
+                CHECK(weighted_violation(h, rows, now) < weighted_violation(h, rows, before));
+            }
+            repairs = n;
+        }
+        last_clock = clock;
+        before = now;
+    });
+    return repairs;
+}
+
+}  // namespace
+
+TEST_CASE("move policy: a compound repair moves two columns and lowers the weighted violation",
+          "[core][fj_move_policy]") {
+    const Policy tabu{.tabuTenureMin = 4, .tabuTenureMax = 10};
+    for (const Policy& policy : {Policy{}, tabu}) {
+        CAPTURE(policy.tabuTenureMax);
+        CHECK(check_compound_repairs(kCost, kRows, 1.0, policy) > 0);
+        CHECK(check_compound_repairs(kCoverCost, kCoverRows, kCoverUb, policy) > 0);
+    }
+}
+
+TEST_CASE("move policy: a compound repair changes the search on an infeasible model",
+          "[core][fj_move_policy]") {
+    Harness upstream(kCoverCost, kCoverRows, kCoverUb);
+    Harness defaulted(kCoverCost, kCoverRows, kCoverUb);
+    Harness repairing(kCoverCost, kCoverRows, kCoverUb);
+    defaulted.solver.setMovePolicy(Policy{});
+    repairing.solver.setMovePolicy(Policy{.compoundRepair = true});
+    check_same_search(upstream, defaulted, kCoverRows.size());
+    CHECK(defaulted.solver.numCompoundRepairs() == 0);
+    repairing.run(kSteps);
+    CHECK(repairing.solver.numCompoundRepairs() > 0);
+    CHECK(repairing.solver.effort() != upstream.solver.effort());
+}
+
+TEST_CASE("move policy: a reset search compound-repairs as a fresh one", "[core][fj_move_policy]") {
+    const Policy policy{.compoundRepair = true};
+    Harness fresh(kCoverCost, kCoverRows, kCoverUb);
+    Harness reused(kCoverCost, kCoverRows, kCoverUb);
+    fresh.solver.setMovePolicy(policy);
+    reused.solver.setMovePolicy(policy);
+    reused.run(kSteps);
+    REQUIRE(reused.solver.numCompoundRepairs() > 0);
+    reused.solver.resetWeights();
+    reused.solver.resetSearch(0);
+    CHECK(reused.solver.numCompoundRepairs() == 0);
+    fresh.run(kSteps);
+    reused.run(kSteps);
+    CHECK(reused.solver.effort() == fresh.solver.effort());
+    CHECK(reused.solver.numCompoundRepairs() == fresh.solver.numCompoundRepairs());
 }

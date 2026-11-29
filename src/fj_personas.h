@@ -535,6 +535,8 @@ struct FjMovePolicy {
     size_t perturb_interval = 0;
     // cuOpt's pair lift (#398), `MovePolicy::pairLift`.
     bool pair_lift = false;
+    // cuOpt's compound repair (#399), `MovePolicy::compoundRepair`.
+    bool compound_repair = false;
 
     bool operator==(const FjMovePolicy&) const = default;
 };
