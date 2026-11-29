@@ -52,7 +52,7 @@ std::vector<double> interior_start(const Model& m) {
             lo = up - 10.0;
         }
         const double hi = std::isfinite(up) ? up : lo + 10.0;
-        const double frac = 0.3 + (0.4 * ((j * 7919) % 13) / 13.0);
+        const double frac = 0.3 + (0.4 * static_cast<double>((std::int64_t{j} * 7919) % 13) / 13.0);
         const double v = lo + ((hi - lo) * frac);
         x[j] = m.col_is_int[j] != 0 ? std::clamp(std::round(v), lo, hi) : v;
     }

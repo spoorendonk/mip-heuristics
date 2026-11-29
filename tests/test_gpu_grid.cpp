@@ -111,12 +111,17 @@ Candidate best_candidate(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridM
 
 // Checks climber state `st`, seeded at `start`, against the host: the LHS
 // within a relative tolerance of a long-double sum; the violated set, the
-// candidates and the weights exactly, from the device's own LHS.  Returns
-// the columns with a candidate, so a caller can tell the check was not
-// vacuous.
-std::int64_t require_seeded(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,
-                            const GridClimber::State& st, const std::vector<double>& start,
-                            std::int32_t weight) {
+// candidates and the weights exactly, from the device's own LHS.  Counts
+// what it saw, so a caller can tell the check was not vacuous.
+struct Seen {
+    std::int64_t violated = 0;  // violated rows
+    std::int64_t flips = 0;     // columns whose best move is a binary flip
+    std::int64_t mtm = 0;       // columns whose best move is an MTM value
+};
+
+void require_seeded(Seen& seen, const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,
+                    const GridClimber::State& st, const std::vector<double>& start,
+                    std::int32_t weight) {
     REQUIRE(st.x == start);
     for (std::int32_t r = 0; r < d.nrow; ++r) {
         long double sum = 0.0L;
@@ -146,7 +151,7 @@ std::int64_t require_seeded(const gpu_fj::GridModel::Arrays& a, const gpu_fj::Gr
         REQUIRE(st.weight_right[r] == weight);
     }
     REQUIRE(st.violated == violated);
-    std::int64_t with_move = 0;
+    seen.violated += static_cast<std::int64_t>(violated.size());
     for (std::int32_t j = 0; j < d.ncol; ++j) {
         INFO("column " << j);
         const Candidate want = best_candidate(a, d, st, j);
@@ -154,9 +159,11 @@ std::int64_t require_seeded(const gpu_fj::GridModel::Arrays& a, const gpu_fj::Gr
         REQUIRE(st.cand_base[j] == want.score.base);
         REQUIRE(st.cand_bonus[j] == want.score.bonus);
         REQUIRE(st.cand_delta[j] == want.delta);
-        with_move += want.score.base != kNoMove ? 1 : 0;
+        if (want.score.base != kNoMove) {
+            const bool flip = a.col_is_bin[j] != 0 && (st.x[j] == 0.0 || st.x[j] == 1.0);
+            (flip ? seen.flips : seen.mtm) += 1;
+        }
     }
-    return with_move;
 }
 
 GridClimber::Options feasibility(std::int32_t climbers = 1) {
@@ -178,7 +185,7 @@ std::unique_ptr<gpu_fj::GridModel> build_model(const gpu_fj::GridModelData& d,
 }  // namespace
 
 TEST_CASE("gpu_fj: a seeded grid climber's state matches a host recomputation", "[gpu]") {
-    std::int64_t with_move = 0;
+    Seen seen;
     for (const char* instance : gpu_test::kInstances) {
         INFO(instance);
         Highs highs;
@@ -197,22 +204,27 @@ TEST_CASE("gpu_fj: a seeded grid climber's state matches a host recomputation", 
         REQUIRE(climber->count() == 2);
         const std::vector<std::vector<double>> starts = {gpu_test::bound_start(d),
                                                          gpu_test::interior_start(d)};
+        GridClimber::State unseeded;
+        REQUIRE_FALSE(climber->read_state(1, unseeded, error));
         // Climber 1 sits past climber 0's arrays, and a second seed of the
-        // same climber, weights kept, rebuilds everything else.
+        // same climber, weights kept, rebuilds everything else.  (Kept
+        // weights differ from reset ones only once a run bumps them, #395.)
         for (std::int32_t k = 0; k < 2; ++k) {
             for (std::size_t i = 0; i < starts.size(); ++i) {
                 const std::vector<double>& start = starts[(i + k) % starts.size()];
                 REQUIRE(climber->seed(k, start, 7 + k, i > 0, error));
                 GridClimber::State st;
                 REQUIRE(climber->read_state(k, st, error));
-                with_move += require_seeded(a, d, st, start, options.initial_weight);
+                require_seeded(seen, a, d, st, start, options.initial_weight);
             }
         }
         GridClimber::State st;
         REQUIRE(climber->read_state(0, st, error));
         REQUIRE(st.x == starts[1]);
     }
-    REQUIRE(with_move > 0);
+    REQUIRE(seen.violated > 0);
+    REQUIRE(seen.flips > 0);
+    REQUIRE(seen.mtm > 0);
 }
 
 TEST_CASE("gpu_fj: a grid climber is refused when misused or when it does not fit", "[gpu]") {

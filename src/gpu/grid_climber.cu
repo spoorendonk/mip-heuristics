@@ -78,7 +78,6 @@ struct Climbers {
     std::int64_t col_words;
     std::int64_t row_words;
     double* x;
-    double* best_x;
     double* cand_delta;
     std::int64_t* cand_base;
     std::int64_t* cand_bonus;
@@ -333,12 +332,13 @@ struct GridClimber::Impl {
     Options options;
     cudaStream_t stream = nullptr;
     Climbers view{};
-    DeviceBuffer<double> x, best_x, cand_delta, lhs, lhs_comp;
+    DeviceBuffer<double> x, cand_delta, lhs, lhs_comp;
     DeviceBuffer<std::int64_t> cand_base, cand_bonus;
     DeviceBuffer<std::uint32_t> refresh, violated_bits;
     DeviceBuffer<std::int32_t> weight_left, weight_right, violated, violated_pos, violated_count;
-    std::vector<std::uint8_t> seeded;
-    std::vector<std::uint64_t> seeds;
+    // Per climber: whether its last `seed` succeeded, and whether its
+    // weights hold values to keep.
+    std::vector<std::uint8_t> seeded, weighted;
     double target_objective = std::numeric_limits<double>::infinity();
     // Any thread may set it (`request_stop`); #394's step reads it.
     std::atomic<bool> stop_requested{false};
@@ -364,9 +364,8 @@ struct GridClimber::Impl {
         const std::size_t cols = cl * static_cast<std::size_t>(view.col_stride);
         const std::size_t rows = cl * static_cast<std::size_t>(view.row_stride);
         const char* what = "grid climber: cudaMalloc";
-        if (!x.allocate(cols, what, error) || !best_x.allocate(cols, what, error) ||
-            !cand_delta.allocate(cols, what, error) || !cand_base.allocate(cols, what, error) ||
-            !cand_bonus.allocate(cols, what, error) ||
+        if (!x.allocate(cols, what, error) || !cand_delta.allocate(cols, what, error) ||
+            !cand_base.allocate(cols, what, error) || !cand_bonus.allocate(cols, what, error) ||
             !refresh.allocate(cl * static_cast<std::size_t>(view.col_words), what, error) ||
             !lhs.allocate(rows, what, error) || !lhs_comp.allocate(rows, what, error) ||
             !weight_left.allocate(rows, what, error) || !weight_right.allocate(rows, what, error) ||
@@ -376,7 +375,6 @@ struct GridClimber::Impl {
             return false;
         }
         view.x = x.get();
-        view.best_x = best_x.get();
         view.cand_delta = cand_delta.get();
         view.cand_base = cand_base.get();
         view.cand_bonus = cand_bonus.get();
@@ -390,7 +388,7 @@ struct GridClimber::Impl {
         view.violated_bits = violated_bits.get();
         view.violated_count = violated_count.get();
         seeded.assign(cl, 0);
-        seeds.assign(cl, 0);
+        weighted.assign(cl, 0);
         return ok(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
                   "grid climber: cudaStreamCreateWithFlags", error);
     }
@@ -404,8 +402,10 @@ struct GridClimber::Impl {
                             stream>>>(m, view, k);
             rebuild_violated<<<1, kThreads, 0, stream>>>(m, view, k);
         } else {
-            static_cast<void>(
-                cudaMemsetAsync(view.violated_count + k, 0, sizeof(std::int32_t), stream));
+            if (!ok(cudaMemsetAsync(view.violated_count + k, 0, sizeof(std::int32_t), stream),
+                    "grid climber: recompute", error)) {
+                return false;
+            }
         }
         if (m.ncol > 0) {
             mark_all<<<grid_for((view.col_words + kThreads - 1) / kThreads), kThreads, 0, stream>>>(
@@ -444,8 +444,12 @@ std::unique_ptr<GridClimber> GridClimber::create(const GridModel& model, const O
     one.climbers = 1;
     Options two = options;
     two.climbers = 2;
-    const std::uint64_t each =
-        device_bytes(m.ncol, m.nrow, m.nnz, two) - device_bytes(m.ncol, m.nrow, m.nnz, one);
+    // A climber's share of the formula, at the padded sizes it allocates,
+    // plus the bitmaps' padding words.
+    const std::int64_t n = padded(m.ncol);
+    const std::int64_t r = padded(m.nrow);
+    const std::uint64_t each = device_bytes(n, r, m.nnz, two) - device_bytes(n, r, m.nnz, one) +
+                               (2 * kPad * sizeof(std::uint32_t));
     if (!fits(0, each, static_cast<std::size_t>(options.climbers), "grid climber", error)) {
         return nullptr;
     }
@@ -469,7 +473,8 @@ std::int32_t GridClimber::count() const {
     return impl_->options.climbers;
 }
 
-bool GridClimber::seed(std::int32_t climber, std::span<const double> point, std::uint64_t seed,
+// `seed` keys the random draws, which come with #394's selection.
+bool GridClimber::seed(std::int32_t climber, std::span<const double> point, std::uint64_t /*seed*/,
                        bool keep_weights, std::string& error) {
     Impl& s = *impl_;
     const GridModelView& m = *s.model;
@@ -479,13 +484,20 @@ bool GridClimber::seed(std::int32_t climber, std::span<const double> point, std:
         return false;
     }
     const auto k = static_cast<std::size_t>(climber);
+    // Unseeded until this one succeeds: a failure part way leaves state
+    // `read_state` must not read.
+    s.seeded[k] = 0;
+    const bool reset = !keep_weights || s.weighted[k] == 0;
+    if (reset) {
+        s.weighted[k] = 0;
+    }
     if (m.ncol > 0 &&
         !ok(cudaMemcpyAsync(s.view.x + (static_cast<std::int64_t>(climber) * s.view.col_stride),
                             point.data(), point.size_bytes(), cudaMemcpyHostToDevice, s.stream),
             "grid climber: seed", error)) {
         return false;
     }
-    if ((!keep_weights || s.seeded[k] == 0) && m.nrow > 0) {
+    if (reset && m.nrow > 0) {
         fill_weights<<<grid_for((m.nrow + kThreads - 1) / kThreads), kThreads, 0, s.stream>>>(
             s.view, climber, m.nrow, s.options.initial_weight);
     }
@@ -494,15 +506,16 @@ bool GridClimber::seed(std::int32_t climber, std::span<const double> point, std:
         return false;
     }
     s.seeded[k] = 1;
-    s.seeds[k] = seed;
+    s.weighted[k] = 1;
     return true;
 }
 
 bool GridClimber::read_state(std::int32_t climber, State& out, std::string& error) const {
     const Impl& s = *impl_;
     const GridModelView& m = *s.model;
-    if (climber < 0 || climber >= s.options.climbers) {
-        error = "grid climber: no such climber";
+    if (climber < 0 || climber >= s.options.climbers ||
+        s.seeded[static_cast<std::size_t>(climber)] == 0) {
+        error = "grid climber: read_state takes a seeded climber";
         return false;
     }
     const std::int64_t k = climber;
