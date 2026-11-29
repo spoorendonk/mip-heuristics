@@ -69,12 +69,12 @@ struct LongLivedSlotSpec {
 // slots run on top of `threads`, never out of it, so B&B's search does not
 // change with their number; at HiGHS's default `threads`, one per physical
 // core, they take the SMT siblings where there are any, and on a machine
-// without SMT every slot oversubscribes.  A `hardware` of 0, what
-// `std::thread::hardware_concurrency` returns when it cannot tell, never
-// does.
+// without SMT every slot oversubscribes.  No slot never does, nor does a
+// `hardware` of 0, what `std::thread::hardware_concurrency` returns when it
+// cannot tell.
 [[nodiscard]] constexpr bool long_lived_oversubscribes(int threads, size_t slots,
                                                        unsigned hardware) {
-    return hardware != 0 && static_cast<size_t>(threads) + slots > hardware;
+    return slots != 0 && hardware != 0 && static_cast<size_t>(threads) + slots > hardware;
 }
 
 // Why the slots were stopped, for their `[Heur] stopped_by`.
@@ -257,6 +257,16 @@ public:
     using StartHook = std::function<void(HighsMipSolver&, LongLivedOwner&)>;
     static void set_start_hook(StartHook hook);
 
+    // The hardware threads this process may run on, which
+    // `long_lived_oversubscribes` weighs the slots against: the CPU
+    // affinity set on Linux, which `taskset`, a container's CPU limit or a
+    // capped local CI narrows and `hardware_concurrency` does not see;
+    // `hardware_concurrency` elsewhere.  Solving thread.
+    [[nodiscard]] unsigned hardware_threads() const { return hardware_threads_; }
+    // Test only, from the start hook: the count to weigh against instead,
+    // so a test need not start one slot per hardware thread of its machine.
+    void set_hardware_threads(unsigned n) { hardware_threads_ = n; }
+
 private:
     // A running slot; long_lived.cpp.
     struct Slot;
@@ -283,6 +293,7 @@ private:
     std::vector<SolutionPool::EntryRef> refs_;
     // `time_limit` on the solver's clock, `const`-readable from any thread.
     Deadline deadline_;
+    unsigned hardware_threads_;
     std::atomic<bool> stop_{false};
     // The solver's clock at the first `stop` since the last `resume`.
     double stop_s_ = 0.0;

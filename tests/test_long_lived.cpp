@@ -755,35 +755,39 @@ TEST_CASE("long-lived slots: they oversubscribe past the hardware thread count",
     // A 16-thread SMT box at its default 8: the siblings hold 8 slots.
     STATIC_REQUIRE_FALSE(long_lived_oversubscribes(8, 8, 16));
     STATIC_REQUIRE(long_lived_oversubscribes(8, 9, 16));
+    // No slot, nothing to blame, however many scheduler threads.
+    STATIC_REQUIRE_FALSE(long_lived_oversubscribes(9, 0, 8));
     // An unknown hardware count never warns.
     STATIC_REQUIRE_FALSE(long_lived_oversubscribes(64, 64, 0));
 }
 
 TEST_CASE("long-lived slots: one warning when they oversubscribe, none otherwise", "[long-lived]") {
-    // `slots_on` pins one scheduler thread, so K = hardware is one too many.
-    const unsigned hardware = std::thread::hardware_concurrency();
-    const auto warnings = [](const std::vector<std::string>& lines) {
-        return std::ranges::count_if(
-            lines, [](const std::string& l) { return l.contains("Long-lived mode: "); });
-    };
+    // The hardware count is the owner's, set from the start hook, so the
+    // solve starts two slots whatever the machine; `slots_on` pins one
+    // scheduler thread.
     struct Case {
         bool on;
         int threads;
+        unsigned hardware;
+        long warnings;
     };
-    for (const Case c : {Case{.on = true, .threads = 0},
-                         Case{.on = false, .threads = static_cast<int>(hardware) + 1}}) {
+    for (const Case c : {Case{.on = true, .threads = 0, .hardware = 1, .warnings = 0},
+                         Case{.on = false, .threads = 2, .hardware = 2, .warnings = 0},
+                         Case{.on = true, .threads = 2, .hardware = 3, .warnings = 0},
+                         Case{.on = true, .threads = 2, .hardware = 2, .warnings = 1}}) {
+        INFO("on = " << c.on << ", K = " << c.threads << ", hardware = " << c.hardware);
+        HookGuard guard([&](HighsMipSolver& /*mipsolver*/, LongLivedOwner& o) {
+            o.set_hardware_threads(c.hardware);
+        });
         const auto lines = solve_capturing_log("flugpl.mps", [&](Highs& h) {
             slots_on(h, c.threads);
             require_option(h, "mip_heuristic_long_lived", c.on);
         });
-        CHECK(warnings(lines) == 0);
+        REQUIRE(slot_lines(lines).size() == static_cast<size_t>(c.on ? c.threads : 0));
+        CHECK(std::ranges::count_if(lines, [](const std::string& l) {
+                  return l.contains("Long-lived mode: ");
+              }) == c.warnings);
     }
-    if (hardware == 0) {
-        SKIP("hardware_concurrency is unknown here");
-    }
-    const auto lines = solve_capturing_log(
-        "flugpl.mps", [&](Highs& h) { slots_on(h, static_cast<int>(hardware)); });
-    CHECK(warnings(lines) == 1);
 }
 
 TEST_CASE("long-lived slots: one line per thread, booked at the end of the solve", "[long-lived]") {

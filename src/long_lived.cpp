@@ -21,6 +21,11 @@
 #include <utility>
 #include <vector>
 
+#ifdef __linux__
+#include <sched.h>
+#include <unistd.h>
+#endif
+
 namespace heuristics {
 
 namespace {
@@ -33,6 +38,27 @@ double rank(const HighsObjective& objective) {
 LongLivedOwner::StartHook& start_hook() {
     static LongLivedOwner::StartHook hook;
     return hook;
+}
+
+// `LongLivedOwner::hardware_threads`: the CPUs in this process's affinity
+// set on Linux, sized as HiGHS's `available_core_count` sizes it for
+// machines past 1024 CPUs; `hardware_concurrency` elsewhere or when the set
+// cannot be read.
+unsigned allowed_hardware_threads() {
+#ifdef __linux__
+    const long conf = sysconf(_SC_NPROCESSORS_CONF);
+    const int num_cpus = conf > 0 ? static_cast<int>(conf) : CPU_SETSIZE;
+    cpu_set_t* set = CPU_ALLOC(num_cpus);
+    if (set != nullptr) {
+        const size_t size = CPU_ALLOC_SIZE(num_cpus);
+        const int count = sched_getaffinity(0, size, set) == 0 ? CPU_COUNT_S(size, set) : 0;
+        CPU_FREE(set);
+        if (count > 0) {
+            return static_cast<unsigned>(count);
+        }
+    }
+#endif
+    return std::thread::hardware_concurrency();
 }
 
 }  // namespace
@@ -121,7 +147,8 @@ LongLivedOwner::LongLivedOwner(HighsMipSolver& mipsolver)
     : mipsolver_(mipsolver),
       pool_(make_solution_pool(mipsolver.model_->integrality_)),
       pool_epoch_(mipsolver.mipdata_->numRestarts),
-      deadline_(deadline_of(mipsolver)) {
+      deadline_(deadline_of(mipsolver)),
+      hardware_threads_(allowed_hardware_threads()) {
     drained_.reserve(kLongLivedQueueCapacity);
     feed_incumbent(kSolutionSourceHeuristic);
     publish();
@@ -405,7 +432,7 @@ void start_long_lived(HighsMipSolver& mipsolver) {
         long_lived_slot_specs(options, mipsolver.mipdata_->ARindex_.size());
     // Once per solve: a resume after a restart starts the same slots again.
     const int threads = highs::parallel::num_threads();
-    const unsigned hardware = std::thread::hardware_concurrency();
+    const unsigned hardware = owner->hardware_threads();
     if (mipsolver.mipdata_->numRestarts == 0 &&
         long_lived_oversubscribes(threads, specs.size(), hardware)) {
         highsLogUser(options.log_options, HighsLogType::kWarning,
