@@ -101,6 +101,16 @@ linked from each entry.
 
 ### Changed
 
+- **FJ's lane starts take cuOpt's integer cap and magnitude clamp** (#379,
+  part of #312): with `mip_heuristic_fj_personas` on, the starts a lane
+  builds read each integer column's domain cut to
+  `[-kIntegerDomainLimit, kIntegerDomainLimit]` (1e7) where that leaves it
+  nonempty, a propagating lane's workers search those capped domains, and
+  the finished start has every value
+  clamped into `[-kStartMagnitudeLimit, kStartMagnitudeLimit]` (1e7).
+  Lane 0, a lane that keeps its point, a seeded lane with no network start
+  and a feasible kept point stay unclamped. A default run is unchanged:
+  the option stays off.
 - **`mip_heuristic_fj_personas` is FJ's lane table** (#365, part of #312):
   FJ slot `s` is cuOpt's lane `s % 16`, and its first worker starts as
   that lane does. The structural starts move to cuOpt's lanes (covering on
