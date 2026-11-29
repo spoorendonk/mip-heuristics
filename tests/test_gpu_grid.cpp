@@ -1017,7 +1017,9 @@ TEST_CASE("gpu_fj: a grid climber's launch takes its budget and ends on a stop",
 // that never finishes.  With S large (a replay takes about 0.1 s on
 // gesa2), a stop requested as `launch` returns halts the device part way:
 // the bound is one-sided, as only a stall of the host thread for the
-// replays' whole length could push the count up to it.
+// replays' whole length could push the count up to it.  That residual
+// race needs no clock to take out but a test hook into the stream, so it
+// rests on the `[gpu]` cases' serial registration (`RUN_SERIAL`).
 TEST_CASE("gpu_fj: a grid climber's stop halts the device part way through a replay", "[gpu]") {
     Highs highs;
     gpu_test::read(highs, "gesa2.mps");

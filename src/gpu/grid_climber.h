@@ -241,7 +241,8 @@ public:
     // `request_stop`, or with every climber finished succeeds as a no-op.
     // False, with `error` set, when a launch is already running, a climber
     // has had no `seed`, or on a CUDA failure, which leaves every climber
-    // needing a new `seed`.
+    // needing a new `seed`, except a failed graph capture, which runs
+    // nothing and leaves them as they were.
     [[nodiscard]] bool launch(std::uint64_t max_steps, std::string& error);
 
     // For tests: every climber takes `steps` steps, and the call returns

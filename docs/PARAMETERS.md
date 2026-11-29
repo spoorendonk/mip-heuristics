@@ -3991,9 +3991,9 @@ must move with them on a HiGHS bump.
   climber, each taking one listed column at a time from the refresh list
   the move's related columns filled. Fixed because the list's length is
   known only on the device. It also caps the grids of the periodic LHS
-  recompute (`recompute_lhs`, a warp per row) and its full refresh, which
-  every step launches and the device skips unless due: most steps' blocks
-  only return, and every one of those kernels strides. Moves no result,
+  recompute (`recompute_lhs`, a warp per row) and its full
+  `refresh_candidates`, which every step launches and the device skips
+  unless due: most steps' blocks only return, and both kernels stride. Moves no result,
   since each column's refresh and each row's sum is independent. A
   starting point for #322's load balancing.
 
@@ -4004,7 +4004,8 @@ must move with them on a HiGHS bump.
 - **Meaning**: `GridClimber::launch` enqueues at most this many replays of
   its `steps_per_replay`-step graph, each followed by its report copy and
   an event, and `poll` tops the stream up as they complete: one running
-  and one queued, so the device does not idle between two polls. It bounds
+  and one queued, so the device does not idle between two polls while
+  the race polls at least once a replay. It bounds
   what a stop waits on: the rest of the replay the stop lands in and the
   queued one, halted steps past the step that reads it (each still a
   compaction pass over the columns), and the race's stop latency grows by

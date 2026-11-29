@@ -1260,8 +1260,21 @@ struct GridClimber::Impl {
                 return false;
             }
         }
-        return ok(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
-                  "grid climber: cudaStreamCreateWithFlags", error);
+        if (!ok(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
+                "grid climber: cudaStreamCreateWithFlags", error)) {
+            return false;
+        }
+        // What a report copies, defined before any `seed` or launch writes
+        // it: a report copies every climber's counters, seeded or not, and
+        // the control block a `seed` precedes.
+        const char* zero = "grid climber: cudaMemsetAsync";
+        return ok(cudaMemsetAsync(view.control, 0, sizeof(Control), stream), zero, error) &&
+               ok(cudaMemsetAsync(view.tally, 0, cl * sizeof(Tally), stream), zero, error) &&
+               ok(cudaMemsetAsync(view.steps, 0, cl * sizeof(std::uint64_t), stream), zero,
+                  error) &&
+               ok(cudaMemsetAsync(view.violated_count, 0, cl * sizeof(std::int32_t), stream), zero,
+                  error) &&
+               ok(cudaStreamSynchronize(stream), zero, error);
     }
 
     [[nodiscard]] bool stopped() const {
@@ -1401,8 +1414,9 @@ struct GridClimber::Impl {
         refresh_candidates<<<dim3(kRefreshBlocks, cl), kThreads, 0, stream>>>(m, view, 0,
                                                                               Gate::kStep);
         // The periodic recompute, launched every step and skipped on the
-        // device unless due: grids capped at `kRefreshBlocks`, since every
-        // kernel strides and most steps only return.  The graph cannot
+        // device unless due: the recompute's and the refresh's grids capped
+        // at `kRefreshBlocks`, since both stride and most steps only return
+        // (`mark_all`'s, a bitmap word per thread, is small).  The graph cannot
         // leave them out (a climber's phase is its own), so every step pays
         // four launches that only return; #322 prices that against the
         // step.  With no rows the violated count stays the 0 a `seed` set.
@@ -1426,9 +1440,10 @@ struct GridClimber::Impl {
     // CPU worker's PDLP) are not refused meanwhile.  Kernel arguments are
     // baked in: everything a step reads that changes between launches is in
     // device memory (`Control`).  The graph holds about
-    // `steps_per_replay x (climbers + 16)` nodes, outside `create`'s fit
-    // check: a graph too large to instantiate fails the first `launch`,
-    // which #327's many-climber mode avoids by batching the compaction.
+    // `steps_per_replay x (2 climbers + 15)` nodes (a compaction is at
+    // least two), outside `create`'s fit check: a graph too large to
+    // instantiate fails the first `launch`, which leaves the climbers as
+    // they were, and #327's many-climber mode batches the compaction.
     bool capture(std::string& error) {
         const char* what = "grid climber: graph capture";
         if (!ok(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), what, error)) {
@@ -1687,7 +1702,13 @@ bool GridClimber::launch(std::uint64_t max_steps, std::string& error) {
     if (max_steps == 0 || s.stopped() || s.all_finished(s.latest)) {
         return true;
     }
-    if ((s.exec == nullptr && !s.capture(error)) || !s.start(max_steps, error)) {
+    // A failed capture ran nothing on the device: every climber is as it
+    // was, and the next launch captures again.
+    if (s.exec == nullptr && !s.capture(error)) {
+        static_cast<void>(cudaGetLastError());
+        return false;
+    }
+    if (!s.start(max_steps, error)) {
         s.fail();
         return false;
     }
