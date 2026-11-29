@@ -194,9 +194,10 @@ linked from each entry.
 - **FJ's lanes 3, 5 and 11 try cuOpt's compound repair at a local minimum**
   (#399, part of #375): with `mip_heuristic_fj_personas` on, a worker on
   one of those lanes, stuck with a row violated, moves a column to close a
-  violated row and a second column to close the worst row the first move
-  breaks, when the pair lowers the weighted violation. A default run is
-  unchanged: the option stays off.
+  violated row and a second column to close the worst other row the first
+  move leaves violated, when the pair scores above 0 (the weighted
+  violation drop, less the objective term). A default run is unchanged: the
+  option stays off.
 - **FJ's lanes gain cuOpt's fixed-charge network start** (#383, part of
   #372): with `mip_heuristic_fj_personas` on, every lane but 0 and 8 whose
   first worker starts without a kept point, on a model that certifies as a
