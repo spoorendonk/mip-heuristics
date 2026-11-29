@@ -231,7 +231,8 @@ void ScyllaWorker::restart_cuopt_descent() {
 // leaves the rounding as it was, where cuOpt takes FJ's last assignment when
 // the rounding is still in the ring, and the cycle check that follows then
 // perturbs it.  FJ runs with its objective, as cuOpt's escape does
-// (`feasibility_run = false`), under no cutoff.  Like cuOpt's pump, the
+// (`feasibility_run = false`), under no cutoff unless the objective cut is
+// finite (#413, `run_cuopt_fj`).  Like cuOpt's pump, the
 // worker keeps one FJ (#323), but each escape resets it to a fresh search,
 // so its constraint weights start fresh, where cuOpt's carry over between
 // escapes and are damped to `max(10, round(w / 10))` after each
@@ -287,7 +288,9 @@ AttemptResult ScyllaWorker::run_cuopt_fj(std::vector<double>& x_hat, size_t budg
     // margin and would admit the incumbent's own value, so the row sits
     // `feastol` below the level: what FJ accepts is at most the level.  FJ's
     // cutoff carries the offset and the level does not; `+inf` without a
-    // cut, as before.  The level is the one the round read before its solve,
+    // cut, as before, which covers a model with no cost: its LP has no cut
+    // row, so the level is never finite and FJ, which would add no row
+    // either, gets no cutoff.  The level is the one the round read before its solve,
     // so a peer's improvement since reaches FJ next round.  FJ's
     // model has its cutoff row from construction or never, so the model is
     // built once more when the cut first becomes finite, a recorded reading:

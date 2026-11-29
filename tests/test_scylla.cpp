@@ -1247,9 +1247,11 @@ TEST_CASE("cuOpt pump: the pump's FJ meets the objective cut", "[scylla][cuopt][
     // A round worth ten FJ periods at the ratio, so each call below runs FJ.
     const auto due = static_cast<size_t>(10.0 * static_cast<double>(kFjCallbackEffort) /
                                          pump::cuopt::kFailedRoundingFjRatio);
+    // A total worth every call's due slice, so no call below runs short of
+    // budget rather than of feasible points.
     const auto make_worker = [&](SolutionSink& sink) {
         return std::make_unique<ScyllaWorker>(
-            /*cuopt=*/true, problem, exec, pdlp, sink, var_orders, size_t{1} << 24,
+            /*cuopt=*/true, problem, exec, pdlp, sink, var_orders, 4 * due,
             std::numeric_limits<size_t>::max(), /*seed=*/7, 0, /*pdlp_sharers=*/1,
             WorkerTrace{0, 0});
     };
