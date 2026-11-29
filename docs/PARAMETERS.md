@@ -2808,8 +2808,8 @@ rewritten entry is not finite or past `kSubstitutionMaxCoef`, a rewritten
 side is not finite (cuOpt caps no side's magnitude), or
 the rows would pass the fill limit (`kSubstitutionFill`, or
 `kSubstitutionChainFill` on a cumulative-chain scheduling model). When a
-column was eliminated, the reduced model is propagated again (cuOpt's child
-keeps `use_bound_prop`), the start is projected onto it, and every worker
+column was eliminated, the start is projected onto the reduced model, which
+is propagated again (cuOpt's child keeps `use_bound_prop`), and every worker
 of the slot, rebuilds included, searches it. The slot's first start re-runs
 the lane's on-worker starts on the reduced model (#392;
 `apply_reduced_lane_start`, as cuOpt's child copies the lane's policy into

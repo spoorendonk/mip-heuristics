@@ -277,9 +277,9 @@ linked from each entry.
   lane's precedence (lane 8), network (lanes 4 and 12) and affine (lane 4)
   starts on the reduced model's own structure (#392); each find is lifted
   back and checked against every row of the model before it reaches the
-  pool. A
-  per-slot `[FjPersonas]` line gives `substitution pivots= columns= rows=
-  nonzeros=`. A default run is unchanged: the option stays off.
+  pool. A per-slot `[FjPersonas]` line gives `substitution pivots=
+  columns= rows= nonzeros=`. A default run is unchanged: the option stays
+  off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a
   `MIP_HEURISTICS_CUDA` build, a Scylla run no longer crashes when RINS
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper

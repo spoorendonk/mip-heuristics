@@ -1959,9 +1959,9 @@ void apply_reduced_lane_start(size_t slot, const ProblemView& reduced, uint32_t 
                               std::vector<double>& start, StartBudget& budget,
                               LaneDomains& domains) {
     const size_t lane = lane_of(slot);
-    // The structure pass, as `fj::run`'s: within `kPersonaNnzLimit`, after a
-    // poll of the deadline, one unit per nonzero.
-    const bool structured = reduced.nnz <= kPersonaNnzLimit && !budget.charge(0);
+    // The structure pass, as `fj::run`'s: within `kPersonaNnzLimit`, unless
+    // the start budget has seen the deadline pass, one unit per nonzero.
+    const bool structured = reduced.nnz <= kPersonaNnzLimit && !budget.expired();
     RowStructure structure;
     if (structured) {
         structure = detect_structure(reduced);
@@ -1970,7 +1970,10 @@ void apply_reduced_lane_start(size_t slot, const ProblemView& reduced, uint32_t 
     // cuOpt's `use_precedence_start`, ahead of bound propagation.
     if (structured && kLanePersonas[lane] == FjPersona::kPrecedence &&
         precedence_start_applies(structure)) {
-        fill_start(reduced, start, budget);
+        // A projected start is already a clamped point of `reduced`.
+        if (start.empty()) {
+            fill_start(reduced, start, budget);
+        }
         precedence_completion_start(reduced, structure, start, budget);
     }
     // Then bound propagation, the network start and the affine start, each

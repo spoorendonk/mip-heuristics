@@ -217,9 +217,9 @@ AttemptResult attempt_after_start(StartCharge start, size_t run_cap, Attempt&& a
 // slot's reduction (#387), built after the lane's start and propagation, as
 // cuOpt's `cpufj_solve` tries the substitution after its starts, with the
 // lane's on-worker starts re-run on it (#392), `start` coming back a point of
-// the reduced model.  Charged to
-// one `StartBudget` off the worker's effort, which also sets the affine
-// start's share of it (#371) and the reduction's.  Returns what it cost.
+// the reduced model.  Charged to one `StartBudget` off the worker's effort,
+// which also sets the affine start's share of it (#371) and the
+// reduction's.  Returns what it cost.
 StartCharge lane_first_start(FjState& state, const ProblemView& problem,
                              const HeuristicBudget& budget, const ExecutionContext& exec,
                              const Lanes& lanes, std::vector<double>& start,
