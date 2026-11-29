@@ -201,6 +201,34 @@ AttemptResult attempt_after_start(StartCharge start, size_t run_cap, Attempt&& a
     return result;
 }
 
+// The lane table's start for the slot's first worker, in place of `start`:
+// with its propagated domains, built here and kept in `state.lane` for the
+// slot's whole run (#386), and with a pivoting lane's kept network tree into
+// `basis` (#384).  Returns what it cost.
+StartCharge lane_first_start(FjState& state, const ProblemView& problem,
+                             const HeuristicBudget& budget, const ExecutionContext& exec,
+                             const Lanes& lanes, std::vector<double>& start,
+                             FjNetworkBasis& basis) {
+    const auto slot = static_cast<size_t>(state.trace.worker);
+    if (lane_propagates(slot)) {
+        state.lane = std::make_unique<LaneView>();
+    }
+    // The worker's effort, which the start's charge comes off, sets the
+    // affine start's share of it (#371).
+    StartBudget start_budget(exec, budget.per_worker);
+    apply_lane_start(slot, state.persona, problem, lanes.structure, state.initial_seed, start,
+                     start_budget, state.lane ? &state.lane->domains : nullptr,
+                     lane_pivots(slot) ? &basis : nullptr);
+    if (state.lane) {
+        state.lane->view = with_domains(problem, state.lane->domains);
+        highsLogDev(exec.log_options, HighsLogType::kVerbose,
+                    "[FjPersonas] slot=%d boundprop_passes=%d bounds_tightened=%d\n",
+                    state.trace.worker, state.lane->domains.passes,
+                    static_cast<int>(state.lane->domains.tightened));
+    }
+    return {.effort = start_budget.effort(), .cut = start_budget.expired()};
+}
+
 // Put a fresh worker in the slot, replacing a finished one.  A lane start's
 // charge comes back for the caller to add to the attempt, and is already
 // taken off the worker's own budget and added to its trace base.
@@ -244,26 +272,7 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
     // A pivoting lane's kept network tree (#384), for its first worker.
     FjNetworkBasis basis;
     if (!restart && budget.fj_personas) {
-        const auto slot = static_cast<size_t>(state.trace.worker);
-        // A propagating slot's domains are built with its first start and
-        // kept for its whole run (#386).
-        if (lane_propagates(slot)) {
-            state.lane = std::make_unique<LaneView>();
-        }
-        // The worker's effort, which the start's charge comes off, sets
-        // the affine start's share of it (#371).
-        StartBudget start_budget(exec, budget.per_worker);
-        apply_lane_start(slot, state.persona, problem, lanes.structure, state.initial_seed, start,
-                         start_budget, state.lane ? &state.lane->domains : nullptr,
-                         lane_pivots(slot) ? &basis : nullptr);
-        charge = {.effort = start_budget.effort(), .cut = start_budget.expired()};
-        if (state.lane) {
-            state.lane->view = with_domains(problem, state.lane->domains);
-            highsLogDev(exec.log_options, HighsLogType::kVerbose,
-                        "[FjPersonas] slot=%d boundprop_passes=%d bounds_tightened=%d\n",
-                        state.trace.worker, state.lane->domains.passes,
-                        static_cast<int>(state.lane->domains.tightened));
-        }
+        charge = lane_first_start(state, problem, budget, exec, lanes, start, basis);
     }
     // The model every worker of the slot searches: its propagated domains',
     // if it has them.
