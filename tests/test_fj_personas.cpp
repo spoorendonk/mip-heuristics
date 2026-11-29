@@ -2478,6 +2478,7 @@ TEST_CASE("personas: the unit-commitment start dispatches a feasible schedule be
     const double objective = s.problem.objective(x);
     CHECK(objective < uc_all_on_objective());
     CHECK(budget.effort() > 0);
+    // The whole search finishes under the cap: the cap did not cut it short.
     CHECK(budget.effort() <= unit_commitment_effort_cap(StartBudget(s.exec, 100'000'000)));
     // Units 0 and 1 start on, so neither starts up at t = 0.
     const auto periods = static_cast<HighsInt>(kUnitCommitmentHorizon);
@@ -2552,10 +2553,15 @@ TEST_CASE("personas: lane 6 starts from the unit-commitment point", "[core][fj_p
     for (const size_t slot : {size_t{6}, size_t{6} + kLanePeriod}) {
         CAPTURE(slot);
         REQUIRE(lane_persona(structure, s.problem.nnz, slot) == FjPersona::kUnitCommitment);
+        // With the lane's domains, as the dispatch passes them: the start
+        // runs on the propagated bounds, and the network start after it
+        // must beat the kept point.
         std::vector<double> start;
         StartBudget lane(s.exec, 100'000'000);
+        LaneDomains d;
         apply_lane_start(slot, lane_persona(structure, s.problem.nnz, slot), s.problem, structure,
-                         0, start, lane);
+                         0, start, lane, &d);
+        CHECK_FALSE(d.lower.empty());
         CHECK(is_feasible(lp, start));
         CHECK(s.problem.objective(start) == s.problem.objective(point));
     }

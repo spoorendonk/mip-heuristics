@@ -2702,7 +2702,11 @@ network start must beat.
 `std::sort` leaves ties to its library; sums are plain where cuOpt's are
 compensated; the commit's re-check reads `feastol`. cuOpt publishes each
 better point as it finds it; this keeps the best and returns it when the
-search ends, which gives the same start.
+search ends, which gives the same start. **Deviation**: no start runs above
+`kPersonaNnzLimit`, since lane 6 is then seeded with no persona, where
+cuOpt's `start_nnz_limit` gates only its covering, cardinality and bound
+propagation starts and still runs this one, on unpropagated bounds (the
+p-median and network starts inherit the same gate).
 
 Bound propagation (#386; cuOpt's `apply_bound_propagation`,
 `bound_propagation`) runs on lanes 2, 4, 6, 8, 12 and 14

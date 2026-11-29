@@ -23,6 +23,9 @@
 //   (`within_domains`, `count_violated_rows`), where cuOpt's re-check reads
 //   its climber's own tolerances.  cuOpt publishes each better point as it
 //   finds it; this keeps the best and returns it once the search ends.
+// - It never runs above `kPersonaNnzLimit`, where lane 6 is seeded with no
+//   persona; cuOpt's `start_nnz_limit` does not gate this start and runs it
+//   on unpropagated bounds there.
 
 #include "fj_personas.h"
 #include "heuristic_common.h"
@@ -467,9 +470,6 @@ bool UnitCommitmentStart::find_couplings() {
         }
     }
     for (HighsInt v = 0; v < p_.ncol; ++v) {
-        if (poll_stopped(static_cast<size_t>(v))) {
-            return false;
-        }
         if (is_repair_slack_[v] != 0) {
             repair_slacks_.push_back(v);
         }
@@ -788,7 +788,8 @@ double UnitCommitmentStart::audit_and_keep() {
     return objective + (kUnitCommitmentPenalty * violation);
 }
 
-// The score of commitment set `on`: the point built for it, audited.
+// The score of commitment set `on`: the point built for it, audited.  The
+// deadline leaves the period loop and skips the audit: it keeps nothing.
 double UnitCommitmentStart::evaluate(const std::vector<uint8_t>& on) {
     x_ = base_;
     budget_.charge(n_);
@@ -796,6 +797,9 @@ double UnitCommitmentStart::evaluate(const std::vector<uint8_t>& on) {
     set_transitions();
     double score = 0.0;
     for (HighsInt t = 0; std::cmp_less(t, periods_.size()); ++t) {
+        if (budget_.expired()) {
+            return kInf;
+        }
         double current = dispatch(t);
         for (int pass = 0; pass < kUnitCommitmentSwapPasses; ++pass) {
             swap_modes(t, current);
@@ -803,6 +807,9 @@ double UnitCommitmentStart::evaluate(const std::vector<uint8_t>& on) {
         score += dispatch(t);
     }
     raise_slacks();
+    if (budget_.expired()) {
+        return kInf;
+    }
     return audit_and_keep() + score;
 }
 
