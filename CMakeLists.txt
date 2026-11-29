@@ -737,15 +737,22 @@ endif()
 
 # The `highs` command line as README.md's Quick Start gives it (#419): the
 # patch's header line, and an options file that takes effect.  A CMake script,
-# so it needs no Python and runs wherever the build does.
-add_test(
-    NAME cli_smoke
-    COMMAND ${CMAKE_COMMAND}
-            -DHIGHS_EXE=$<TARGET_FILE:highs-bin>
-            -DINSTANCE=${highs_SOURCE_DIR}/check/instances/egout.mps
-            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cli_smoke
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/cli_smoke.cmake
-)
+# so it needs no Python.  HiGHS builds no `highs-bin` with `HIPO_PYTHON` on
+# (MIP_HEURISTICS_PYTHON) or BUILD_CXX_EXE off: skipped there, with a warning.
+if(TARGET highs-bin)
+    add_test(
+        NAME cli_smoke
+        COMMAND ${CMAKE_COMMAND}
+                -DHIGHS_EXE=$<TARGET_FILE:highs-bin>
+                -DINSTANCE=${highs_SOURCE_DIR}/check/instances/egout.mps
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cli_smoke
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/cli_smoke.cmake
+    )
+else()
+    message(WARNING "This build has no `highs` executable (highs-bin): "
+                    "cli_smoke is not registered, so the gate skips the "
+                    "command line's smoke test.")
+endif()
 
 # --- Lint gates ---
 # clang-format (check-only) and clang-tidy over src/ and tests/, registered as

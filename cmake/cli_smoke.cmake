@@ -1,5 +1,6 @@
 # The command line as README.md's Quick Start gives it (#419).  Run via
-# `cmake -P`, so the check needs no Python and is registered on every build.
+# `cmake -P`, so the check needs no Python; registered on every build that has
+# a `highs` executable.
 #
 # Required arguments (pass with -D):
 #   HIGHS_EXE  the `highs` executable (HiGHS's `highs-bin`, heuristics in it)
@@ -56,8 +57,9 @@ function(expect_ran label want)
 endfunction()
 
 run_highs(bare)
-if(NOT _out MATCHES "mip-heuristics patch active")
-    message(FATAL_ERROR "bare: no patch-active header line; log: ${WORK}/bare.log")
+# On the header's third line, where README says it is.
+if(NOT _out MATCHES "^[^\n]*\n[^\n]*\nmip-heuristics patch active")
+    message(FATAL_ERROR "bare: no patch-active line third in the header; log: ${WORK}/bare.log")
 endif()
 
 file(WRITE "${WORK}/trace.opts" "log_dev_level = 3\n")
