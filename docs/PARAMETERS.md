@@ -2708,6 +2708,18 @@ cuOpt's `start_nnz_limit` gates only its covering, cardinality and bound
 propagation starts and still runs this one, on unpropagated bounds (the
 p-median and network starts inherit the same gate).
 
+**Which model it reads** (#406): cuOpt runs this start in its early CPU
+FJ, on the original model, before its scaling and Papilo; the chain's lane
+6 reads the model HiGHS's presolve hands over, whose row and column
+scaling (`HPresolve::scaleMIP`, on with `presolve=off` too) and reductions
+take away the structure, so it declines MIPLIB's uccase family. Early FJ
+(`mip_heuristic_early_fj_effort`) therefore runs slot 6 on the original
+model as well, with `mip_heuristic_fj_personas` on and at least 7 HiGHS
+threads (the chain then has a slot 6), on a second thread and a budget
+the size of its slot 0's, where the start sees the unscaled rows.
+**Deviation**: cuOpt's early FJ runs more lanes; early FJ runs slot 0,
+plain FJ, and this one.
+
 Bound propagation (#386; cuOpt's `apply_bound_propagation`,
 `bound_propagation`) runs on lanes 2, 4, 6, 8, 12 and 14
 (`lane_propagates`: cuOpt's even lanes, but lane 10, which cuOpt turns off

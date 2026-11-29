@@ -2,6 +2,7 @@
 
 #include "effort_ledger.h"
 #include "fj.h"
+#include "fj_personas.h"
 #include "fj_race.h"
 #include "heuristic_common.h"
 #include "heuristic_context.h"
@@ -11,6 +12,7 @@
 #include "lp_data/HighsSolution.h"
 #include "mip/HighsMipSolver.h"
 #include "mip/HighsMipSolverData.h"
+#include "parallel/HighsParallel.h"
 #include "presolve/HighsPostsolveStack.h"
 #include "solution_sink.h"
 #include "util/HighsCDouble.h"
@@ -22,6 +24,7 @@
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -43,9 +46,15 @@ HighsLogOptions without_callbacks(const HighsLogOptions& log_options) {
     return streams;
 }
 
-// Logs each improving point when the worker finds it (#240), since presolve
-// may hold the handover back for many seconds.  One worker offers into it, so
-// `on_accept` never runs concurrently and `best_logged_` needs no lock.
+// The FJ slot whose lane is cuOpt's unit-commitment start (#406), which
+// early FJ also runs when `mip_heuristic_fj_personas` is on and the chain has
+// such a slot (at least `kUnitCommitmentSlot + 1` threads).
+constexpr int kUnitCommitmentSlot = 6;
+static_assert(kLanePersonas[kUnitCommitmentSlot] == FjPersona::kUnitCommitment);
+
+// Logs each improving point when a worker finds it (#240), since presolve
+// may hold the handover back for many seconds.  Early FJ's slots offer into
+// it from their own threads, so `on_accept` takes `mutex_`.
 //
 // What the worker thread touches of the solve is read-only for its whole
 // length: `orig_model_` (presolve works on its own copy), the options, clock 0
@@ -90,6 +99,7 @@ public:
 protected:
     void on_accept(double objective, const std::vector<double>& solution, int /*source*/,
                    const WorkerTrace& /*trace*/, size_t /*effort_at*/) override {
+        const std::scoped_lock lock(mutex_);
         if (objective >= best_logged_) {
             return;
         }
@@ -117,6 +127,7 @@ protected:
 private:
     const HighsMipSolver& mipsolver_;
     const HighsLogOptions& streams_;
+    std::mutex mutex_;
     double best_logged_ = kHighsInf;
     std::vector<double> best_checked_;
     std::vector<std::string> lines_;
@@ -125,13 +136,17 @@ private:
 }  // namespace
 
 // Everything the worker thread owns.  `storage`, `problem` and `sink` are
-// built on that thread and read by `finish()` only after the join.
+// built on that thread and read by `finish()` only after the join.  With
+// `lane_slot`, that thread starts a second one for FJ slot
+// `kUnitCommitmentSlot` once the view is built (#406), over the same view and
+// sink, and joins it before it ends.
 struct EarlyFj::Run {
-    Run(HighsMipSolver& mipsolver, double effort)
+    Run(HighsMipSolver& mipsolver, double effort, bool with_lane_slot)
         : solver(mipsolver),
           model(*mipsolver.orig_model_),
           options(*mipsolver.options_mip_),
           effort_option(effort),
+          lane_slot(with_lane_slot),
           streams(without_callbacks(options.log_options)),
           exec{.num_workers = 1,
                .base_seed = heuristic_base_seed(options.random_seed),
@@ -146,7 +161,11 @@ struct EarlyFj::Run {
                .stop = &stop} {}
 
     // The worker thread's body: build the view, size the budget, search.
+    // Slot 0 is plain FJ, as it has always been.  The lane slot runs its
+    // lane (`fj_personas`), the unit-commitment start first, with a budget
+    // of the same size: each cuOpt lane has its own.
     void search() {
+        std::thread lane_thread;
         try {
             auto view = make_problem(model, storage, options.mip_feasibility_tolerance,
                                      options.small_matrix_value);
@@ -160,9 +179,32 @@ struct EarlyFj::Run {
             // The record bounds the option to the enum's range.
             budget.restart = static_cast<RestartPoint>(options.mip_heuristic_fj_restart);
             sink.emplace(*problem->integrality, kSolutionSourceFJ, solver, streams);
+            if (lane_slot) {
+                HeuristicBudget lane = budget;
+                lane.fj_personas = true;
+                lane_thread = std::thread([this, lane] {
+                    try {
+                        lane_effort = fj::run_until_stopped(
+                            *problem, lane, exec, kUnitCommitmentSlot, RestartSource{}, *sink);
+                    } catch (...) {
+                        lane_error = std::current_exception();
+                    }
+                });
+            }
             effort = fj::run_until_stopped(*problem, budget, exec, 0, RestartSource{}, *sink);
         } catch (...) {
             error = std::current_exception();
+        }
+        if (lane_thread.joinable()) {
+            // A slot 0 that threw leaves nothing to wait for.
+            if (error) {
+                stop.store(true, std::memory_order_relaxed);
+            }
+            lane_thread.join();
+            effort += lane_effort;
+            if (!error) {
+                error = lane_error;
+            }
         }
     }
 
@@ -170,6 +212,7 @@ struct EarlyFj::Run {
     const HighsLp& model;
     const HighsOptions& options;
     double effort_option;
+    bool lane_slot;
     HighsLogOptions streams;
     // The original model's nnz, the unit of the budget and of the `[Heur]`
     // line both: read off the model, since the view may never be built.
@@ -179,8 +222,12 @@ struct EarlyFj::Run {
     ProblemStorage storage;
     std::optional<ProblemView> problem;
     std::optional<ReportingSink> sink;
+    // Both slots', once `search` has joined the lane slot.
     size_t effort = 0;
     std::exception_ptr error;
+    // The lane slot's, written on its thread, read after its join.
+    size_t lane_effort = 0;
+    std::exception_ptr lane_error;
     double t0_s = 0.0;
     std::thread thread;
 };
@@ -198,7 +245,11 @@ EarlyFj::EarlyFj(HighsMipSolver& mipsolver) : mipsolver_(mipsolver) {
     if (mipsolver.submip || options.mip_heuristic_early_fj_effort <= 0.0) {
         return;
     }
-    run_ = std::make_unique<Run>(mipsolver, options.mip_heuristic_early_fj_effort);
+    // The chain has a slot on lane 6 when it has that many workers
+    // (`make_exec`); read here, on the solving thread.
+    const bool lane_slot =
+        options.mip_heuristic_fj_personas && highs::parallel::num_threads() > kUnitCommitmentSlot;
+    run_ = std::make_unique<Run>(mipsolver, options.mip_heuristic_early_fj_effort, lane_slot);
     run_->t0_s = EffortLedger(mipsolver).now_s();
     Run* run = run_.get();
     run_->thread = std::thread([run] { run->search(); });

@@ -22,7 +22,11 @@ linked from each entry.
   period, up to 15% of the worker's effort. It starts from the best
   schedule that passes a full feasibility check. The network start after
   it keeps a tree only if the tree beats that schedule. A default run is
-  unchanged.
+  unchanged. HiGHS's presolve scaling hides the structure from the chain's
+  lane 6, so early FJ also runs slot 6 on the original model, as cuOpt's
+  early FJ does (#406): with `mip_heuristic_early_fj_effort` above zero,
+  `mip_heuristic_fj_personas` on and at least 7 threads, a second early
+  thread runs lane 6 beside plain FJ, on a budget of its own.
 
 - **A Python package** (#364): `pip install
   git+https://github.com/spoorendonk/mip-heuristics` builds highspy against

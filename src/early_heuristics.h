@@ -19,13 +19,25 @@ namespace heuristics {
 // limit.  Patience and the rebuild restart point are FJ's own
 // (`mip_heuristic_fj_patience`, `mip_heuristic_fj_restart`).
 //
+// With `mip_heuristic_fj_personas` on and at least 7 HiGHS threads, so that
+// the chain has an FJ slot on lane 6, that thread starts a second worker on
+// the same view once it is built: slot 6, lane 6 of the lane table, whose
+// first start is cuOpt's unit-commitment start (#406).  cuOpt runs that start
+// in its early CPU FJ, on the original model, before its scaling and Papilo
+// (`solve_mip_helper`); HiGHS's presolve scales the rows it reads
+// (`HPresolve::scaleMIP`), so the chain's lane 6 never recognises the family.
+// The slot has a budget of its own, the size of slot 0's, and offers into the
+// same sink.  Slot 0 stays plain FJ.  cuOpt's early FJ runs more lanes than
+// these two; only lane 6 is run here, for the one start that needs the
+// original model.
+//
 // Each improving point that passes HiGHS's own feasibility test on the
 // original model is logged from the worker when found (`objective ... found
 // at ...s`, #240).  Nothing else reaches the solve before `finish()`: that
 // includes the improving-solution callback, which `runSetup` fires.
 //
 // `finish()`, called on the solving thread right after presolve returns,
-// stops and joins the worker, books it as one `[Heur] name=early_fj` line,
+// stops and joins the workers, books them as one `[Heur] name=early_fj` line,
 // and hands the best point it logged to HiGHS's own original-space incumbent,
 // `HighsMipSolver::solution_`, when it is feasible on the original model and
 // beats what is there (a user's MIP start may be).  That is the slot a MIP

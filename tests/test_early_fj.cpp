@@ -3,6 +3,7 @@
 #include "mip/HighsMipSolver.h"
 #include "mip/HighsMipSolverData.h"
 #include "test_common.h"
+#include "test_models.h"
 #include "util/HighsCDouble.h"
 
 #include <algorithm>
@@ -77,14 +78,15 @@ struct Harness {
     std::unique_ptr<HighsMipSolver> mipsolver;
 
     // `edit` changes the model after it is read, before the MIP solver is
-    // built from it.
+    // built from it.  `threads` other than 1 needs a `ScopedThreadPin`
+    // around the harness.
     explicit Harness(bool maximise = false, bool capture_log = false,
-                     const std::function<void(Highs&)>& edit = {}) {
+                     const std::function<void(Highs&)>& edit = {}, int threads = 1) {
         // `HighsMipSolverData::init` reads `parallel::num_threads()`, as at
-        // every `build_bare_mipsolver` call site.  At one thread, the
+        // every `build_bare_mipsolver` call site.  At `threads`, the
         // `threads` option below: a solve later in the same process refuses
         // a scheduler of another width.
-        highs::parallel::initialize_scheduler(1);
+        highs::parallel::initialize_scheduler(threads);
         highs.setOptionValue("output_flag", capture_log);
         highs.setOptionValue("log_to_console", false);
         if (capture_log) {
@@ -102,7 +104,7 @@ struct Harness {
             REQUIRE(highs.setCallback(HighsCallbackFunctionType(log_cb), &log) == HighsStatus::kOk);
             REQUIRE(highs.startCallback(kCallbackLogging) == HighsStatus::kOk);
         }
-        require_option(highs, "threads", 1);
+        require_option(highs, "threads", threads);
         require_option(highs, "random_seed", 0);
         require_option(highs, "mip_heuristic_early_fj_effort", kEffort);
         REQUIRE(highs.readModel(instances_dir() + "/" + kInstance) == HighsStatus::kOk);
@@ -376,6 +378,55 @@ TEST_CASE("early FJ: a point is logged to the file when found, to a callback on 
         REQUIRE(objectives.back() == Catch::Approx(ms.solution_objective_));
     }
     std::filesystem::remove(log_file);
+}
+
+namespace {
+
+// The `[FjPersonas] slot=6 ` lines early FJ logs on the unit-commitment
+// model, run to its budget, with `personas` and at `threads`.
+std::vector<std::string> lane_slot_lines(bool personas, int threads) {
+    const std::filesystem::path log_file =
+        std::filesystem::temp_directory_path() /
+        ("mip_heuristics_early_fj_uc_" + std::to_string(std::random_device{}()) + ".log");
+    std::vector<std::string> found;
+    {
+        const ScopedThreadPin pin;
+        Harness harness(
+            /*maximise=*/false, /*capture_log=*/false,
+            [&](Highs& highs) {
+                REQUIRE(highs.passModel(test_models::unit_commitment()) == HighsStatus::kOk);
+                require_option(highs, "output_flag", true);
+                REQUIRE(highs.setOptionValue("log_file", log_file.string()) == HighsStatus::kOk);
+                require_option(highs, "log_dev_level", 3);
+                require_option(highs, "mip_heuristic_fj_personas", personas);
+            },
+            threads);
+        heuristics::EarlyFj early(*harness.mipsolver);
+        early.finish(true);
+        std::ifstream file(log_file);
+        std::string line;
+        while (std::getline(file, line)) {
+            if (line.starts_with("[FjPersonas] slot=6 ")) {
+                found.push_back(line);
+            }
+        }
+    }
+    std::filesystem::remove(log_file);
+    return found;
+}
+
+}  // namespace
+
+// #406: HiGHS's presolve scales the rows the unit-commitment start reads, so
+// early FJ runs lane 6 on the original model, where it recognises the family.
+TEST_CASE("early FJ: with personas at 7 threads, slot 6 keeps the unit-commitment start",
+          "[early-fj]") {
+    const std::vector<std::string> lines = lane_slot_lines(/*personas=*/true, /*threads=*/7);
+    REQUIRE(std::ranges::any_of(
+        lines, [](const std::string& line) { return line.contains(" unit_commitment=kept "); }));
+    // Opt-in: no lane slot without the option, nor without a chain slot 6.
+    CHECK(lane_slot_lines(/*personas=*/false, /*threads=*/7).empty());
+    CHECK(lane_slot_lines(/*personas=*/true, /*threads=*/6).empty());
 }
 
 TEST_CASE("early FJ: a found point is logged in the model's own sense", "[early-fj]") {
