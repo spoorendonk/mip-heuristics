@@ -1584,7 +1584,9 @@ BenchInput read_bench_input(const char* file = "gpu_fj_bench.txt") {
 }  // namespace
 
 // #325 (after #278): the grid climber, its tabu (#403) and its objective
-// mode (#416) each on and off, against one CPU `FjWorker`, by steps/s and
+// mode (#416) each on and off, and the objective mode with its moves and
+// escapes (#404's `objective_moves`, the #418 smoke), against one CPU
+// `FjWorker`, by steps/s and
 // upstream's effort/s, the unit both count, and by time to the first
 // feasible point and the best objective (or, without one, the fewest
 // violated rows) at the end.  Simon's decision on #315 dropped the old
@@ -1600,12 +1602,15 @@ TEST_CASE("gpu_fj: throughput and quality of the grid climber against a CPU FjWo
         const char* name;
         bool objective;
         bool tabu;
+        bool moves = false;  // `objective_moves`: lift, breakthrough and the escapes (#404)
     };
-    constexpr std::array<GridConfig, 4> kGridConfigs{
+    constexpr std::array<GridConfig, 6> kGridConfigs{
         {{.name = "grid", .objective = false, .tabu = false},
          {.name = "grid_tabu", .objective = false, .tabu = true},
          {.name = "grid_obj", .objective = true, .tabu = false},
-         {.name = "grid_obj_tabu", .objective = true, .tabu = true}}};
+         {.name = "grid_obj_tabu", .objective = true, .tabu = true},
+         {.name = "grid_obj_moves", .objective = true, .tabu = false, .moves = true},
+         {.name = "grid_obj_tabu_moves", .objective = true, .tabu = true, .moves = true}}};
     const BenchInput input = read_bench_input();
     const double seconds = input.seconds;
     std::string error;
@@ -1639,6 +1644,7 @@ TEST_CASE("gpu_fj: throughput and quality of the grid climber against a CPU FjWo
             gpu_fj::GridClimber::Options options;
             options.objective = c.objective;
             options.tabu = c.tabu;
+            options.objective_moves = c.moves;
             return options;
         };
         // One short untimed run of each configuration first, so a kernel the

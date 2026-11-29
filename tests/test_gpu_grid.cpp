@@ -1592,10 +1592,13 @@ Escape escape_breakthrough(const gpu_fj::GridModel::Arrays& a, const gpu_fj::Gri
 // independently of the kernel: the first finite side, the lower first, made
 // tight, rounded on an integer column down when `coeff * sign > 0` (`sign`
 // -1 for the lower side), else up; past a bound, the lower bound when
-// `coeff * sign > 0`, else the upper.
+// `coeff * sign > 0`, else the upper; none (NaN) for a free row.
 double satisfied_mtm(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d, double lhs,
                      double lo, double hi, double coeff, std::int32_t j, double x) {
     const bool lower = std::isfinite(lo);
+    if (!lower && !std::isfinite(hi)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
     const double sign = lower ? -1.0 : 1.0;
     const bool positive = coeff * sign > 0.0;
     double v = x + (((lower ? lo : hi) - lhs) / coeff);
@@ -1612,12 +1615,17 @@ double satisfied_mtm(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModel
 // Escape 3 from state `esc`: each objective column of a non-fixed range
 // takes the best (ties to the smaller value) of its satisfied rows' MTM
 // values, each row sampled as the device draws it (`GridDraw::kSatRow`),
-// then passes the strong tabu; the grid's best.  `sampled`/`skipped` count
-// the satisfied rows the draw took and left.
+// then passes the strong tabu; the grid's best.  `rows` counts what the
+// draw saw.
+struct SatRows {
+    std::int64_t sampled = 0;  // satisfied rows the draw took
+    std::int64_t skipped = 0;  // satisfied rows the draw left
+    std::int64_t free = 0;     // taken rows with no finite side, which give no value
+};
+
 Escape escape_satisfied(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,
                         const GridClimber::Options& o, const Memory& mem, std::uint64_t seed,
-                        std::uint64_t step, const GridClimber::State& esc, std::int64_t& sampled,
-                        std::int64_t& skipped) {
+                        std::uint64_t step, const GridClimber::State& esc, SatRows& rows) {
     const std::uint64_t draws = gpu_fj::grid_draw(seed, 0, step, gpu_fj::GridDraw::kSatRow);
     Escape best;
     for (std::int32_t j = 0; j < d.ncol; ++j) {
@@ -1635,10 +1643,13 @@ Escape escape_satisfied(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridMo
             }
             if (gpu_fj::grid_uniform(gpu_fj::grid_mix(draws ^ static_cast<std::uint64_t>(p))) >
                 chance) {
-                ++skipped;
+                ++rows.skipped;
                 continue;
             }
-            ++sampled;
+            ++rows.sampled;
+            if (!std::isfinite(a.cell_lower[p]) && !std::isfinite(a.cell_upper[p])) {
+                ++rows.free;
+            }
             const double v = satisfied_mtm(a, d, esc.lhs[r], a.cell_lower[p], a.cell_upper[p],
                                            a.col_value[p], j, esc.x[j]);
             const double delta = v - esc.x[j];
@@ -1677,7 +1688,8 @@ Escape escape_satisfied(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridMo
 // from the state before the step and the minimum's weights: escape 2's best (above a finite target)
 // matches the device's, and is the move iff strictly better than escape 1's; escape 3 runs only
 // when neither gave a move, its best matches, and is the move iff its base is positive.  Each
-// branch is seen, and the satisfied-row draw both takes and leaves rows.
+// branch is seen, and the satisfied-row draw both takes and leaves rows and
+// reaches free rows, which give no value.  A seed records no escape.
 TEST_CASE("gpu_fj: a grid climber's objective escapes follow escape 1 in cuOpt's order", "[gpu]") {
     constexpr std::uint64_t kSteps = 400;
     constexpr std::uint64_t kSeed = 3;
@@ -1687,11 +1699,10 @@ TEST_CASE("gpu_fj: a grid climber's objective escapes follow escape 1 in cuOpt's
     std::int64_t breakthrough_lost = 0;   // escape 2 had a move, escape 1's was not worse
     std::int64_t satisfied_taken = 0;     // escape 3 ran and moved
     std::int64_t satisfied_declined = 0;  // escape 3 ran without a positive move
-    std::int64_t sampled = 0;
-    std::int64_t skipped = 0;
+    SatRows rows;
     struct Case {
         const char* instance;
-        bool dense;  // unpresolved, with a costed column over every row
+        bool dense;  // unpresolved, with a costed column over every row, and free rows
     };
     for (const auto& [instance, dense] :
          {Case{"bell5.mps", false}, Case{"lseu.mps", false}, Case{"gesa2.mps", false},
@@ -1710,8 +1721,16 @@ TEST_CASE("gpu_fj: a grid climber's objective escapes follow escape 1 in cuOpt's
             }
             REQUIRE(highs.addCol(1.0, 0.0, 50.0, nrow, index.data(), value.data()) ==
                     HighsStatus::kOk);
-            REQUIRE(highs.changeColIntegrality(highs.getLp().num_col_ - 1,
-                                               HighsVarType::kInteger) == HighsStatus::kOk);
+            const HighsInt dense_col = highs.getLp().num_col_ - 1;
+            REQUIRE(highs.changeColIntegrality(dense_col, HighsVarType::kInteger) ==
+                    HighsStatus::kOk);
+            // Free rows, which the grid model keeps: a satisfied row with no
+            // side to make tight.
+            constexpr double kInf = std::numeric_limits<double>::infinity();
+            for (int r = 0; r < 10; ++r) {
+                const double one = 1.0;
+                REQUIRE(highs.addRow(-kInf, kInf, 1, &dense_col, &one) == HighsStatus::kOk);
+            }
             lp = highs.getLp();
         } else {
             REQUIRE(highs.presolve() == HighsStatus::kOk);
@@ -1745,6 +1764,12 @@ TEST_CASE("gpu_fj: a grid climber's objective escapes follow escape 1 in cuOpt's
             REQUIRE(climber->import_weights(0, w, error));
             GridClimber::State st;
             REQUIRE(climber->read_state(0, st, error));
+            // A seed leaves no escape recorded.
+            for (std::size_t e = 0; e < st.escape_base.size(); ++e) {
+                REQUIRE(st.escape_base[e] == kNoMove);
+                REQUIRE(st.escape_bonus[e] == kNoMove);
+            }
+            REQUIRE(st.escape_taken == 0);
             GridClimber::Stats before;
             REQUIRE(climber->stats(0, before, error));
             for (std::uint64_t step = 0; step < kSteps && !before.finished; ++step) {
@@ -1779,9 +1804,9 @@ TEST_CASE("gpu_fj: a grid climber's objective escapes follow escape 1 in cuOpt's
                         ++breakthrough_lost;
                     }
                     const bool runs = !first && second.col < 0;
-                    const Escape third = runs ? escape_satisfied(a, d, o, mem, kSeed, before.steps,
-                                                                 esc, sampled, skipped)
-                                              : Escape{};
+                    const Escape third =
+                        runs ? escape_satisfied(a, d, o, mem, kSeed, before.steps, esc, rows)
+                             : Escape{};
                     REQUIRE(now.escape_base[2] == third.score.base);
                     REQUIRE(now.escape_bonus[2] == third.score.bonus);
                     const bool moves = third.col >= 0 && third.score.base > 0;
@@ -1802,14 +1827,15 @@ TEST_CASE("gpu_fj: a grid climber's objective escapes follow escape 1 in cuOpt's
     }
     INFO("minima " << minima << ", breakthrough taken " << breakthrough_taken << ", lost "
                    << breakthrough_lost << ", satisfied taken " << satisfied_taken << ", declined "
-                   << satisfied_declined << ", rows sampled " << sampled << ", skipped "
-                   << skipped);
+                   << satisfied_declined << ", rows sampled " << rows.sampled << ", skipped "
+                   << rows.skipped << ", free " << rows.free);
     REQUIRE(breakthrough_taken > 0);
     REQUIRE(breakthrough_lost > 0);
     REQUIRE(satisfied_taken > 0);
     REQUIRE(satisfied_declined > 0);
-    REQUIRE(sampled > 0);
-    REQUIRE(skipped > 0);
+    REQUIRE(rows.sampled > 0);
+    REQUIRE(rows.skipped > 0);
+    REQUIRE(rows.free > 0);
 }
 
 // A launch replays the steps `run` takes, bit for bit (#320): the graph's

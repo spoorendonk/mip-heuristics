@@ -1705,10 +1705,14 @@ __global__ void __launch_bounds__(kThreads)
 // upper, cuOpt's objective-mode fallback read literally, which from a
 // satisfied row is the bound the move heads away from (a violated row's
 // MTM clamps, `mtm_value`, where the two agree).  Not finite when that
-// bound is infinite.
+// bound is infinite, nor for a free row (the grid model keeps them), which
+// has no side to make tight.
 __device__ double satisfied_mtm_value(const GridModelView& m, double lhs, double lo, double hi,
                                       double a, std::int32_t j, double x) {
     const bool lower = isfinite(lo);
+    if (!lower && !isfinite(hi)) {
+        return NAN;
+    }
     const double side = lower ? lo : hi;
     const bool positive = (a > 0.0) != lower;  // `a * sign > 0`
     double v = x + ((side - lhs) / a);
@@ -2091,6 +2095,10 @@ __global__ void reset_tally(Climbers c, std::int32_t k, bool keep) {
     t.escape_row = -1;
     t.last_col = -1;
     t.last_small = GridTabuStamps{}.small;
+    for (std::int32_t e = 0; e < 3; ++e) {
+        t.escape_base[e] = kNoScore;
+        t.escape_bonus[e] = kNoScore;
+    }
     c.tally[k] = t;
 }
 
