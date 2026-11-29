@@ -242,6 +242,18 @@ struct Memory {
 // Whether climber `climber` may move column `j` by `delta` at step `step`
 // under `how`: `GridTabuRule::admits` with the replay's memory, always
 // without `Options::tabu`.
+// `GridTabuRule::small`'s edges, which the replay shares with the device:
+// the range truncated, below 1 taken as 1, infinite never small.
+constexpr gpu_fj::GridTabuRule kHalf{3, 13, 0.5, 4};
+static_assert(!kHalf.small(1.0, 0.0, 2.9));   // range 2.9 taken as 2: 1 / 2 is not below 0.5
+static_assert(kHalf.small(1.0, 0.0, 3.0));    // 1 / 3
+static_assert(!kHalf.small(0.9, 0.0, 1.9));   // range 1.9 taken as 1: 0.9 / 1
+static_assert(kHalf.small(0.4, 0.0, 0.25));   // range below 1 taken as 1
+static_assert(!kHalf.small(0.6, 0.0, 0.25));  // 0.6 / 1
+static_assert(kHalf.small(-1.0, -1.5, 1.5));  // |delta| / 3
+static_assert(!kHalf.small(1e-9, 0.0, std::numeric_limits<double>::infinity()));
+static_assert(!kHalf.small(1e-9, -std::numeric_limits<double>::infinity(), 0.0));
+
 bool admits(const GridClimber::Options& o, const gpu_fj::GridModel::Arrays& a, const Memory& mem,
             gpu_fj::GridTabu how, std::uint64_t seed, std::int32_t climber, std::uint64_t step,
             std::int32_t j, double delta) {
@@ -929,6 +941,9 @@ TEST_CASE("gpu_fj: a grid climber's tabu move is never taken within its tenure",
         const gpu_fj::GridModelData d = host.data();
         GridClimber::Options options = never_finishing();
         options.tabu = true;
+        // Half the steps a random pick from the compacted list, so a tabu
+        // candidate the compaction let through would be taken soon.
+        options.random_pick_probability = 0.5;
         const gpu_fj::GridTabuRule rule = options.tabu_rule();
         const auto model = build_model(d, options);
         std::string error;

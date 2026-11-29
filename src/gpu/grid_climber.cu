@@ -300,12 +300,10 @@ __device__ GridTabuStamps stamps(const Climbers& c, std::int64_t k, std::int64_t
 }
 
 // Whether climber `k` may move column `j` by `delta` this step under `how`:
-// the one rule (`GridTabuRule::admits`), always true without the tabu.
+// the one rule (`GridTabuRule::admits`).  Callers test `ch.tabu` first, so
+// without the tabu no delta is loaded.
 __device__ bool admitted(const GridModelView& m, const Climbers& c, const Choice& ch,
                          std::int64_t k, std::int32_t j, double delta, GridTabu how) {
-    if (!ch.tabu) {
-        return true;
-    }
     return ch.rule.admits(how, c.seeds[k], static_cast<std::int32_t>(k),
                           static_cast<std::int64_t>(c.steps[k]), delta, m.col_lower[j],
                           m.col_upper[j], stamps(c, k, k * c.col_stride, j));
@@ -943,7 +941,8 @@ struct Admissible {
     __device__ bool operator()(std::int32_t j) const {
         const std::int64_t col = (k * c.col_stride) + j;
         return c.control->halt == 0 && c.tally[k].finished == 0 && c.cand_base[col] > 0 &&
-               admitted(m, c, ch, k, j, c.cand_value[col] - c.x[col], GridTabu::kStrong);
+               (!ch.tabu ||
+                admitted(m, c, ch, k, j, c.cand_value[col] - c.x[col], GridTabu::kStrong));
     }
 };
 
@@ -971,7 +970,8 @@ __global__ void __launch_bounds__(kThreads)
              i < scanned; i += static_cast<std::int64_t>(gridDim.x) * kThreads) {
             const std::int64_t at = offset + i < a ? offset + i : offset + i - a;
             const std::int32_t j = list[at];
-            if (!admitted(m, c, ch, k, j, c.cand_value[col + j] - c.x[col + j], GridTabu::kScan)) {
+            if (ch.tabu &&
+                !admitted(m, c, ch, k, j, c.cand_value[col + j] - c.x[col + j], GridTabu::kScan)) {
                 continue;
             }
             const Key key{c.cand_base[col + j], c.cand_bonus[col + j], j};
