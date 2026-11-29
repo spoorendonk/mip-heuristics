@@ -630,6 +630,37 @@ TEST_CASE("Scylla run_until_stopped: steps without the solver and stops on the f
     }
 }
 
+// The cut rows borrow the columns of the view the setup was built over
+// (#415), so a run over another view, even one of the same model and size,
+// returns at once rather than round on the other view's arrays.
+TEST_CASE("Scylla run_until_stopped: cut rows over another view return 0",
+          "[heuristic][scylla][until_stopped][cut]") {
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    REQUIRE(highs.setOptionValue("mip_heuristic_scylla_objective_cut", true) == HighsStatus::kOk);
+    HighsCallback cb(&highs);
+    auto mipsolver = build_bare_mipsolver(highs, cb, "egout.mps");
+    const HighsLp model = *mipsolver->model_;
+    const core_test::Setup s(model, highs.getOptions().log_options);
+    const core_test::Setup other(model, highs.getOptions().log_options);
+    REQUIRE(other.problem.ncol == s.problem.ncol);
+
+    constexpr size_t kAttemptCap = size_t{1} << 18;
+    const HighsInt cap = scylla::until_stopped_pdlp_iter_cap(kAttemptCap, s.problem.nnz);
+    auto built = scylla::build_setup(*mipsolver, s.problem, s.exec, cap, /*num_pdlps=*/1);
+    REQUIRE(built.has_value());
+    REQUIRE(built->cut_rows != nullptr);
+    CHECK(built->cut_rows->built_over(s.problem));
+    CHECK_FALSE(built->cut_rows->built_over(other.problem));
+
+    core_test::BestSink sink(*other.problem.integrality, 0);
+    CHECK(scylla::run_until_stopped(*built, other.problem,
+                                    make_until_stopped_budget(kAttemptCap, /*patience=*/0),
+                                    other.exec, /*worker=*/0, RestartSource{}, sink) == 0);
+    CHECK_FALSE(sink.found);
+}
+
 TEST_CASE("Scylla run_until_stopped: the source's point is the first projection's target (#411)",
           "[heuristic][scylla][until_stopped]") {
     // Two points that no single rounding could both be: each must reach the
@@ -1856,11 +1887,13 @@ TEST_CASE("Objective cut: a rounding under the cut never violates it", "[scylla]
             with_cut->set_cut_level_for_test(level);
             const HeuristicResult p = plain->round_for_test(a.solution, kBudget);
             const HeuristicResult q = with_cut->round_for_test(a.solution, kBudget);
-            if (p.found_feasible && cut_activity(p.solution) > level + problem.feastol) {
+            if (p.found_feasible && cut_activity(p.solution) > level) {
                 ++excluded_without_cut;
             }
             if (q.found_feasible) {
-                CHECK(cut_activity(q.solution) <= level + problem.feastol);
+                // The row sits `feastol` below the level, so FPR's own
+                // tolerance never lets the level itself through.
+                CHECK(cut_activity(q.solution) <= level);
                 CHECK(q.objective == Catch::Approx(problem.objective(q.solution)));
             }
         }

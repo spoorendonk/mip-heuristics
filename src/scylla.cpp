@@ -227,8 +227,11 @@ size_t run_until_stopped(const Setup& setup, const ProblemView& problem,
     // The caller guarantees that `setup` and `problem` come from one model;
     // this catches only the mismatches that would index out of bounds: a
     // setup over another column count (say, one kept across a restart's
-    // re-presolve), or one with too few var orders.
-    if (pdlp.num_col() != problem.ncol || std::cmp_less(setup.var_orders.size(), kNumFprConfigs)) {
+    // re-presolve), or one with too few var orders.  The cut rows borrow
+    // the columns of the view they were built over, so they must be
+    // `problem`'s own (#415).
+    if (pdlp.num_col() != problem.ncol || std::cmp_less(setup.var_orders.size(), kNumFprConfigs) ||
+        (setup.cut_rows != nullptr && !setup.cut_rows->built_over(problem))) {
         return 0;
     }
     struct SlotState {

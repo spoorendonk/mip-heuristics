@@ -44,37 +44,45 @@ ObjectiveCutRows::ObjectiveCutRows(const ProblemView& problem) : view(problem) {
     const HighsInt nrow = problem.nrow;
     const auto& cost = *problem.col_cost;
     const HighsInt nnz = (*problem.ar_start)[nrow];
-    ar_start.assign(problem.ar_start->begin(), problem.ar_start->begin() + nrow + 1);
-    ar_index.assign(problem.ar_index->begin(), problem.ar_index->begin() + nnz);
-    ar_value.assign(problem.ar_value->begin(), problem.ar_value->begin() + nnz);
-    uplocks = *problem.uplocks;
-    downlocks = *problem.downlocks;
+    ProblemStorage& s = storage;
+    s.ar_start.assign(problem.ar_start->begin(), problem.ar_start->begin() + nrow + 1);
+    s.ar_index.assign(problem.ar_index->begin(), problem.ar_index->begin() + nnz);
+    s.ar_value.assign(problem.ar_value->begin(), problem.ar_value->begin() + nnz);
+    s.uplocks = *problem.uplocks;
+    s.downlocks = *problem.downlocks;
     for (HighsInt j = 0; j < ncol; ++j) {
         if (cost[j] != 0.0) {
-            ar_index.push_back(j);
-            ar_value.push_back(cost[j]);
-            ++(cost[j] > 0.0 ? uplocks : downlocks)[j];
+            s.ar_index.push_back(j);
+            s.ar_value.push_back(cost[j]);
+            ++(cost[j] > 0.0 ? s.uplocks : s.downlocks)[j];
         }
     }
-    ar_start.push_back(static_cast<HighsInt>(ar_index.size()));
-    csc = build_csc(ncol, nrow + 1, ar_start, ar_index, ar_value);
-    row_lower.assign(problem.row_lower->begin(), problem.row_lower->begin() + nrow);
-    row_lower.push_back(-kHighsInf);
-    row_upper.assign(problem.row_upper->begin(), problem.row_upper->begin() + nrow);
-    row_upper.push_back(kHighsInf);
+    s.ar_start.push_back(static_cast<HighsInt>(s.ar_index.size()));
+    s.csc = build_csc(ncol, nrow + 1, s.ar_start, s.ar_index, s.ar_value);
+    s.row_lower.assign(problem.row_lower->begin(), problem.row_lower->begin() + nrow);
+    s.row_lower.push_back(-kHighsInf);
+    s.row_upper.assign(problem.row_upper->begin(), problem.row_upper->begin() + nrow);
+    s.row_upper.push_back(kHighsInf);
 
-    // The rounding reads no incumbent.
+    // The rounding reads no incumbent and no model.
+    view.model = nullptr;
     view.incumbent.clear();
-    view.row_lower = &row_lower;
-    view.row_upper = &row_upper;
-    view.ar_start = &ar_start;
-    view.ar_index = &ar_index;
-    view.ar_value = &ar_value;
-    view.csc = &csc;
-    view.uplocks = &uplocks;
-    view.downlocks = &downlocks;
+    view.row_lower = &s.row_lower;
+    view.row_upper = &s.row_upper;
+    view.ar_start = &s.ar_start;
+    view.ar_index = &s.ar_index;
+    view.ar_value = &s.ar_value;
+    view.csc = &s.csc;
+    view.uplocks = &s.uplocks;
+    view.downlocks = &s.downlocks;
     view.nrow = nrow + 1;
-    view.nnz = ar_index.size();
+    view.nnz = s.ar_index.size();
+}
+
+bool ObjectiveCutRows::built_over(const ProblemView& problem) const {
+    return view.ncol == problem.ncol && view.nrow == problem.nrow + 1 &&
+           view.col_cost == problem.col_cost && view.col_lower == problem.col_lower &&
+           view.col_upper == problem.col_upper && view.integrality == problem.integrality;
 }
 
 ScyllaWorker::ScyllaWorker(bool cuopt, const ProblemView& problem, const ExecutionContext& exec,
@@ -176,9 +184,9 @@ ScyllaWorker::ScyllaWorker(bool cuopt, const ProblemView& problem, const Executi
     var_order_ = &var_orders[fpr_config_index_];
 
     if (cut_rows != nullptr) {
-        assert(cut_rows->view.ncol == ncol_ && cut_rows->view.nrow == nrow_ + 1);
+        assert(cut_rows->built_over(problem));
         cut_view_ = cut_rows->view;
-        cut_row_upper_ = cut_rows->row_upper;
+        cut_row_upper_ = cut_rows->storage.row_upper;
         cut_view_.row_upper = &cut_row_upper_;
     }
 }
@@ -511,12 +519,15 @@ HeuristicResult ScyllaWorker::round_x_bar(const std::vector<double>& x_bar, size
     // The objective cut (#415): with a finite level the rounding's
     // constraint set carries it, so a rounding FPR calls feasible (its
     // closing re-check, and `greedy_1opt` after it, run over every row of
-    // the view) meets the cut within `feastol`, and one the cut excludes
-    // comes back failed, which the pump advances on as any failed rounding.
+    // the view) meets the cut, and one the cut excludes comes back failed,
+    // which the pump advances on as any failed rounding.  The row sits
+    // `feastol` below the level, as FJ's cutoff does (`run_cuopt_fj`): FPR
+    // takes a row as met within `feastol`, which near a zero objective is
+    // wider than the cut's margin and would admit the incumbent's own value.
     // At `+inf` the model's view, so the draws are as without the cut.
     const ProblemView* view = &problem_;
     if (cut_level_ < kHighsInf && !cut_row_upper_.empty()) {
-        cut_row_upper_.back() = cut_level_;
+        cut_row_upper_.back() = cut_level_ - problem_.feastol;
         view = &cut_view_;
     }
     return fpr_attempt(*view, exec_.deadline, cfg, rng_, 0);

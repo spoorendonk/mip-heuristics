@@ -89,8 +89,9 @@ inline constexpr int kNumFprConfigs = static_cast<int>(std::size(kFprConfigs));
 // any row with only an upper bound).  The row is free here; a worker rounds on
 // a copy of `view` whose `row_upper` is its own, the last entry at the round's
 // level (`ScyllaWorker::round_x_bar`).  Built once per setup on the dispatching
-// thread and read-only after.  `view` points at these members, so this neither
-// copies nor moves, and at `problem`'s other pointees, which must outlive it.
+// thread and read-only after.  `view` is for the rounding only: it names no
+// model, points its rows and locks at `storage`, so this neither copies nor
+// moves, and its columns at `problem`'s, which must outlive it.
 struct ObjectiveCutRows {
     explicit ObjectiveCutRows(const ProblemView& problem);
     ObjectiveCutRows(const ObjectiveCutRows&) = delete;
@@ -99,14 +100,13 @@ struct ObjectiveCutRows {
     ObjectiveCutRows& operator=(ObjectiveCutRows&&) = delete;
     ~ObjectiveCutRows() = default;
 
-    std::vector<HighsInt> ar_start;
-    std::vector<HighsInt> ar_index;
-    std::vector<double> ar_value;
-    CscMatrix csc;
-    std::vector<double> row_lower;
-    std::vector<double> row_upper;
-    std::vector<HighsInt> uplocks;
-    std::vector<HighsInt> downlocks;
+    // Whether `view` was built over `problem`: its columns are `problem`'s
+    // and its rows are `problem`'s plus the cut.
+    [[nodiscard]] bool built_over(const ProblemView& problem) const;
+
+    // The rows, the matrix both ways and the locks; the column fields stay
+    // empty.
+    ProblemStorage storage;
     ProblemView view;
 };
 
