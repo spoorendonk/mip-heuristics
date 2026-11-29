@@ -25,6 +25,8 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <catch2/reporters/catch_reporter_event_listener.hpp>
+#include <catch2/reporters/catch_reporter_registrars.hpp>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -49,6 +51,29 @@
 using namespace core_test;
 using gpu_test::kInstances;
 using gpu_test::read;
+
+#ifdef MIP_HEURISTICS_HAS_GPU_FJ
+namespace {
+
+// Waits, after every case of the binary, for a CUDA context creation the
+// case started (#424), as a solve's `EarlyFj` destructor does (#289).  A
+// case that calls `fj::race` outside `HighsMipSolver::run` (`run_presolve`
+// on a bare solver, say) starts the creation and nothing of the solve waits
+// for it.  Left in flight at exit, it runs into the CUDA runtime's teardown:
+// #424's case passed and then aborted in glibc (`e != ESRCH || !robust`),
+// read as the creation locking a mutex in memory the teardown had released
+// (the driver makes no robust mutex).  The creation is slowest beside a
+// `[gpu]` case, as under `ctest -j`.
+class GpuWarmupJoin : public Catch::EventListenerBase {
+public:
+    using Catch::EventListenerBase::EventListenerBase;
+    void testCaseEnded(const Catch::TestCaseStats& /*stats*/) override { fj::wait_gpu_warmup(); }
+};
+
+}  // namespace
+
+CATCH_REGISTER_LISTENER(GpuWarmupJoin)
+#endif
 
 TEST_CASE("gpu_fj: the host model expands rows as FjWorker does", "[gpu_fj]") {
     for (const char* instance : kInstances) {
@@ -1081,7 +1106,6 @@ TEST_CASE("fj_race: a race no climber stepped in reports zero GPU steps", "[gpu]
     budget.fj_gpu = true;
     BestSink sink(*p.integrality, 0);
     const DispatchOutcome outcome = fj::race(p, budget, s.exec, sink);
-    fj::wait_gpu_warmup();
     // An absent count reads as 1, so only a reported zero passes.
     REQUIRE(outcome.gpu_steps.value_or(1) == 0);
 }
@@ -1137,7 +1161,6 @@ TEST_CASE("fj_race: a GPU find reaches on_accept on a thread with an executor", 
     budget.fj_gpu = true;
     GpuReleaseSink sink(*s.problem.integrality, static_cast<int>(s.exec.num_workers), stop);
     const DispatchOutcome outcome = fj::race(s.problem, budget, s.exec, sink);
-    fj::wait_gpu_warmup();
     REQUIRE(outcome.gpu_steps.value_or(0) > 0);
     REQUIRE(sink.released.load() > 0);
     REQUIRE(sink.without_executor.load() == 0);
