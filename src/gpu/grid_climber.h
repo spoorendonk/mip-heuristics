@@ -12,8 +12,9 @@
 // (`request_stop` writes mapped host memory, `set_target_objective` a host
 // value the next `launch` sends).
 //
-// **Partly built (#318's parts, #393-#395, #320).**  Feasibility mode only:
-// `create` refuses `objective = true` with `kGridNoObjective`.  `seed`
+// **Partly built (#318's parts, #393-#395, #320, #416).**  Feasibility mode,
+// and the objective mode's score and weights (`Options::objective`, off by
+// default); its lift and breakthrough moves and escapes are #417 and #418.  `seed`
 // builds a climber's state (LHS, violated set, every candidate); a step
 // selects, applies, refreshes the related columns, handles a local minimum
 // (weight bumps, smoothing, escape move), with cuOpt's tabu when
@@ -22,7 +23,7 @@
 // load-balanced (#322, `Options::load_balance`).  `launch` replays a CUDA
 // graph of `steps_per_replay` steps and `poll` tracks it; `run` takes the
 // same steps blocking, for tests.  A climber finishes at its first
-// feasible point or past `minima_for_exit` minima; `read_best` and `stats`
+// feasible point (feasibility mode) or past `minima_for_exit` minima; `read_best` and `stats`
 // read the result, `read_state` the state, for tests, and the weights
 // export and import.  No run reaches it yet: `mip_heuristic_fj_gpu_grid`
 // is registered but read by nothing.
@@ -72,11 +73,6 @@ namespace gpu_fj {
 // reciprocals per column-wise cell, the binary and integer masks, and the
 // related-variable table when it fits.
 class GridModel;
-
-// `create`'s error for `objective = true`, until the objective's moves land
-// (#404).
-inline constexpr const char* kGridNoObjective =
-    "grid climber: only feasibility mode (objective = false) is implemented";
 
 // The climber's random draws are counter-based: a step's draw is a pure
 // function of (seed, climber, step, which draw), so it does not depend on
@@ -262,9 +258,17 @@ public:
         // A climber is finished once it passes this many local minima
         // without improving its best; the race then seeds it again.
         std::int64_t minima_for_exit = 7000;
-        // Whether the objective enters the score; off is cuOpt's
-        // `feasibility_run`.
-        bool objective = true;
+        // Whether the objective enters the score (#416): the objective
+        // weight, raised at a local minimum with no row violated and lowered
+        // by a smoothing at a point not below the target, scores each move by
+        // its objective change and by whether it takes the point below the
+        // target; an MTM value past a bound snaps to the bound it heads for;
+        // a feasible point does not finish the climber.  Off is cuOpt's
+        // `feasibility_run`, the feasibility-only switch: the objective
+        // weight held at 0, the climber finished at its first feasible
+        // point.  Off by default, unlike cuOpt, until a measurement turns it
+        // on.
+        bool objective = false;
         // Whether candidates are refreshed load-balanced (#322): each
         // candidate's column cut into 32-cell slices, a warp's work item
         // each, the flips and the MTM values scored on two streams, rather
@@ -336,8 +340,9 @@ public:
     // its scoring, breakthrough moves and smoothing read one quantity and
     // `Stats::improvements` counts points that beat everything known.
     // Beyond cuOpt, whose FJ aims only below its own best minus 1e-4.
-    // +inf means none.  Every climber takes it at the next `launch`; a
-    // launch in flight keeps the one it started with.
+    // +inf means none.  Every climber takes it at the next `launch`, and a
+    // `seed` scores against it; a launch in flight keeps the one it started
+    // with.
     void set_target_objective(double objective);
 
     // Starts every climber on up to `max_steps` more steps and returns at
@@ -419,7 +424,7 @@ public:
         // point included: an infeasible run's quality (#325).  The max
         // before the first `seed`, so it never reads as feasible.
         std::int64_t min_violated_rows = std::numeric_limits<std::int64_t>::max();
-        // At its first feasible point (feasibility mode), whether or not
+        // At its first feasible point (feasibility mode only), whether or not
         // that point was an improvement, or past `minima_for_exit` minima
         // without one: every later step skips it, the periodic LHS
         // recompute included, until its next `seed`.  False after a `seed`.
@@ -441,9 +446,10 @@ public:
         std::int32_t objective = 0;
     };
     // Not while a launch runs.  `export_weights` takes a climber seeded or
-    // imported into, and gives objective weight 0.  `import_weights` takes
-    // one entry per model row in each vector, the values at least 0, and an
-    // objective weight of 0 until the objective mode lands (#404); it
+    // imported into, and gives its objective weight (0 in feasibility mode).
+    // `import_weights` takes one entry per model row in each vector, the
+    // values at least 0, and an objective weight at least 0, which must be
+    // 0 in feasibility mode; it
     // rescores a seeded climber's candidates, and a later `seed` with
     // `keep_weights` keeps what it set.
     [[nodiscard]] bool export_weights(std::int32_t climber, Weights& out, std::string& error) const;
@@ -458,11 +464,19 @@ public:
     // (a local minimum's escape move's; -1 for no move, for a finished
     // climber's step, and after a `seed`); the move memory, kept whether or
     // not `Options::tabu` reads it: per column the steps it last moved up
-    // and down, and the climber's last small move (`GridTabuStamps`).  Not
-    // while a launch runs.
+    // and down, and the climber's last small move (`GridTabuStamps`); the
+    // objective as the climber keeps it (`objective`), the objective
+    // weight, and the target the next step weighs moves against (the best
+    // known minus 1e-4).  A candidate's score holds the objective's base
+    // share but not its bonus for crossing the target, which the scan and
+    // the escape add from the objective as it then is.  Not while a launch
+    // runs.
     struct State {
         static constexpr std::int64_t kNoMove = std::numeric_limits<std::int64_t>::min();
         std::int32_t last_move = -1;
+        double objective = 0.0;
+        std::int32_t objective_weight = 0;
+        double target = std::numeric_limits<double>::infinity();
         std::vector<std::int64_t> tabu_up, tabu_down;
         std::int64_t last_small = -1;
         std::vector<double> x, cand_value;
