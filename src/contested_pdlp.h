@@ -36,6 +36,14 @@ class HighsMipSolver;
 // one worker is inside the PDLP solve, without breaking the one-
 // solve-in-flight invariant (cuPDLP GPU state safety).
 //
+// One instance per worker (`mip_heuristic_scylla_pdlp_per_worker`, #410):
+// in a CPU PDLP build `scylla::run` may build one instance per worker
+// instead.  Each instance then has one caller, its `try_lock` never fails
+// and it publishes snapshots nobody reads, at one LP copy and iterate per
+// worker.  cuPDLP-C's CPU path is single-threaded and keeps no global
+// state, so separate instances solve side by side.  A GPU PDLP build keeps
+// the shared instance.
+//
 // Lifetime invariant: the wrapped LP is built once from
 // `mipsolver.mipdata_->AR*` at construction time via
 // `pump::build_lp_relaxation`.  The LP rows / constraint matrix are

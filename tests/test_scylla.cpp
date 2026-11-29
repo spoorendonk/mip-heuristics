@@ -108,6 +108,83 @@ TEST_CASE("Scylla overlap trace line: fresh count emitted (#76)", "[heuristic][s
     (void)stale;          // Best-effort — see comment above.
 }
 
+// ── One PDLP per worker (#410, `mip_heuristic_scylla_pdlp_per_worker`) ──
+namespace {
+struct ScyllaRun {
+    double obj = 0.0;
+    // The `[ScyllaOverlap]` line, whole.
+    std::string overlap;
+    // `heur=scylla effort=<N>` of each `[Sequential]` line, with the
+    // wall-clock tail dropped (as `run_seeded` in test_execution_modes.cpp).
+    std::string effort_trace;
+};
+
+ScyllaRun run_scylla(int threads, bool per_worker) {
+    ScyllaRun res;
+    const ScopedThreadPin pin;
+    const auto lines = solve_capturing_log(
+        "flugpl.mps",
+        [&](Highs& h) {
+            require_option(h, "threads", threads);
+            require_option(h, "random_seed", 7);
+            require_option(h, "log_dev_level", 3);
+            select_heuristics(h, "scylla");
+            enable_scylla(h);
+            require_option(h, "mip_heuristic_scylla_pdlp_per_worker", per_worker);
+        },
+        [&](Highs& h) {
+            REQUIRE(h.getInfoValue("objective_function_value", res.obj) == HighsStatus::kOk);
+        });
+    for (const auto& line : lines) {
+        if (line.contains("[ScyllaOverlap] ")) {
+            res.overlap = line;
+        }
+        const auto heur = line.find("heur=scylla ");
+        if (line.contains("[Sequential] ") && heur != std::string::npos) {
+            const auto wall = line.find(" wall_ms=", heur);
+            res.effort_trace +=
+                line.substr(heur, wall == std::string::npos ? std::string::npos : wall - heur);
+            res.effort_trace += ";";
+        }
+    }
+    return res;
+}
+}  // namespace
+
+#ifndef CUPDLP_GPU
+// With an instance of its own no worker's `try_lock` can lose, so no round
+// is stale whatever the timing: the mechanism, not a race outcome.  The
+// `pdlps` field shows the instances were built, which `stale=0` alone does
+// not: a small model's shared run may see no contention either.
+TEST_CASE("Scylla per-worker PDLP: every round is fresh (#410)", "[heuristic][scylla][overlap]") {
+    const std::regex re(R"(\[ScyllaOverlap\] fresh=(\d+) stale=(\d+) ratio=[0-9.]+ pdlps=(\d+))");
+    std::smatch match;
+
+    const ScyllaRun own = run_scylla(4, /*per_worker=*/true);
+    REQUIRE(std::regex_search(own.overlap, match, re));
+    CHECK(std::stoull(match[1].str()) >= 1);
+    CHECK(std::stoull(match[2].str()) == 0);
+    CHECK(std::stoull(match[3].str()) >= 2);
+
+    const ScyllaRun shared = run_scylla(4, /*per_worker=*/false);
+    REQUIRE(std::regex_search(shared.overlap, match, re));
+    CHECK(std::stoull(match[3].str()) == 1);
+}
+
+// At `threads=1` there is one worker either way, so the option builds the
+// same one instance and charges the same effort: the run is the shared run.
+TEST_CASE("Scylla per-worker PDLP: threads=1 matches the shared instance (#410)",
+          "[heuristic][scylla][mode-matrix]") {
+    const ScyllaRun shared = run_scylla(1, /*per_worker=*/false);
+    const ScyllaRun own = run_scylla(1, /*per_worker=*/true);
+    REQUIRE_FALSE(shared.effort_trace.empty());
+    REQUIRE_FALSE(shared.overlap.empty());
+    CHECK(own.obj == shared.obj);
+    CHECK(own.overlap == shared.overlap);
+    CHECK(own.effort_trace == shared.effort_trace);
+}
+#endif
+
 // ── Cycle-history ring buffer (#126) ──
 // `pump::record_cycle_entry` is the slot rule of Algorithm 1.1 line 13
 // (Mexi, Besancon, Pokutta et al., *Scylla*).  It used to write
@@ -396,7 +473,7 @@ TEST_CASE("Scylla: the pump advances on a failed FPR rounding (#155)",
     ScyllaWorker worker(*mipsolver, problem, exec, pdlp, sink, var_orders,
                         /*total_budget=*/kBudget,
                         /*stale_budget=*/std::numeric_limits<size_t>::max(),
-                        /*seed=*/7, /*worker_idx=*/0, /*num_workers=*/1, WorkerTrace{0, 0});
+                        /*seed=*/7, /*worker_idx=*/0, /*pdlp_sharers=*/1, WorkerTrace{0, 0});
     static_cast<void>(worker.run_attempt(kBudget));
 
     // Two fresh solves is the premise; without them there is nothing to
@@ -702,7 +779,7 @@ int drive_cuopt_alpha_chain(const char* inst, int worker_idx) {
     constexpr size_t kBudget = size_t{1} << 20;
     ScyllaWorker worker(*mipsolver, problem, exec, pdlp, sink, var_orders, kBudget,
                         std::numeric_limits<size_t>::max(), /*seed=*/7, worker_idx,
-                        /*num_workers=*/1, WorkerTrace{0, 0});
+                        /*pdlp_sharers=*/1, WorkerTrace{0, 0});
     CHECK(worker.cuopt_alpha_for_test() == pump::cuopt::kAlphaInit);
     const double a1 = pump::cuopt::kAlphaInit * pump::cuopt::kAlphaDecay;
     int resets_after_first = 0;
@@ -793,7 +870,7 @@ TEST_CASE("cuOpt cycles: the worker's detectors, perturbation and restarts",
     }
     ScyllaWorker worker(*mipsolver, problem, exec, pdlp, sink, var_orders, size_t{1} << 20,
                         std::numeric_limits<size_t>::max(), /*seed=*/7, 0,
-                        /*num_workers=*/1, WorkerTrace{0, 0});
+                        /*pdlp_sharers=*/1, WorkerTrace{0, 0});
     const std::vector<double> x_bar = {0.5, 0.5};  // L1 distance 1 to any 0/1 point
     const auto round = [&](std::vector<double> x_hat, bool improved = false) {
         worker.handle_cuopt_cycles(x_hat, x_bar, improved, kNoCap);
@@ -898,7 +975,7 @@ TEST_CASE("cuOpt cycles: a cycle reaches the FJ escape before perturbing",
     }
     ScyllaWorker worker(*mipsolver, problem, exec, pdlp, sink, var_orders, size_t{1} << 20,
                         std::numeric_limits<size_t>::max(), /*seed=*/7, 0,
-                        /*num_workers=*/1, WorkerTrace{0, 0});
+                        /*pdlp_sharers=*/1, WorkerTrace{0, 0});
     const std::vector<double> x_bar = {0.5, 0.5};
     std::vector<double> x_hat = {0.0, 0.0};
     CHECK(worker.handle_cuopt_cycles(x_hat, x_bar, false, kNoCap).effort == 0);
@@ -942,7 +1019,7 @@ TEST_CASE("cuOpt pump: a failed rounding reaches FJ once its credit is due",
     }
     ScyllaWorker worker(*mipsolver, problem, exec, pdlp, sink, var_orders, size_t{1} << 24,
                         std::numeric_limits<size_t>::max(), /*seed=*/7, 0,
-                        /*num_workers=*/1, WorkerTrace{0, 0});
+                        /*pdlp_sharers=*/1, WorkerTrace{0, 0});
     // A round worth just under one FJ period at the ratio: credit only.
     const auto share = [](size_t e) {
         return static_cast<size_t>(pump::cuopt::kFailedRoundingFjRatio * static_cast<double>(e));
@@ -1031,7 +1108,7 @@ TEST_CASE("cuOpt pump: one reset FJ escapes as fresh ones do", "[scylla][cuopt][
             return std::make_unique<ScyllaWorker>(
                 *mipsolver, problem, exec, pdlp, sink, var_orders, size_t{1} << 26,
                 std::numeric_limits<size_t>::max(),
-                /*seed=*/7, 0, /*num_workers=*/1, WorkerTrace{0, 0});
+                /*seed=*/7, 0, /*pdlp_sharers=*/1, WorkerTrace{0, 0});
         };
         auto kept = make_worker(kept_sink);
         auto fresh = make_worker(fresh_sink);

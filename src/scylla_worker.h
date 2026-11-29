@@ -104,7 +104,7 @@ public:
     ScyllaWorker(HighsMipSolver& mipsolver, const ProblemView& problem,
                  const ExecutionContext& exec, ContestedPdlp& pdlp, SolutionSink& sink,
                  const std::vector<std::vector<HighsInt>>& var_orders, size_t total_budget,
-                 size_t stale_budget, uint32_t seed, int worker_idx, int num_workers,
+                 size_t stale_budget, uint32_t seed, int worker_idx, int pdlp_sharers,
                  WorkerTrace trace, std::atomic<uint64_t>* improvement_gen = nullptr);
     ~ScyllaWorker();
 
@@ -251,10 +251,12 @@ private:
     // Trace-only slot identity; see `WorkerTrace` in worker_base.h.
     const WorkerTrace trace_;
 
-    // Number of concurrent ScyllaWorkers sharing the contested PDLP; used
-    // to amortize per-iteration effort so each worker charges its fair
-    // share of the (serialized) PDLP work rather than the full cost.
-    int num_workers_ = 1;
+    // Number of concurrent ScyllaWorkers sharing this worker's PDLP: the
+    // dispatch's worker count with the shared instance, 1 with one instance
+    // per worker (`mip_heuristic_scylla_pdlp_per_worker`, #410).  Used to
+    // amortize per-iteration effort so each worker charges its fair share of
+    // the (serialized) PDLP work rather than the full cost.
+    int pdlp_sharers_ = 1;
 
     int pdlp_stall_count_ = 0;
 

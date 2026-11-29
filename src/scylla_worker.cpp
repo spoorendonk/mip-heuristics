@@ -45,14 +45,14 @@ ScyllaWorker::ScyllaWorker(HighsMipSolver& mipsolver, const ProblemView& problem
                            const ExecutionContext& exec, ContestedPdlp& pdlp, SolutionSink& sink,
                            const std::vector<std::vector<HighsInt>>& var_orders,
                            size_t total_budget, size_t stale_budget, uint32_t seed, int worker_idx,
-                           int num_workers, WorkerTrace trace,
+                           int pdlp_sharers, WorkerTrace trace,
                            std::atomic<uint64_t>* improvement_gen)
     : mipsolver_(mipsolver),
       problem_(problem),
       exec_(exec),
       pdlp_(pdlp),
       sink_(sink),
-      num_workers_(std::max(num_workers, 1)),
+      pdlp_sharers_(std::max(pdlp_sharers, 1)),
       epsilon_(pump::kEpsilonInit),
       rng_(seed),
       fpr_config_index_(select_fpr_config(worker_idx, seed)),
@@ -534,15 +534,16 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
         //    actual aggregate work and stops on time.
         //  - Per-worker counters (base_.total_effort,
         //  base_.effort_since_improvement)
-        //    get the amortized cost (÷ num_workers) so each worker's
+        //    get the amortized cost (÷ pdlp_sharers) so each worker's
         //    staleness threshold reflects its fair share of the serialized
-        //    PDLP pipeline rather than the full cost.
+        //    PDLP pipeline rather than the full cost.  With a PDLP of its
+        //    own (#410) the worker is its only sharer and is charged in full.
         //
         // Stale rounds contribute zero PDLP effort (no iters were run)
         // but the downstream FPR attempt still consumes effort and is
         // charged below.
         size_t actual_effort = static_cast<size_t>(iters_this_round) * nnz_lp_;
-        size_t local_effort = actual_effort / static_cast<size_t>(num_workers_);
+        size_t local_effort = actual_effort / static_cast<size_t>(pdlp_sharers_);
         base_.total_effort += local_effort;
         base_.effort_since_improvement += local_effort;
         attempt.effort += actual_effort;

@@ -41,7 +41,9 @@ namespace scylla {
 // `ContestedPdlp`.  Each worker owns its own warm-start, α_K decay,
 // cycle history, RNG, and static FPR rounding strategy
 // (`kFprConfigs[w % kNumFprConfigs]`).  Only one PDLP solve is in
-// flight at a time, so cuPDLP GPU state is never contended.
+// flight at a time, so cuPDLP GPU state is never contended.  With
+// `mip_heuristic_scylla_pdlp_per_worker` (#410) a CPU PDLP build gives
+// each worker an instance of its own instead.
 //
 // Workers run continuously (`run_opportunistic_loop`) with per-worker
 // self-termination; a retired chain is rebuilt in place with a fresh

@@ -2,6 +2,7 @@
 
 #include "contested_pdlp.h"
 #include "fpr_var_order.h"
+#include "HConfig.h"  // CUPDLP_GPU
 #include "heuristic_common.h"
 #include "heuristic_context.h"
 #include "highs_context.h"
@@ -67,10 +68,11 @@ bool precompute_config_var_orders(HighsMipSolver& mipsolver, const Deadline& dea
 // acceptance signal.  Sum per-worker fresh / stale counters before
 // the workers are destroyed so operators running with log_dev_level=3
 // can see whether the stale-snapshot path actually kept peer workers
-// busy during a held mutex.
+// busy during a held mutex.  `pdlps` is how many PDLP instances the
+// workers ran on: 1 shared, or one each (#410).
 void log_overlap_ratio(const HighsLogOptions& log_options,
                        const std::vector<std::unique_ptr<ScyllaWorker>>& workers,
-                       std::uint64_t extra_fresh, std::uint64_t extra_stale) {
+                       std::uint64_t extra_fresh, std::uint64_t extra_stale, int pdlps) {
     std::uint64_t fresh = extra_fresh;
     std::uint64_t stale = extra_stale;
     for (const auto& w : workers) {
@@ -85,9 +87,10 @@ void log_overlap_ratio(const HighsLogOptions& log_options,
     // `kVerbose` matches the existing `[Sequential]` lines emitted from
     // `EffortLedger::book` (src/effort_ledger.cpp); operators setting
     // `log_dev_level=3` expect to see this alongside them.
-    highsLogDev(
-        log_options, HighsLogType::kVerbose, "[ScyllaOverlap] fresh=%llu stale=%llu ratio=%.3f\n",
-        static_cast<unsigned long long>(fresh), static_cast<unsigned long long>(stale), ratio);
+    highsLogDev(log_options, HighsLogType::kVerbose,
+                "[ScyllaOverlap] fresh=%llu stale=%llu ratio=%.3f pdlps=%d\n",
+                static_cast<unsigned long long>(fresh), static_cast<unsigned long long>(stale),
+                ratio, pdlps);
 }
 
 HighsInt compute_pdlp_iter_cap(size_t max_effort, size_t nnz_lp) {
@@ -107,17 +110,43 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
     }
 
     const HighsInt pdlp_iter_cap = compute_pdlp_iter_cap(budget.total, problem.nnz);
-    // `mip_heuristic_scylla_cuopt_pump` (#290): the cuOpt-style projection,
-    // whose exact L1 distance needs the auxiliary columns built here.
-    ContestedPdlp pdlp(mipsolver, pdlp_iter_cap,
-                       mipsolver.options_mip_->mip_heuristic_scylla_cuopt_pump);
-    // A plain zero, not an abandoned setup: the shared LP copy failed to
-    // build, which is a Scylla-specific declination and not the clock
-    // cutting a dispatch short.  Only the deadline bail below reports one
-    // (issue #119).
-    if (!pdlp.initialized()) {
-        return {};
+    const int n = static_cast<int>(exec.num_workers);
+    // `mip_heuristic_scylla_pdlp_per_worker` (#410): one PDLP per worker, so
+    // no worker waits on the mutex or rounds a peer's snapshot.  CPU PDLP
+    // builds only: cuPDLP-C's CPU path is single-threaded and keeps no
+    // global state, so its instances run side by side, while several GPU
+    // instances would contend for the one device the FJ race may hold (#311).
+#ifdef CUPDLP_GPU
+    const int num_pdlps = 1;
+#else
+    const int num_pdlps = mipsolver.options_mip_->mip_heuristic_scylla_pdlp_per_worker ? n : 1;
+#endif
+    // Each worker's effort split: how many workers share its instance.
+    const int pdlp_sharers = num_pdlps == 1 ? n : 1;
+    // Built here, on the dispatching thread, as the shared instance always
+    // was: the LP copy reads `model_` and `mipdata`.  `mip_heuristic_scylla_
+    // cuopt_pump` (#290): the cuOpt-style projection, whose exact L1 distance
+    // needs the auxiliary columns built with the copy.
+    std::vector<std::unique_ptr<ContestedPdlp>> pdlps;
+    pdlps.reserve(static_cast<size_t>(num_pdlps));
+    for (int i = 0; i < num_pdlps; ++i) {
+        // Each further copy is another unbounded, effort-independent setup,
+        // so it is deadline-gated as the var orders below are (#117, #119).
+        if (i > 0 && exec.past_deadline()) {
+            return DispatchOutcome::abandoned();
+        }
+        pdlps.push_back(std::make_unique<ContestedPdlp>(
+            mipsolver, pdlp_iter_cap, mipsolver.options_mip_->mip_heuristic_scylla_cuopt_pump));
+        // A plain zero, not an abandoned setup: an LP copy failed to build,
+        // which is a Scylla-specific declination and not the clock cutting a
+        // dispatch short.  Only the deadline bails report one (issue #119).
+        if (!pdlps.back()->initialized()) {
+            return {};
+        }
     }
+    const auto pdlp_of = [&](int worker_idx) -> ContestedPdlp& {
+        return *pdlps[num_pdlps == 1 ? 0 : static_cast<size_t>(worker_idx)];
+    };
 
     std::atomic<uint64_t> improvement_gen{0};
 
@@ -142,17 +171,22 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
 
     // Pre-construct workers outside the parallel region so MakeState
     // can hand them back by index without racing on std::make_unique.
-    const int n = static_cast<int>(exec.num_workers);
     std::vector<std::unique_ptr<ScyllaWorker>> workers;
     workers.reserve(exec.num_workers);
     for (int w = 0; w < n; ++w) {
         uint32_t seed = exec.worker_seed(w);
-        // `budget.stale`, not `budget.worker_stale`: a Scylla worker's own
-        // counter is charged the amortised (÷N) PDLP cost, which is where
-        // its share of the pool is already taken (issue #111).
+        // `budget.stale`, not `budget.worker_stale`: with the shared PDLP a
+        // Scylla worker's own counter is charged the amortised (÷N) PDLP
+        // cost, which is where its share of the pool is already taken
+        // (issue #111).  With a PDLP per worker (#410) the counter is
+        // charged in full and the ceiling stays the dispatch's: a recorded
+        // reading, since #111 only priced the shared instance.  A worker
+        // then retires after the dispatch's patience in unproductive PDLP
+        // effort of its own, where dividing the ceiling by N as well would
+        // retire a chain after about one pump round.
         workers.push_back(std::make_unique<ScyllaWorker>(
-            mipsolver, problem, exec, pdlp, sink, var_orders, budget.total, budget.stale, seed, w,
-            n, WorkerTrace{w, 0}, &improvement_gen));
+            mipsolver, problem, exec, pdlp_of(w), sink, var_orders, budget.total, budget.stale,
+            seed, w, pdlp_sharers, WorkerTrace{w, 0}, &improvement_gen));
     }
 
     struct ScyllaOppState {
@@ -189,12 +223,14 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
                 state.trace.effort_base = worker->traced_effort();
                 // Rebuild stale worker with a fresh seed so the runner
                 // doesn't lose parallelism over time (mirrors the fpr_lp
-                // path).  `pdlp` is shared, so warm-start etc. are
-                // reinitialized from scratch but the underlying LP stays.
+                // path).  The slot's PDLP (shared or its own) stays, so
+                // warm-start etc. are reinitialized from scratch but the
+                // underlying LP stays.
                 auto new_seed = static_cast<uint32_t>(rng());
                 auto fresh = std::make_unique<ScyllaWorker>(
-                    mipsolver, problem, exec, pdlp, sink, var_orders, budget.total, budget.stale,
-                    new_seed, state.worker_idx, n, state.trace, &improvement_gen);
+                    mipsolver, problem, exec, pdlp_of(state.worker_idx), sink, var_orders,
+                    budget.total, budget.stale, new_seed, state.worker_idx, pdlp_sharers,
+                    state.trace, &improvement_gen);
                 // The pump's FJ model stays with the slot (#323).
                 fresh->take_fj(*worker);
                 worker = std::move(fresh);
@@ -211,7 +247,7 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
 
     log_overlap_ratio(mipsolver.options_mip_->log_options, workers,
                       retired_fresh.load(std::memory_order_relaxed),
-                      retired_stale.load(std::memory_order_relaxed));
+                      retired_stale.load(std::memory_order_relaxed), num_pdlps);
     return outcome;
 }
 

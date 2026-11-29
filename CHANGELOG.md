@@ -7,6 +7,12 @@ linked from each entry.
 
 ### Added
 
+- **`mip_heuristic_scylla_pdlp_per_worker`** (bool, default `false`; #410,
+  part of #338): in a CPU PDLP build, each Scylla worker gets a PDLP of its
+  own instead of sharing one behind a mutex, so no worker rounds a peer's
+  stale LP point. It costs one LP copy per worker. A GPU PDLP build ignores
+  it. A default run is unchanged.
+
 - **FJ's lane 5 tries cuOpt's p-median start** (#396, part of #373): with
   `mip_heuristic_fj_personas` on, lane 5's first worker recognises a
   p-median or p-center model (epigraph or chain form) and runs a

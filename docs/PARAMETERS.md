@@ -999,6 +999,28 @@ Three things to carry forward.
 
 ---
 
+### `mip_heuristic_scylla_pdlp_per_worker` — one PDLP per Scylla worker
+
+- **File**: `third_party/highs_patch/apply_patch.cmake`
+- **Default**: `false`. It is not measured yet; the before/after timing is
+  #410's.
+- **Meaning**: Read by `scylla::run`, so it does nothing unless
+  `mip_heuristic_scylla_effort` is above zero. On, each worker gets its own
+  `ContestedPdlp`, built on the dispatching thread with the rest of the
+  setup. No worker then waits on another's solve or rounds a peer's
+  snapshot, and its own counters are charged its PDLP effort in full rather
+  than `÷ N`. Each instance holds its own copy of the LP and its iterates.
+  At `threads=1` there is one worker either way, so on and off run the same
+  draws. A build with the GPU PDLP (`CUPDLP_GPU`) ignores the option and
+  keeps one shared instance.
+- **Recorded reading**: the stall ceiling stays the dispatch's
+  `budget.stale` (#111), so a worker with its own instance retires after
+  that much unproductive PDLP effort of its own: N times fewer rounds than
+  under the shared `÷ N` charge. Dividing the ceiling by N as well would
+  retire a chain after about one pump round.
+
+---
+
 ### `kAlphaInit` / `kAlphaDecay` — cuOpt projection's objective weight
 
 - **File**: `src/pump_common.h` (namespace `pump::cuopt`)
@@ -4373,7 +4395,7 @@ The custom patch-added options, all registered in `apply_patch.cmake`:
 - FJ's switches: `mip_heuristic_fj_personas`, `mip_heuristic_fj_lp_persona`
   (read by `fpr_lp`), `mip_heuristic_fj_exchange`, `mip_heuristic_fj_gpu`,
   `mip_heuristic_fj_gpu_grid` (not yet functional);
-- `mip_heuristic_scylla_cuopt_pump`;
+- `mip_heuristic_scylla_cuopt_pump` and `mip_heuristic_scylla_pdlp_per_worker`;
 - `mip_heuristic_presolve_only` and `mip_heuristic_skip_submip_chain`.
 
 Every one defaults to what a default run did before it existed, except the
