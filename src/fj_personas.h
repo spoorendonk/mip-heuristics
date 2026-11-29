@@ -107,6 +107,9 @@ enum class FjPersona : uint8_t {
     kAmbiguousLock,
     // Lane 15: the completion, then cuOpt's `apply_ordinal_midpoint_start`.
     kOrdinalMidpoint,
+    // Lane 5 (#396): cuOpt's `apply_pmedian_start`, before the network
+    // start, a no-op on a model it does not recognise.
+    kPmedian,
 };
 
 // cuOpt's `start_nnz_limit`: no start persona on a larger model.
@@ -208,6 +211,28 @@ inline constexpr size_t kNetworkLaneShareDen = 10;
 // (`network_rng`).
 inline constexpr uint64_t kNetworkStream = 3;
 
+// cuOpt's `breakthrough_move_epsilon`, as its `try_commit_start` reads it: a
+// start after one a lane already kept is kept only if its objective is below
+// the kept one's by more than this (the p-median and network starts, #396).
+inline constexpr double kStartCommitGain = 1e-4;
+
+// The p-median start (#396; cuOpt's literals in `cpu/starts/pmedian.cpp`):
+// at most `kPmedianMaxEntries` client-facility pairs; a client's costs one
+// weight times its distances, to `kPmedianWeightTolerance` relative; a swap
+// taken only for a gain above `kPmedianSwapGain`.
+inline constexpr int64_t kPmedianMaxEntries = int64_t{1} << 20;
+inline constexpr double kPmedianWeightTolerance = 1e-10;
+inline constexpr double kPmedianSwapGain = 1e-8;
+// The p-median start's cap, standing in for cuOpt's `min(0.5 s, 0.1 × the
+// lane's time left)`: `kPmedianEffortCap` units, about 0.5 s at the
+// precedence start's 4e8 a second, or `1 / kPmedianLaneShareDen` of what
+// the worker's effort has left, whichever is less (`pmedian_effort_cap`).
+inline constexpr size_t kPmedianEffortCap = 200'000'000;
+inline constexpr size_t kPmedianLaneShareDen = 10;
+// The p-median start's restarts are this stream of the slot's seed
+// (`pmedian_rng`).
+inline constexpr uint64_t kPmedianStream = 4;
+
 // cuOpt's lane count.  cuOpt runs at most 16 lanes and numbers no lane past
 // 15; FJ here may have more slots, and they wrap to lane `slot % 16`, so
 // slots 0, 16, … are all lane 0, vanilla FJ.
@@ -224,7 +249,8 @@ constexpr size_t lane_of(size_t slot) {
 // last on its worker, #370), covering then the completion then covering on
 // lane 11, then the affine start (#371, on its worker), ambiguous lock then
 // covering then the completion on lane 12, the completion then the ordinal
-// midpoint on lane 15, and the affine start alone on lanes 2 and 4.  Lane
+// midpoint on lane 15, the p-median start on lane 5 (#396, on its worker,
+// before the network start), and the affine start alone on lanes 2 and 4.  Lane
 // 4's construction case runs only without an LP start, and cuOpt's lane 4
 // always sets one (a no-op there: its lanes carry no LP, #377), so its only
 // start is the affine one; lane 12 shares that case and sets none.  Lane 10
@@ -238,6 +264,7 @@ inline constexpr std::array<FjPersona, kLanePeriod> kLanePersonas = [] {
     lanes[2] = FjPersona::kAffine;
     lanes[3] = FjPersona::kCovering;
     lanes[4] = FjPersona::kAffine;
+    lanes[5] = FjPersona::kPmedian;
     lanes[8] = FjPersona::kPrecedence;
     lanes[9] = FjPersona::kCompletion;
     lanes[10] = FjPersona::kCovering;
@@ -725,13 +752,37 @@ Rng network_rng(uint32_t seed);
 // tree from the sources (else the root) to every node with positive demand
 // or a required parent; nodes are reparented to cut the tree's cost; and
 // the tree's flow, each tree arc open, is kept only within the domains with
-// no row violated.  It stops at `network_effort_cap` or the deadline.  A
+// no row violated and an objective below `beat - kStartCommitGain` (`beat`
+// the objective of a point a start before it kept).  It stops at
+// `network_effort_cap` or the deadline.  A
 // kept tree fills `basis`, when given (#384): every arc; the parent arcs in
 // the tree; each node's arcs, inert and forbidden ones left out; and as
 // closed arcs, the non-tree ones of those with both ends in one tree
 // component, in arc order.
 bool fixed_charge_network_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
-                                StartBudget& budget, FjNetworkBasis* basis = nullptr);
+                                StartBudget& budget, FjNetworkBasis* basis = nullptr,
+                                double beat = std::numeric_limits<double>::infinity());
+// The p-median start's cap for `budget` (#396): `kPmedianEffortCap`, or
+// `budget.lane_left() / kPmedianLaneShareDen`, whichever is less.
+size_t pmedian_effort_cap(const StartBudget& budget);
+// The p-median start's restarts for the slot seeded `seed`.
+Rng pmedian_rng(uint32_t seed);
+// cuOpt's `apply_pmedian_start` (#396), which ignores `x` and either
+// replaces it or leaves it.  It recognises, counting binaries on the view's
+// bounds, a p-median model in one of two forms:
+// - epigraph: every column binary but one continuous hub of positive cost;
+//   `sum x = 1` per client, one `sum y = K` over the facilities, `x - y <= 0`
+//   per assignment, `d x - c h <= 0` bounding the hub, each client's costs
+//   one weight times its distances;
+// - chain: one equality `sum y = W - K` closing facilities, and every other
+//   row `a + b - z <= 1`, each client's facilities a chain of continuous
+//   columns.
+// It then runs random restarts (`rng`), each a best-swap descent over the
+// `K`-subsets of open facilities, until `pmedian_effort_cap`, and keeps the
+// best set's point only within the domains, with no row violated, and with
+// an objective below `beat - kStartCommitGain`.  The deadline keeps nothing.
+bool pmedian_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
+                   StartBudget& budget, double beat = std::numeric_limits<double>::infinity());
 // cuOpt's `check_variable_feasibility`: every column of `x` within its
 // bounds and every integer column integral, to `feastol`.
 bool within_domains(const ProblemView& problem, const std::vector<double>& x, StartBudget& budget);

@@ -1526,6 +1526,9 @@ FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot) {
         case FjPersona::kCoveringCompletion:
         case FjPersona::kAmbiguousLock:
         case FjPersona::kOrdinalMidpoint:
+        // The p-median start's own gates (cuOpt's) make it a no-op on a
+        // model it does not recognise.
+        case FjPersona::kPmedian:
             return persona;
     }
     return FjPersona::kSeeded;
@@ -1671,9 +1674,10 @@ void apply_construction_steps(FjPersona persona, const ProblemView& problem,
     }
     budget.charge(static_cast<size_t>(problem.ncol));
     switch (persona) {
-        // The affine start runs after the switch.
+        // The affine and p-median starts run after the switch.
         case FjPersona::kSeeded:
         case FjPersona::kAffine:
+        case FjPersona::kPmedian:
             break;
         case FjPersona::kCovering:
             greedy_covering_start(problem, start, budget);
@@ -1753,17 +1757,26 @@ void apply_persona(FjPersona persona, bool network, const ProblemView& problem,
         lane = with_domains(problem, *domains);
     }
     const ProblemView& searched = lane ? *lane : problem;
+    // cuOpt's lane 5 runs its p-median start before the network start, which
+    // then has to beat the point it keeps (`try_commit_start`).
+    double kept = kHighsInf;
+    if (persona == FjPersona::kPmedian) {
+        Rng rng = pmedian_rng(seed);
+        if (pmedian_start(searched, rng, start, budget)) {
+            kept = searched.objective(start);
+        }
+    }
     // The network start ignores the start it is given, so a seeded lane's
     // is left as it came unless the network start keeps its point (lane 8,
     // whose precedence start runs first, skips it).
     bool kept_tree = false;
     if (network) {
         Rng rng = network_rng(seed);
-        kept_tree = fixed_charge_network_start(searched, rng, start, budget, basis);
+        kept_tree = fixed_charge_network_start(searched, rng, start, budget, basis, kept);
     }
-    // cuOpt's lanes 2, 4 and 11 run the affine start last; a kept tree sets
+    // cuOpt's lanes 2, 4 and 11 run the affine start last; a kept point sets
     // cuOpt's `feasible_found`, which the affine start returns on.
-    if (!kept_tree &&
+    if (!kept_tree && kept == kHighsInf &&
         (persona == FjPersona::kAffine ||
          (persona == FjPersona::kCoveringCompletion && affine_start_applies(structure)))) {
         Rng rng = affine_rng(seed);

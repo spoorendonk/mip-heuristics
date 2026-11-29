@@ -2622,14 +2622,44 @@ cuts the tree's cost by more than `kNetworkReparentGain`, sweep after
 sweep. The tree's flow, its arcs open, replaces the start only within the
 domains with no row violated, and a kept tree skips the lane's affine
 start, which in cuOpt returns once a start is feasible
-(`feasible_found`). **Reading taken**: cuOpt's commit also
-refuses a point no better than a start the lane already committed
-(`try_commit_start`); only its p-median start, not ported, commits before
-this one, so nothing here has to beat one, and a seeded lane's start is
-replaced or left as it came. It reads the model's integrality, where
+(`feasible_found`). As in cuOpt's commit (`try_commit_start`), a tree
+after a point the lane already kept, lane 5's p-median start, replaces it
+only if its objective is lower by more than `kStartCommitGain`; a seeded
+lane's start is replaced or left as it came. It reads the model's integrality, where
 cuOpt's climber first promotes implied integers, which can fail a flow
 column's capacity row there. On a propagating lane it reads the
 propagated domains (#386).
+
+The p-median start (#396; cuOpt's `apply_pmedian_start`, `pmedian_start`
+in `src/fj_pmedian_start.cpp`) is lane 5's persona (`FjPersona::kPmedian`).
+It runs before the network start, and a lane that keeps a point runs none.
+It recognises a p-median or p-center model, else leaves the start alone.
+Binaries are counted on the view's bounds, as cuOpt counts them on its
+climber's. The model comes in one of two forms:
+- **Epigraph**: every column binary but one continuous hub; one `sum x = 1`
+  row per client, one `sum y = K` row, `x - y <= 0` per assignment, and
+  `d x - c h <= 0` bounding the hub. A client's costs must be one weight
+  times its distances, to `kPmedianWeightTolerance`.
+- **Chain**: one equality closing `W - K` facilities, and every other row
+  `a + b - z <= 1`, each client's facilities a chain of continuous columns.
+
+Either form needs at least two clients and two open facilities, and at
+most `kPmedianMaxEntries` client-facility pairs. The search runs random
+restarts until its cap (`pmedian_effort_cap`), each a best-swap descent
+from a random `K`-subset, a swap taken for a gain above
+`kPmedianSwapGain`. The best set's point replaces the start only within
+the domains with no row violated, as `try_commit_start` does. A kept
+point skips the lane's affine start and sets the objective the network
+start must beat.
+
+**Reading taken**: the chain form's cost table charges a client served at
+position `p` of its chain the weights of its first `p` chain columns, one
+more than the model's recurrence sets to 1 there. It is kept as written:
+the table only ranks open sets, and the committed point is built from the
+recurrence. The restarts shuffle with an `Rng` of the slot's seed and
+`kPmedianStream`, not cuOpt's PCG. The commit reads `feastol` where
+cuOpt's tests the bounds exactly and the rows to its absolute tolerance.
+Sums are plain where cuOpt's are compensated.
 
 Bound propagation (#386; cuOpt's `apply_bound_propagation`,
 `bound_propagation`) runs on lanes 2, 4, 6, 8, 12 and 14
@@ -2753,8 +2783,9 @@ iterations, where cuOpt reads a clock; it reads `feastol` for its
 violated-row count and its bound and integrality check where cuOpt reads
 its row and variable tolerances; its exchange draws are an `Rng` of the
 slot's seed and `kAffineStream`, not cuOpt's PCG; and it follows no
-unit-commitment or p-median start, which cuOpt's worker may run before it
-and which are not ported; it follows the network start (#383). Bound
+unit-commitment start, which cuOpt's worker may run before it and which is
+not ported; it follows the network start (#383). The p-median start
+(#396) runs on lane 5, which has no affine start. Bound
 propagation
 reads `feastol` where cuOpt reads its integrality tolerance, to round a
 limit, and its absolute tolerance, for the commit threshold, as
@@ -2783,7 +2814,8 @@ lets it propagate.
 - **Default**: covering on lanes 3 and 10; exact-k (then covering), then
   the precedence start, on lane 8; the completion on lanes 1 and 9; covering, completion, covering on
   lane 11; ambiguous lock, covering, completion on lane 12; completion,
-  ordinal midpoint on lane 15; seeded elsewhere
+  ordinal midpoint on lane 15; the affine start on lanes 2 and 4; the
+  p-median start on lane 5 (#396); seeded elsewhere
 - **Meaning**: each lane's start persona, cuOpt's
   `apply_lane_diversification` start switch over the starts this repo has
   (`lane_persona` narrows the covering and exact-k lanes to what the rows
@@ -3015,6 +3047,47 @@ lets it propagate.
 - **Meaning**: the network start's jitter is an `Rng` of the slot's seed
   in this stream (`network_rng`), apart from the affine start's
   (`kAffineStream`) and the ambiguous-lock coins.
+
+### `kStartCommitGain`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1e-4`
+- **Meaning**: cuOpt's `breakthrough_move_epsilon`, as its
+  `try_commit_start` reads it (#396). A start after one that the lane
+  already kept replaces that point only if its objective is lower by more
+  than this. Today that is the network start after lane 5's p-median start.
+
+### `kPmedianMaxEntries`, `kPmedianWeightTolerance`, `kPmedianSwapGain`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1 << 20`, `1e-10`, `1e-8`
+- **Meaning**: cuOpt's literals in `apply_pmedian_start` (#396). A
+  recognised model has at most `kPmedianMaxEntries` client-facility pairs.
+  An epigraph client's cost-to-distance ratios agree to
+  `kPmedianWeightTolerance` times the larger of 1 and the first ratio. The
+  descent takes a swap only for a gain above `kPmedianSwapGain`.
+
+### `kPmedianEffortCap`, `kPmedianLaneShareDen`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `200'000'000`, `10`
+- **Meaning**: the p-median start's cap (`pmedian_effort_cap`), in effort
+  units of its own charge, in place of cuOpt's `min(0.5 s, 0.1 × the lane's
+  time left)`. The cap is `kPmedianEffortCap` or `1 / kPmedianLaneShareDen`
+  of what the worker's effort has left, whichever is less. **Reading
+  taken**: as for `kNetworkEffortCap`, 0.5 s at 4e8 units a second. The
+  search runs until the cap, as cuOpt's `while (!expired())` does, and the
+  start then keeps the best set. The cap is read at each restart, each
+  descent step and each facility a swap removes. At the deadline nothing
+  is kept.
+
+### `kPmedianStream`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `4`
+- **Meaning**: the p-median start's restarts shuffle with an `Rng` of the
+  slot's seed in this stream (`pmedian_rng`), apart from the network
+  start's (`kNetworkStream`).
 
 ### `kBoundPropRounds`
 

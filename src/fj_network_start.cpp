@@ -16,12 +16,12 @@
 //   lone continuous column with integral bounds in an integral equality),
 //   so a flow column fixed integral by a leaf's node row fails cuOpt's
 //   capacity-row test and the network goes uncertified there, not here.
-// - It reads the model's bounds, not a lane's propagated ones (#374), and
+// - It reads the view it is given, a propagating lane's domains (#386), and
 //   `feastol` for the final check, where cuOpt reads its absolute tolerance;
 //   the tree cost is a plain sum where cuOpt's is compensated.
-// - cuOpt's commit also refuses a point no better than a start a lane has
-//   already committed (`try_commit_start`); only its p-median start, not
-//   ported, commits before this one, so nothing here has to beat one.
+// - cuOpt's commit also refuses a point no better than a start the lane has
+//   already committed (`try_commit_start`); that start's objective comes in
+//   as `beat` (lane 5's p-median start, #396).
 
 #include "fj_personas.h"
 #include "heuristic_common.h"
@@ -111,7 +111,7 @@ public:
     }
     bool build_tree(Rng& rng);
     bool reparent();
-    bool commit(std::vector<double>& x);
+    bool commit(std::vector<double>& x, double beat);
     void fill_basis(FjNetworkBasis& basis);
 
 private:
@@ -633,8 +633,9 @@ bool NetworkStart::reparent_node(size_t v, const ArcLists& incoming, double& bes
 }
 
 // Each tree arc open with its subtree's flow, every other arc shut: kept
-// only within the domains and with no row violated.
-bool NetworkStart::commit(std::vector<double>& x) {
+// only within the domains, with no row violated, and below `beat` by more
+// than `kStartCommitGain`.
+bool NetworkStart::commit(std::vector<double>& x, double beat) {
     for (size_t v = 0; v < demand_.size(); ++v) {
         if (parent_[v] >= 0) {
             const NetworkArc& arc = arcs_[static_cast<size_t>(parent_[v])];
@@ -643,7 +644,7 @@ bool NetworkStart::commit(std::vector<double>& x) {
         }
     }
     if (!within_domains(p_, x_, budget_) || count_violated_rows(p_, x_, budget_) != 0 ||
-        budget_.expired()) {
+        budget_.expired() || p_.objective(x_) >= beat - kStartCommitGain) {
         return false;
     }
     x = std::move(x_);
@@ -745,13 +746,13 @@ Rng network_rng(uint32_t seed) {
 }
 
 bool fixed_charge_network_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
-                                StartBudget& budget, FjNetworkBasis* basis) {
+                                StartBudget& budget, FjNetworkBasis* basis, double beat) {
     const size_t cap = network_effort_cap(budget);
     if (cap == 0 || budget.charge(0)) {
         return false;
     }
     NetworkStart start(problem, budget, cap);
-    if (!(start.certify() && start.build_tree(rng) && start.reparent() && start.commit(x))) {
+    if (!(start.certify() && start.build_tree(rng) && start.reparent() && start.commit(x, beat))) {
         return false;
     }
     if (basis != nullptr) {

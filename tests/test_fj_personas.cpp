@@ -13,8 +13,11 @@
 #include "structure.h"
 #include "test_paths.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -421,12 +424,13 @@ std::vector<FjPersona> lane_personas(const RowStructure& structure, size_t nnz) 
 }
 
 // What `lane_personas` gives when every lane in `lanes` takes `persona`,
-// the completion lanes (#369) take theirs, which need no structure, and
-// every other is seeded.
+// the completion lanes (#369) and lane 5's p-median start (#396) take
+// theirs, which need no structure, and every other is seeded.
 std::vector<FjPersona> on_lanes(std::initializer_list<std::pair<size_t, FjPersona>> lanes) {
     std::vector<FjPersona> out(2 * kLanePeriod, FjPersona::kSeeded);
-    const std::array<std::pair<size_t, FjPersona>, 5> completion = {{
+    const std::array<std::pair<size_t, FjPersona>, 6> completion = {{
         {1, FjPersona::kCompletion},
+        {5, FjPersona::kPmedian},
         {9, FjPersona::kCompletion},
         {11, FjPersona::kCoveringCompletion},
         {12, FjPersona::kAmbiguousLock},
@@ -1594,7 +1598,7 @@ TEST_CASE("personas: every lane but 0 and 8 tries the network start, and not on 
     }
     // A kept tree skips the affine start, as cuOpt's `feasible_found` does:
     // lane 2 spends its clamp of the bound start and the network start,
-    // seeded lane 5 the network start alone.
+    // seeded lane 7 the network start alone.
     const auto lane_effort = [&](size_t slot) {
         std::vector<double> start;
         StartBudget budget(s.exec, 1'000'000);
@@ -1603,8 +1607,8 @@ TEST_CASE("personas: every lane but 0 and 8 tries the network start, and not on 
         return budget.effort();
     };
     REQUIRE(lane_persona(structure, s.problem.nnz, 2) == FjPersona::kAffine);
-    REQUIRE(lane_persona(structure, s.problem.nnz, 5) == FjPersona::kSeeded);
-    CHECK(lane_effort(2) == lane_effort(5) + static_cast<size_t>(s.problem.ncol));
+    REQUIRE(lane_persona(structure, s.problem.nnz, 7) == FjPersona::kSeeded);
+    CHECK(lane_effort(2) == lane_effort(7) + static_cast<size_t>(s.problem.ncol));
     // A point kept (lane 5 is odd) starts as it came; one dropped (lane 6)
     // gets the tree.
     const std::vector<double> point(7, 0.0);
@@ -1616,7 +1620,7 @@ TEST_CASE("personas: every lane but 0 and 8 tries the network start, and not on 
 
 TEST_CASE("personas: a seeded lane's slot plans the structure its network start reads",
           "[core][fj_personas]") {
-    // Lane 5 has no persona, so only its network start asks `fj`'s lane
+    // Lane 7 has no persona, so only its network start asks `fj`'s lane
     // plan for the structure pass; one slot, on the caller's thread.
     const HighsLp lp = fixed_charge_network();
     Highs highs;
@@ -1627,8 +1631,8 @@ TEST_CASE("personas: a seeded lane's slot plans the structure its network start 
     budget.fj_personas = true;
     StartLog log;
     SolutionSink sink(*s.problem.integrality, 0);
-    REQUIRE(fj::run_until_stopped(s.problem, budget, s.exec, 5, RestartSource{}, sink) > 0);
-    CHECK(log.first(5) == kNetworkTree);
+    REQUIRE(fj::run_until_stopped(s.problem, budget, s.exec, 7, RestartSource{}, sink) > 0);
+    CHECK(log.first(7) == kNetworkTree);
 }
 
 namespace {
@@ -1813,4 +1817,239 @@ TEST_CASE("personas: fj::run propagates only the lanes' slots, and only with the
         CHECK(first_start(2, personas ? std::vector<double>{3, 2, 10} : model_upper) ==
               (personas ? std::vector<double>{0, 0, 5} : optimum));
     }
+}
+
+namespace {
+
+// Facilities at 0, 1, 2 and 3 on a line, clients at 0.5, 1.25 and 2.75 of
+// weights 1, 2 and 1, two facilities open, a hub of cost 1 bounding the
+// longest distance served: the epigraph form, columns y_j (j), x_gj
+// (4 + 4 g + j) and the hub (16).
+constexpr std::array kFacilityAt = {0.0, 1.0, 2.0, 3.0};
+constexpr std::array kClientAt = {0.5, 1.25, 2.75};
+constexpr std::array kClientWeight = {1.0, 2.0, 1.0};
+constexpr HighsInt kHub = 16;
+
+double distance(size_t g, size_t j) {
+    return std::abs(kClientAt[g] - kFacilityAt[j]);
+}
+
+HighsInt assignment(size_t g, size_t j) {
+    return static_cast<HighsInt>(4 + (4 * g) + j);
+}
+
+HighsLp pmedian_epigraph(double open = 2) {
+    std::vector<Row> rows;
+    for (size_t g = 0; g < 3; ++g) {
+        Row assign{1, 1, {}};
+        for (size_t j = 0; j < 4; ++j) {
+            assign.entries.push_back({assignment(g, j), 1});
+        }
+        rows.push_back(assign);
+    }
+    rows.push_back({open, open, {{0, 1}, {1, 1}, {2, 1}, {3, 1}}});
+    for (size_t g = 0; g < 3; ++g) {
+        for (size_t j = 0; j < 4; ++j) {
+            rows.push_back(
+                {-kHighsInf, 0, {{assignment(g, j), 1}, {static_cast<HighsInt>(j), -1}}});
+            rows.push_back({-kHighsInf, 0, {{assignment(g, j), distance(g, j)}, {kHub, -1}}});
+        }
+    }
+    rows.push_back({-kHighsInf, 0, {{kHub, -1}}});
+    std::vector<HighsVarType> integrality(17, HighsVarType::kInteger);
+    integrality[kHub] = HighsVarType::kContinuous;
+    std::vector<double> upper(17, 1.0);
+    upper[kHub] = kHighsInf;
+    HighsLp lp = model(integrality, upper, rows);
+    for (size_t g = 0; g < 3; ++g) {
+        for (size_t j = 0; j < 4; ++j) {
+            lp.col_cost_[assignment(g, j)] = kClientWeight[g] * distance(g, j);
+        }
+    }
+    lp.col_cost_[kHub] = 1;
+    return lp;
+}
+
+// The epigraph model's optimum over every pair of open facilities.
+double pmedian_epigraph_optimum() {
+    double best = kHighsInf;
+    for (size_t a = 0; a < 4; ++a) {
+        for (size_t b = a + 1; b < 4; ++b) {
+            double total = 0;
+            double longest = 0;
+            for (size_t g = 0; g < 3; ++g) {
+                const double d = std::min(distance(g, a), distance(g, b));
+                total += kClientWeight[g] * d;
+                longest = std::max(longest, d);
+            }
+            best = std::min(best, total + longest);
+        }
+    }
+    return best;
+}
+
+// The chain form: facilities y_0..y_3 (1 closed), two of them closed; each
+// client's chain over them in its order, chain columns z_ct (4 + 3 c + t) of
+// unit cost, `z_c0 >= y_a + y_b - 1` and `z_ct >= y + z_c(t-1) - 1`.  A
+// client served by the first facility of its chain costs nothing in the
+// search's table (the head's lower column), so open {0, 2} alone serves all
+// three at no cost.
+constexpr std::array<std::array<HighsInt, 4>, 3> kChainOrder = {
+    {{0, 1, 2, 3}, {2, 3, 0, 1}, {0, 2, 1, 3}}};
+
+HighsLp pmedian_chain() {
+    std::vector<Row> rows = {{2, 2, {{0, 1}, {1, 1}, {2, 1}, {3, 1}}}};
+    for (size_t c = 0; c < 3; ++c) {
+        const auto& o = kChainOrder[c];
+        const auto z = [&](size_t t) { return static_cast<HighsInt>(4 + (3 * c) + t); };
+        rows.push_back({-kHighsInf, 1, {{o[0], 1}, {o[1], 1}, {z(0), -1}}});
+        for (size_t t = 1; t < 3; ++t) {
+            rows.push_back({-kHighsInf, 1, {{o[t + 1], 1}, {z(t - 1), 1}, {z(t), -1}}});
+        }
+    }
+    std::vector<HighsVarType> integrality(13, HighsVarType::kContinuous);
+    std::fill_n(integrality.begin(), 4, HighsVarType::kInteger);
+    HighsLp lp = model(integrality, std::vector<double>(13, 1.0), rows);
+    std::fill(lp.col_cost_.begin() + 4, lp.col_cost_.end(), 1.0);
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("personas: the p-median start finds the epigraph model's optimum",
+          "[core][fj_personas]") {
+    const HighsLp lp = pmedian_epigraph();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    StartBudget budget(s.exec, 100'000);
+    const size_t cap = pmedian_effort_cap(budget);
+    REQUIRE(cap == 100'000 / kPmedianLaneShareDen);
+    // The start it is given is ignored, empty or not.
+    std::vector<double> x;
+    Rng rng = pmedian_rng(0);
+    REQUIRE(pmedian_start(s.problem, rng, x, budget));
+    CHECK(is_feasible(lp, x));
+    // Open {1, 3}, the hub just above the longest distance served.
+    CHECK(x[0] == 0);
+    CHECK(x[1] == 1);
+    CHECK(x[2] == 0);
+    CHECK(x[3] == 1);
+    CHECK(x[kHub] > 0.5);
+    CHECK(std::abs(s.problem.objective(x) - pmedian_epigraph_optimum()) < 1e-9);
+    // cuOpt's search spends its budget: restarts until the cap.
+    CHECK_FALSE(budget.expired());
+    CHECK(budget.effort() >= cap);
+    CHECK(budget.effort() < 2 * cap);
+    // A point to beat it does not beat by `kStartCommitGain` keeps nothing.
+    std::vector<double> y;
+    StartBudget again(s.exec, 100'000);
+    Rng other = pmedian_rng(0);
+    CHECK_FALSE(pmedian_start(s.problem, other, y, again, s.problem.objective(x)));
+    CHECK(y.empty());
+}
+
+TEST_CASE("personas: the p-median start reads the chain form", "[core][fj_personas]") {
+    const HighsLp lp = pmedian_chain();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    std::vector<double> x(13, 0.5);
+    StartBudget budget(s.exec, 100'000);
+    Rng rng = pmedian_rng(0);
+    REQUIRE(pmedian_start(s.problem, rng, x, budget));
+    CHECK(is_feasible(lp, x));
+    // Facilities 1 and 3 closed (at 1), every chain column 0.
+    std::vector<double> expected(13, 0.0);
+    expected[1] = expected[3] = 1;
+    CHECK(x == expected);
+    CHECK(budget.effort() >= pmedian_effort_cap(budget));
+}
+
+TEST_CASE("personas: the p-median start leaves a model it does not recognise alone",
+          "[core][fj_personas]") {
+    Highs highs;
+    const auto unchanged = [&](const HighsLp& lp) {
+        const Setup s(lp, highs.getOptions().log_options);
+        std::vector<double> x(static_cast<size_t>(lp.num_col_), 0.0);
+        const std::vector<double> before = x;
+        StartBudget budget(s.exec, 100'000);
+        Rng rng = pmedian_rng(0);
+        CHECK_FALSE(pmedian_start(s.problem, rng, x, budget));
+        CHECK(x == before);
+        CHECK_FALSE(budget.expired());
+        CHECK(budget.effort() < pmedian_effort_cap(budget));
+    };
+    // All binary: neither form.
+    unchanged(chain_cover());
+    unchanged(fixed_charge_network());
+    // One facility open, or every one: no swap to search.
+    unchanged(pmedian_epigraph(1));
+    unchanged(pmedian_epigraph(4));
+    // A client whose costs are not one weight times its distances.
+    HighsLp skewed = pmedian_epigraph();
+    skewed.col_cost_[assignment(0, 0)] *= 2;
+    unchanged(skewed);
+    // A chain column made integer.
+    HighsLp integer_chain = pmedian_chain();
+    integer_chain.integrality_[4] = HighsVarType::kInteger;
+    unchanged(integer_chain);
+}
+
+TEST_CASE("personas: the p-median start spends nothing past the deadline or the lane",
+          "[core][fj_personas]") {
+    const HighsLp lp = pmedian_epigraph();
+    Highs highs;
+    Setup s(lp, highs.getOptions().log_options);
+    const std::vector<double> before(17, 0.0);
+    std::vector<double> x = before;
+    Rng rng = pmedian_rng(0);
+    // Nothing left of the lane: nothing to spend, nothing charged.
+    StartBudget spent(s.exec, 0);
+    CHECK_FALSE(pmedian_start(s.problem, rng, x, spent));
+    CHECK(spent.effort() == 0);
+    CHECK(x == before);
+    // Past the deadline: the first poll returns.
+    const std::atomic<bool> stopped{true};
+    s.exec.stop = &stopped;
+    StartBudget late(s.exec, 100'000);
+    CHECK_FALSE(pmedian_start(s.problem, rng, x, late));
+    CHECK(late.expired());
+    CHECK(late.effort() == 0);
+    CHECK(x == before);
+}
+
+TEST_CASE("personas: lane 5 starts from the p-median point, which the network start must beat",
+          "[core][fj_personas]") {
+    const HighsLp lp = pmedian_epigraph();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    const auto lane_start = [&](size_t slot) {
+        std::vector<double> start;
+        StartBudget budget(s.exec, 100'000);
+        apply_lane_start(slot, lane_persona(structure, s.problem.nnz, slot), s.problem, structure,
+                         0, start, budget);
+        return start;
+    };
+    std::vector<double> point;
+    StartBudget budget(s.exec, 100'000);
+    Rng rng = pmedian_rng(0);
+    REQUIRE(pmedian_start(s.problem, rng, point, budget));
+    for (const size_t slot : {size_t{5}, size_t{5} + kLanePeriod}) {
+        CAPTURE(slot);
+        REQUIRE(lane_persona(structure, s.problem.nnz, slot) == FjPersona::kPmedian);
+        CHECK(lane_start(slot) == point);
+    }
+    CHECK(lane_start(7) != point);
+    // The network start keeps a tree only below `beat` by `kStartCommitGain`.
+    const HighsLp network = fixed_charge_network();
+    const Setup n(network, highs.getOptions().log_options);
+    const double tree = n.problem.objective(kNetworkTree);
+    const auto kept_below = [&](double beat) {
+        std::vector<double> x;
+        StartBudget b(n.exec, 1'000'000);
+        Rng r = network_rng(0);
+        return fixed_charge_network_start(n.problem, r, x, b, nullptr, beat);
+    };
+    CHECK(kept_below(tree + (2 * kStartCommitGain)));
+    CHECK_FALSE(kept_below(tree + (kStartCommitGain / 2)));
 }
