@@ -8,6 +8,7 @@
 #include "core_test_support.h"
 #include "gpu/grid_climber.h"
 #include "gpu/host_model.h"
+#include "gpu_test_support.h"
 #include "Highs.h"
 #include "test_paths.h"
 
@@ -42,20 +43,8 @@
 #include <vector>
 
 using namespace core_test;
-
-namespace {
-
-// Between them: negative coefficients, general integers, equality and
-// ranged rows (the `[gpu]` case checks the first two are present).
-constexpr std::array<const char*, 6> kInstances = {"egout.mps", "flugpl.mps", "bell5.mps",
-                                                   "p0548.mps", "gt2.mps",    "gesa2.mps"};
-
-void read(Highs& highs, const char* instance) {
-    highs.setOptionValue("output_flag", false);
-    REQUIRE(highs.readModel(instances_dir() + "/" + instance) == HighsStatus::kOk);
-}
-
-}  // namespace
+using gpu_test::kInstances;
+using gpu_test::read;
 
 TEST_CASE("gpu_fj: the host model expands rows as FjWorker does", "[gpu_fj]") {
     for (const char* instance : kInstances) {
@@ -420,34 +409,8 @@ void require_state(const gpu_fj::Climber::State& got, const gpu_fj::Climber::Sta
     REQUIRE(got.good_pos == want.good_pos);
 }
 
-// FJ's own start, `FjWorker`'s with no point to take.
-std::vector<double> bound_start(const gpu_fj::GpuFjModel& m) {
-    std::vector<double> x(static_cast<size_t>(m.ncol));
-    for (std::int32_t j = 0; j < m.ncol; ++j) {
-        x[j] = fj_bound_start(m.col_lower[j], m.col_upper[j]);
-    }
-    return x;
-}
-
-// A point with no special structure: inside each column's bounds, off
-// their midpoint, integral on integer columns.
-std::vector<double> interior_start(const gpu_fj::GpuFjModel& m) {
-    std::vector<double> x(static_cast<size_t>(m.ncol));
-    for (std::int32_t j = 0; j < m.ncol; ++j) {
-        const double up = m.col_upper[j];
-        double lo = -10.0;
-        if (std::isfinite(m.col_lower[j])) {
-            lo = m.col_lower[j];
-        } else if (std::isfinite(up)) {
-            lo = up - 10.0;
-        }
-        const double hi = std::isfinite(up) ? up : lo + 10.0;
-        const double frac = 0.3 + (0.4 * ((j * 7919) % 13) / 13.0);
-        const double v = lo + ((hi - lo) * frac);
-        x[j] = m.col_is_int[j] != 0 ? std::clamp(std::round(v), lo, hi) : v;
-    }
-    return x;
-}
+using gpu_test::bound_start;
+using gpu_test::interior_start;
 
 // A climber's state after `init(start)` and, if `objective_weight` is
 // set, `reset_moves(objective_weight)`.

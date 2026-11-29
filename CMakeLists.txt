@@ -371,6 +371,7 @@ add_executable(mip_heuristics_tests
     tests/test_problem_view.cpp
     tests/test_early_fj.cpp
     tests/test_gpu_fj.cpp
+    tests/test_gpu_grid.cpp
     tests/test_long_lived.cpp
 )
 # Same guard as `mip_heuristics` above — a test that drops the verdict

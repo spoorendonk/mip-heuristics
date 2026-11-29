@@ -12,10 +12,13 @@
 // (`request_stop` writes mapped host memory, `set_target_objective` a host
 // value the next `launch` sends).
 //
-// **A stub until the kernels land (#318, #320, #322).**  Only
-// `device_bytes` (inline), `create` and the destructor are defined, and `create`
-// refuses every model with `kGridNotImplemented`.  No run reaches it yet:
-// `mip_heuristic_fj_gpu_grid` is registered but read by nothing.
+// **Partly built (#318's parts, #393-#395).**  Feasibility mode only:
+// `create` refuses `objective = true` with `kGridNoObjective`.  `seed`
+// builds a climber's state (LHS, violated set, every candidate) and
+// `read_state` copies it back for tests; `launch`, `read_best`, `stats` and
+// the weights' export and import fail with `kGridNotYet` until #394 and
+// #395.  No run reaches it yet: `mip_heuristic_fj_gpu_grid` is registered
+// but read by nothing.
 //
 // What the race provides (#311, #340):
 //   - **The fit, decided first.**  `device_bytes` before the model's upload,
@@ -61,9 +64,11 @@ namespace gpu_fj {
 // related-variable table when it fits.
 class GridModel;
 
-// `create`'s error while the climber is a stub.
-inline constexpr const char* kGridNotImplemented =
-    "grid climber: not implemented yet (#318, #320, #322)";
+// `create`'s error for `objective = true`, until the objective's moves land.
+inline constexpr const char* kGridNoObjective =
+    "grid climber: only feasibility mode (objective = false) is implemented";
+// The error of a member whose kernels have not landed.
+inline constexpr const char* kGridNotYet = "grid climber: not implemented yet (#394, #395)";
 
 class GridClimber {
 public:
@@ -251,6 +256,24 @@ public:
     // row in each vector, the values at least 0.
     [[nodiscard]] bool export_weights(std::int32_t climber, Weights& out, std::string& error) const;
     [[nodiscard]] bool import_weights(std::int32_t climber, const Weights& in, std::string& error);
+
+    // For tests: climber `climber`'s device state, copied back.  Per column
+    // the point, the best candidate's move (`cand_delta`, 0 without one) and
+    // score (`kNoMove` in both parts without one), and whether it waits for
+    // a refresh; per row the LHS (`lhs - lhs_comp` is the compensated sum),
+    // the weights, and the violated set as its list, each row's position
+    // in it (-1 when satisfied) and its bit.  Not while a launch runs.
+    struct State {
+        static constexpr std::int64_t kNoMove = std::numeric_limits<std::int64_t>::min();
+        std::vector<double> x, cand_delta;
+        std::vector<std::int64_t> cand_base, cand_bonus;
+        std::vector<std::uint8_t> refresh;
+        std::vector<double> lhs, lhs_comp;
+        std::vector<std::int32_t> weight_left, weight_right;
+        std::vector<std::int32_t> violated, violated_pos;
+        std::vector<std::uint8_t> violated_bit;
+    };
+    [[nodiscard]] bool read_state(std::int32_t climber, State& out, std::string& error) const;
 
 private:
     struct Impl;
