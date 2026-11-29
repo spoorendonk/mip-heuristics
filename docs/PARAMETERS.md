@@ -2847,49 +2847,47 @@ line gives the chain's row counts and slot assignment, and each FJ
 
 **Deviations** (beside the code in `src/fj_personas.cpp`): no wall-clock
 start budget of its own (cuOpt: 0.4 s covering, 0.5 s exact-k, 0.1 s
-anchor repair), so the
-start is reproducible unless the solve's deadline ends it; stable sorts;
-`feastol` where cuOpt hard-codes `1e-6`; a plain rather than compensated
-row sum. The ambiguous-lock coins are an `Rng` of the slot's seed and
-`kAmbiguousLockStream`, not cuOpt's PCG. The ordinal-midpoint groups are
-`detect_structure`'s exact-k rows, not cuOpt's cardinality index. A step
-the deadline cuts keeps its input, where cuOpt's clock cut of the anchor
-repair keeps a partial repair that helps. Above `kPersonaNnzLimit` every
-lane is seeded, where cuOpt gates only its lock, covering and exact-k
-steps by size and still runs its anchor repair, ordinal midpoint and
-precedence start. The integer cap and the start clamp (#379) hold a start
-the lane table builds; a lane that keeps its point, a seeded lane with no
-network start and lane 0 start unclamped, where cuOpt clamps every lane's
-start, and so does a feasible kept point, which cuOpt reports before
-clamping it. Only a propagating lane's workers search the capped domains,
-and no worker holds its moves to `kStartMagnitudeLimit`, as cuOpt's
-climber does on every lane: FJ's own search is outside the lane starts.
-The precedence start stops at `kPrecedenceEffortCap` units of its own
-charge, read at every row, where cuOpt reads a 0.05 s clock every 512
-rows; its gate reads `detect_structure`'s row count, and a model with
-no rows, which cuOpt's gate passes, stays seeded on lane 8. cuOpt's
-`low_latency` mode, which turns it off, has no counterpart here.
-It reads `feastol` where cuOpt reads `row_tolerance`, 0.9 of its absolute
-tolerance, for a row's deficit and for its violated-row count. The affine
-start stops at its effort cap (`affine_effort_cap`), read between
-iterations, where cuOpt reads a clock; it reads `feastol` for its
-violated-row count and its bound and integrality check where cuOpt reads
-its row and variable tolerances; its exchange draws are an `Rng` of the
-slot's seed and `kAffineStream`, not cuOpt's PCG; it follows the network
-start (#383). The p-median start (#396) runs on lane 5 and the
-unit-commitment start (#397) on lane 6, neither of which has an affine
-start. Bound
-propagation
-reads `feastol` where cuOpt reads its integrality tolerance, to round a
-limit, and its absolute tolerance, for the commit threshold, as
-`FjWorker` rounds an integer column's bounds with `feastol`; it takes a
-row's two activities in one read, the same sums; lane 0 does not run it;
-a deadline cut keeps the bounds it proved, each step being valid on its
-own; and no binary index is rebuilt after it, as cuOpt's is, since
-its two readers after it read the propagated domains themselves: the
-unit-commitment start, which needs cuOpt's rebuilt count, counts binaries
-on the lane's domains (`count_binaries`), and the equality substitution
-classifies binaries from them.
+anchor repair), so the start is reproducible unless the solve's deadline
+ends it; stable sorts; `feastol` where cuOpt hard-codes `1e-6`; a plain
+rather than compensated row sum. The ambiguous-lock coins are an `Rng` of
+the slot's seed and `kAmbiguousLockStream`, not cuOpt's PCG. The
+ordinal-midpoint groups are `detect_structure`'s exact-k rows, not cuOpt's
+cardinality index. A step the deadline cuts keeps its input, where cuOpt's
+clock cut of the anchor repair keeps a partial repair that helps. Above
+`kPersonaNnzLimit` every lane is seeded, where cuOpt gates only its lock,
+covering and exact-k steps by size and still runs its anchor repair,
+ordinal midpoint and precedence start. The integer cap and the start clamp
+(#379) hold a start the lane table builds; a lane that keeps its point, a
+seeded lane that neither propagates nor keeps a network start, and lane 0
+start unclamped, where cuOpt clamps every lane's start, and so does a
+feasible kept point, which cuOpt reports before clamping it. Only a
+propagating lane's workers search the capped domains, and no worker holds
+its moves to `kStartMagnitudeLimit`, as cuOpt's climber does on every
+lane: FJ's own search is outside the lane starts. The precedence start
+stops at `kPrecedenceEffortCap` units of its own charge, read at every
+row, where cuOpt reads a 0.05 s clock every 512 rows; its gate reads
+`detect_structure`'s row count, and a model with no rows, which cuOpt's
+gate passes, stays seeded on lane 8. cuOpt's `low_latency` mode, which
+turns it off, has no counterpart here. It reads `feastol` where cuOpt
+reads `row_tolerance`, 0.9 of its absolute tolerance, for a row's deficit
+and for its violated-row count. The affine start stops at its effort cap
+(`affine_effort_cap`), read between iterations, where cuOpt reads a clock;
+it reads `feastol` for its violated-row count and its bound and
+integrality check where cuOpt reads its row and variable tolerances; its
+exchange draws are an `Rng` of the slot's seed and `kAffineStream`, not
+cuOpt's PCG; it follows the network start (#383). The p-median start
+(#396) runs on lane 5 and the unit-commitment start (#397) on lane 6,
+neither of which has an affine start. Bound propagation reads `feastol`
+where cuOpt reads its integrality tolerance, to round a limit, and its
+absolute tolerance, for the commit threshold, as `FjWorker` rounds an
+integer column's bounds with `feastol`; it takes a row's two activities in
+one read, the same sums; lane 0 does not run it; a deadline cut keeps the
+bounds it proved, each step being valid on its own; and no binary index is
+rebuilt after it, as cuOpt's is, since its two readers after it read the
+propagated domains themselves: the unit-commitment start, which needs
+cuOpt's rebuilt count, counts binaries on the lane's domains
+(`count_binaries`), and the equality substitution classifies binaries from
+them.
 
 ### `mip_heuristic_fj_personas` — FJ's lane table
 

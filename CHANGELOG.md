@@ -106,11 +106,12 @@ linked from each entry.
   builds read each integer column's domain cut to
   `[-kIntegerDomainLimit, kIntegerDomainLimit]` (1e7) where that leaves it
   nonempty, a propagating lane's workers search those capped domains, and
-  the finished start has every value
-  clamped into `[-kStartMagnitudeLimit, kStartMagnitudeLimit]` (1e7).
-  Lane 0, a lane that keeps its point, a seeded lane with no network start
-  and a feasible kept point stay unclamped. A default run is unchanged:
-  the option stays off.
+  the finished start has every column, continuous ones too, clamped into
+  its domain cut to `[-kStartMagnitudeLimit, kStartMagnitudeLimit]` (1e7)
+  where that is nonempty. Lane 0, a lane that keeps its point, a seeded
+  lane that neither propagates nor keeps a network start, and a feasible
+  kept point stay unclamped. A default run is unchanged: the option stays
+  off.
 - **`mip_heuristic_fj_personas` is FJ's lane table** (#365, part of #312):
   FJ slot `s` is cuOpt's lane `s % 16`, and its first worker starts as
   that lane does. The structural starts move to cuOpt's lanes (covering on

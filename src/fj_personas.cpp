@@ -74,16 +74,17 @@
 //   seeded above `kPersonaNnzLimit`.
 // - cuOpt's integer cap and start clamp (`cap_integer_domains`,
 //   `clamp_start_magnitude`, #379) hold a start the lane table builds
-//   (`apply_persona`); a lane that keeps its point, a seeded lane with no
-//   network start and lane 0 start as FJ does, unclamped, where cuOpt clamps
-//   every lane's start.  Nor is a feasible kept point clamped (a network,
-//   p-median or unit-commitment point, or an affine one that passes
-//   `affine_feasible`): cuOpt reports it (`try_commit_start`, the affine
-//   start's report) before its clamp, and nothing offers it here before the
-//   worker starts from it.  Only a propagating lane's workers search the
-//   capped domains, the others the model's bounds, and no worker holds its
-//   moves to `kStartMagnitudeLimit`, as cuOpt's climber does on every lane
-//   (`search/update.hpp`): FJ's own search is outside the lane starts.
+//   (`apply_persona`); a lane that keeps its point, a seeded lane that
+//   neither propagates nor keeps a network start, and lane 0 start as FJ
+//   does, unclamped, where cuOpt clamps every lane's start.  Nor is a
+//   feasible kept point clamped (a network, p-median or unit-commitment
+//   point, or an affine one that passes `affine_feasible`): cuOpt reports
+//   it (`try_commit_start`, the affine start's report) before its clamp,
+//   and nothing offers it here before the worker starts from it.  Only a
+//   propagating lane's workers search the capped domains, the others the
+//   model's bounds, and no worker holds its moves to `kStartMagnitudeLimit`,
+//   as cuOpt's climber does on every lane (`search/update.hpp`): FJ's own
+//   search is outside the lane starts.
 
 void StartBudget::poll() {
     next_poll_ = effort_ + kStartPollEffort;
