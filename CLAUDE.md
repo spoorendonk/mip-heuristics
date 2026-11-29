@@ -279,7 +279,7 @@ GPU build (`-DMIP_HEURISTICS_CUDA=ON`, requires `CUDA_HOME`, fails rather than f
 
 ## Architecture map
 
-HiGHS v1.16.0 is fetched at build time and patched from `third_party/highs_patch/`. **Bump `PATCH_VERSION` on any change to inserted text and clean-rebuild**: configure a fresh build directory (`cmake -B <new-dir> ...`), which needs no deletion, or delete `build/_deps/highs-src`, `build/_deps/highs-subbuild` and `build/CMakeCache.txt` and re-configure; pre-push's clean worktree build covers the gate either way. Older patch layouts are refused, not upgraded. Two layers:
+HiGHS v1.16.0 is fetched at build time and patched from `third_party/highs_patch/`. **Bump `PATCH_VERSION` on any change to inserted text and clean-rebuild**: configure a fresh build directory (`cmake -B <new-dir> ...`), which needs no deletion, or delete `build/_deps/highs-src`, `build/_deps/highs-subbuild` and `build/CMakeCache.txt` and re-configure; pre-push's fresh worktree builds from scratch either way, except a warm one (`hooks.localCiWorktree`), which must be removed. Older patch layouts are refused, not upgraded. Two layers:
 
 - **`mip_heuristics_core`** (STATIC): FJ, LocalMIP, ruin-and-repair, recombination, FPR's search, `SolutionPool`/`SolutionSink`, the runner scaffold and the model view (`heuristic_context.h`). It needs no `HighsMipSolver`; `core_boundary` enforces that. A new core file, headers included, goes in the core target's list.
 - **`mip_heuristics`** (OBJECT, injected into `highs`): the adapter — `mode_dispatch`, `IncumbentSink`, `long_lived`, `effort_ledger`, `highs_context.h`, FPR's dispatch, `fpr_lp`, Scylla, `ContestedPdlp`.

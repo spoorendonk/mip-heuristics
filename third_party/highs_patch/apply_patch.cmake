@@ -9,12 +9,15 @@
 # rewritten in place.  Any change to the text this script inserts therefore
 # needs PATCH_VERSION bumped and the fetched tree cleaned before it takes
 # effect; this string keeps the command itself in front of whoever hit the
-# error, and keeps nineteen copies of it from drifting apart.
+# error, and keeps its many copies from drifting apart.
 string(CONCAT CLEAN_REBUILD
     "Rebuild from a clean HiGHS source tree: configure a fresh build directory "
-    "(cmake -B <new-dir> -DCMAKE_BUILD_TYPE=Release && cmake --build <new-dir>), "
+    "(cmake -B <new-dir> -DCMAKE_BUILD_TYPE=Release -DMIP_HEURISTICS_REQUIRE_LINT=ON "
+    "&& cmake --build <new-dir>), "
     "or rm -rf build/_deps/highs-src build/_deps/highs-subbuild build/CMakeCache.txt "
-    "&& cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build")
+    "&& cmake -B build -DCMAKE_BUILD_TYPE=Release -DMIP_HEURISTICS_REQUIRE_LINT=ON "
+    "&& cmake --build build; in a warm local-CI worktree (hooks.localCiWorktree), "
+    "remove the worktree")
 
 # Detect source layout: v1.13+ uses highs/ subdirectory
 if(EXISTS "${SOURCE_DIR}/highs/mip")
