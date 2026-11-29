@@ -141,7 +141,10 @@ __global__ void recompute_lhs(GridModelView m, Climbers c, std::int32_t first) {
          r < m.nrow; r += warps) {
         double s = 0.0;
         double comp = 0.0;
-        for (std::int32_t p = m.row_start[r] + lane; p < m.row_start[r + 1]; p += kWarp) {
+        // 64-bit, so a lane's step past a row ending near `INT32_MAX` cells
+        // does not wrap.
+        for (std::int64_t p = std::int64_t{m.row_start[r]} + lane; p < m.row_start[r + 1];
+             p += kWarp) {
             const double y = (m.row_value[p] * x[m.row_index[p]]) - comp;
             const double t = s + y;
             comp = (t - s) - y;
@@ -229,8 +232,8 @@ __device__ Score score_candidate(const GridModelView& m, const double* lhs,
                                  const std::int32_t* weight_left, const std::int32_t* weight_right,
                                  std::int32_t j, double delta, BlockReduce::TempStorage& tmp) {
     Score s{0, 0};
-    for (std::int32_t p = m.col_start[j] + static_cast<std::int32_t>(threadIdx.x);
-         p < m.col_start[j + 1]; p += kThreads) {
+    for (std::int64_t p = std::int64_t{m.col_start[j]} + threadIdx.x; p < m.col_start[j + 1];
+         p += kThreads) {
         const std::int32_t r = m.col_row[p];
         const double old_lhs = lhs[r];
         const double new_lhs = fma(m.col_value[p], delta, old_lhs);

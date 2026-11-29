@@ -212,7 +212,9 @@ TEST_CASE("gpu_fj: a seeded grid climber's state matches a host recomputation", 
         for (std::int32_t k = 0; k < 2; ++k) {
             for (std::size_t i = 0; i < starts.size(); ++i) {
                 const std::vector<double>& start = starts[(i + k) % starts.size()];
-                REQUIRE(climber->seed(k, start, 7 + k, i > 0, error));
+                // Climber 1's first seed asks to keep weights it never had:
+                // they are reset all the same.
+                REQUIRE(climber->seed(k, start, 7 + k, i > 0 || k == 1, error));
                 GridClimber::State st;
                 REQUIRE(climber->read_state(k, st, error));
                 require_seeded(seen, a, d, st, start, options.initial_weight);

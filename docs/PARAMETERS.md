@@ -3577,7 +3577,11 @@ must move with them on a HiGHS bump.
 - **Meaning**: `DeviceModel::upload` and `Climber::create` estimate their
   bytes and refuse, before allocating, when they do not fit in
   `cudaMemGetInfo`'s free memory less this: room for the CUDA runtime's own
-  later allocations and `cudaMalloc`'s rounding.
+  later allocations and `cudaMalloc`'s rounding.  `GridClimber::create`
+  checks its climbers against it too, not against `kGridMemoryMargin`:
+  `GridModel::build` already left that margin past the climbers' bytes
+  when it sized the related table, so taking it again would refuse the
+  climbers whenever the table fills its cap.
 
 ### `kRelatedMaxCells` — the related-variable table's cell cap
 
