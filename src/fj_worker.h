@@ -121,6 +121,9 @@ public:
     // Whether it tight-row-exchanges (#400), on the same terms.  For the
     // tests.
     [[nodiscard]] bool tight_row_exchange() const;
+    // The magnitude it holds every move to (#405), 0 for none, on the same
+    // terms.  For the tests.
+    [[nodiscard]] double magnitude_limit() const;
 
     // A substituted slot's worker (#387): this worker's model is
     // `reduction`'s, and each find is lifted into `parent`, the slot's

@@ -82,9 +82,9 @@
 //   it (`try_commit_start`, the affine start's report) before its clamp,
 //   and nothing offers it here before the worker starts from it.  Only a
 //   propagating lane's workers search the capped domains, the others the
-//   model's bounds, and no worker holds its moves to `kStartMagnitudeLimit`,
-//   as cuOpt's climber does on every lane (`search/update.hpp`): FJ's own
-//   search is outside the lane starts.
+//   model's bounds; every persona lane's worker holds its moves to
+//   `kStartMagnitudeLimit` (#405), as cuOpt's climber does
+//   (`search/update.hpp`), and lane 0's, which cuOpt's also holds, does not.
 
 void StartBudget::poll() {
     next_poll_ = effort_ + kStartPollEffort;
@@ -1575,6 +1575,9 @@ FjMovePolicy lane_move_policy(size_t slot, bool extreme_hub, uint64_t base_seed)
     // cuOpt's tight-row exchange (#400), which no flag gates: on every lane
     // but 0, as the pair lift.
     p.tight_row_exchange = true;
+    // cuOpt's climber holds every move to its start magnitude limit
+    // (`apply_move`, #405), on every lane; here on every lane but 0.
+    p.magnitude_limit = kStartMagnitudeLimit;
     const auto take_sizes = [&](const FjMovePolicy& fixed) {
         p.violated_samples = fixed.violated_samples;
         p.satisfied_samples = fixed.satisfied_samples;

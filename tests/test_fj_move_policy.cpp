@@ -386,6 +386,8 @@ TEST_CASE("move policy: the lane table is cuOpt's", "[core][fj_move_policy]") {
         CHECK(p.compound_repair == (lane == 3 || lane == 5 || lane == 11));
         // cuOpt's tight-row exchange, on every lane but 0 (#400).
         CHECK(p.tight_row_exchange);
+        // cuOpt's move magnitude hold, on every lane but 0 (#405).
+        CHECK(p.magnitude_limit == kStartMagnitudeLimit);
         // The slot's lane is what counts, and the draw is the seed's.
         CHECK(lane_move_policy(lane + kLanePeriod, false, kSeed) == p);
         const auto in = [](size_t v, SampleRange r) { return v >= r.lo && v < r.hi; };
@@ -1376,6 +1378,84 @@ TEST_CASE("move policy: a tight-row exchange changes the search on a feasible mo
     exchanging.run(kSteps);
     CHECK(exchanging.solver.numTightRowExchanges() > 0);
     CHECK(exchanging.solver.effort() != upstream.solver.effort());
+}
+
+namespace {
+
+// Columns on `[0, 1e9]` (an integer, then a continuous one) and an integer
+// on `[2e7, 1e9]`, wholly past `kStartMagnitudeLimit`, each in a row that
+// wants it at 5e8 or more: an unheld jump lands each on 5e8 (#405).
+constexpr double kFarUb = 1e9;
+constexpr double kFarRhs = 5e8;
+constexpr double kPastLb = 2e7;
+
+struct FarHarness {
+    SilentLog log;
+    fj::FeasibilityJumpSolver solver{log.options, 0, kTolerance, kTolerance};
+    std::vector<double> start = {0.0, 0.0, kPastLb};
+
+    FarHarness() {
+        solver.addVar(fj::VarType::Integer, 0.0, kFarUb, 0.0);
+        solver.addVar(fj::VarType::Continuous, 0.0, kFarUb, 0.0);
+        solver.addVar(fj::VarType::Integer, kPastLb, kFarUb, 0.0);
+        for (int col = 0; col < 3; ++col) {
+            const double one = 1.0;
+            solver.addConstraint(fj::RowType::Gte, kFarRhs, 1, &col, &one, 0);
+        }
+        solver.setCallbackEffort(0);
+    }
+
+    // The largest value each column takes over `steps` callbacks, and
+    // whether an integer column ever left an integer value.
+    std::vector<double> run_max(size_t steps, bool& integral) {
+        std::vector<double> top = start;
+        integral = true;
+        size_t calls = 0;
+        solver.solve(start.data(), [&](fj::FJStatus) {
+            ++calls;
+            for (int col = 0; col < 3; ++col) {
+                const double v = solver.incumbentValue(col);
+                top[col] = std::max(top[col], v);
+                if (col != 1 && v != std::round(v)) {
+                    integral = false;
+                }
+            }
+            return calls >= steps ? fj::CallbackControlFlow::Terminate
+                                  : fj::CallbackControlFlow::Continue;
+        });
+        return top;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("move policy: a magnitude hold keeps every move inside the limit",
+          "[core][fj_move_policy]") {
+    constexpr size_t kFarSteps = 200;
+    bool integral = false;
+    FarHarness upstream;
+    const std::vector<double> free = upstream.run_max(kFarSteps, integral);
+    // The test bites: unheld, both columns on [0, 1e9] pass the limit.
+    REQUIRE(free[0] > kStartMagnitudeLimit);
+    REQUIRE(free[1] > kStartMagnitudeLimit);
+
+    FarHarness held;
+    held.solver.setMovePolicy(Policy{.magnitudeLimit = kStartMagnitudeLimit});
+    const std::vector<double> top = held.run_max(kFarSteps, integral);
+    CHECK(integral);
+    CHECK(top[0] == kStartMagnitudeLimit);
+    CHECK(top[1] == kStartMagnitudeLimit);
+    // A domain wholly past the limit keeps its bounds, as cuOpt's.
+    CHECK(top[2] >= kFarRhs);
+}
+
+TEST_CASE("move policy: a magnitude hold no move reaches leaves the search upstream's",
+          "[core][fj_move_policy]") {
+    // `kRows` is binary: no move reaches 1e7, so the hold never binds.
+    Harness upstream(kCost, kRows);
+    Harness held(kCost, kRows);
+    held.solver.setMovePolicy(Policy{.magnitudeLimit = kStartMagnitudeLimit});
+    check_same_search(upstream, held);
 }
 
 TEST_CASE("move policy: a reset search tight-row-exchanges as a fresh one",

@@ -306,7 +306,11 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # Version 67 adds cuOpt's tight-row exchange (#400):
 # `MovePolicy::tightRowExchange`, `tryTightRowExchange` and
 # `numTightRowExchanges`.  Unset, the solver is upstream's.
-set(PATCH_VERSION "67")
+#
+# Version 68 adds cuOpt's move magnitude hold (#405):
+# `MovePolicy::magnitudeLimit` and `holdMagnitude`.  At 0, the solver is
+# upstream's.
+set(PATCH_VERSION "68")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -4037,6 +4041,81 @@ if(_fj_tr_found EQUAL -1)
     message(STATUS "Applied tight-row exchange patch to feasibilityjump.hh")
 else()
     message(STATUS "Tight-row exchange patch already applied to feasibilityjump.hh, skipping")
+endif()
+
+# --- FeasibilityJump: cuOpt's move magnitude hold (#405) ---
+# cuOpt's `apply_move` (`cpu/search/update.hpp`) holds every move's new
+# value, integer and continuous columns alike, to the column's domain cut to
+# ±`start_magnitude_limit` (`tuning.hpp`), unless that cut is empty, on
+# every lane.  Here every move that counterparts one `apply_move` carries
+# (the jump, the exchanges and pair moves, the network pivot) goes through
+# `moveVariable`, which holds it; the kicks, which cuOpt writes
+# directly (`search/escape.cpp`), keep `kickVariable` unheld (a random
+# redraw already draws inside `kKickValueCap`; the directed kick does not).
+# The tabu record reads the held value, as cuOpt's reads the delta it
+# recomputes.  With `MovePolicy::magnitudeLimit` at 0, the solver is
+# upstream's, draw for draw.  Pinned by `tests/test_fj_move_policy.cpp`.
+file(READ "${MIP_DIR}/feasibilityjump.hh" FJ_MH)
+string(FIND "${FJ_MH}" "double holdMagnitude(" _fj_mh_found)
+if(_fj_mh_found EQUAL -1)
+    set(_fj_mh_field_old [=[
+    bool tightRowExchange = false;
+  };
+]=])
+    set(_fj_mh_field_new [=[
+    bool tightRowExchange = false;
+    // mip-heuristics (#405): above 0, cuOpt's `start_magnitude_limit` on
+    // every move (`apply_move`): a move's value is clamped into the
+    // column's bounds cut to [-magnitudeLimit, magnitudeLimit], unless that
+    // range is empty.
+    double magnitudeLimit = 0.0;
+  };
+]=])
+    set(_fj_mh_impl_old [=[
+  void moveVariable(uint32_t varIdx, double newValue) {
+    recordTabu(varIdx, newValue);  // mip-heuristics (#367)
+]=])
+    set(_fj_mh_impl_new [=[
+  void moveVariable(uint32_t varIdx, double newValue) {
+    newValue = holdMagnitude(varIdx, newValue);  // mip-heuristics (#405)
+    recordTabu(varIdx, newValue);  // mip-heuristics (#367)
+]=])
+    set(_fj_mh_api_old [=[
+  // Set `varIdx` to `newValue` and update every move it touches: upstream's
+  // `doVariableMove` tail, shared with the exchange (#218).
+]=])
+    set(_fj_mh_api_new [=[
+  // mip-heuristics (#405): `value` held to `magnitudeLimit`, as cuOpt's
+  // `apply_move` holds it; `value` itself when the limit is 0 or the
+  // column's domain lies wholly past it.  Bounds and the limit are
+  // integral, so an integer column's value stays integral.
+  double holdMagnitude(uint32_t varIdx, double value) const {
+    const double limit = movePolicy.magnitudeLimit;
+    if (!(limit > 0.0)) return value;
+    const Var& var = problem.vars[varIdx];
+    const double lo = std::max(var.lb, -limit);
+    const double hi = std::min(var.ub, limit);
+    if (lo <= hi) value = std::min(std::max(value, lo), hi);
+    return value;
+  }
+
+  // Set `varIdx` to `newValue` and update every move it touches: upstream's
+  // `doVariableMove` tail, shared with the exchange (#218).
+]=])
+    foreach(_a field impl api)
+        string(FIND "${FJ_MH}" "${_fj_mh_${_a}_old}" _fj_mh_${_a}_at)
+        if(_fj_mh_${_a}_at EQUAL -1)
+            message(FATAL_ERROR
+                "feasibilityjump.hh patch failed: the #405 anchor '${_a}' no "
+                "longer matches (upstream reformat?). Re-anchor the block. "
+                "${CLEAN_REBUILD}")
+        endif()
+        string(REPLACE "${_fj_mh_${_a}_old}" "${_fj_mh_${_a}_new}" FJ_MH "${FJ_MH}")
+    endforeach()
+    file(WRITE "${MIP_DIR}/feasibilityjump.hh" "${FJ_MH}")
+    message(STATUS "Applied move magnitude hold patch to feasibilityjump.hh")
+else()
+    message(STATUS "Move magnitude hold patch already applied to feasibilityjump.hh, skipping")
 endif()
 
 # Note: upstream's standalone `feasibilityJump()` is *not* patched to charge

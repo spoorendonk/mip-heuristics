@@ -549,6 +549,10 @@ struct FjMovePolicy {
     bool compound_repair = false;
     // cuOpt's tight-row exchange (#400), `MovePolicy::tightRowExchange`.
     bool tight_row_exchange = false;
+    // cuOpt's hold of every move to `start_magnitude_limit` (#405),
+    // `MovePolicy::magnitudeLimit`: `kStartMagnitudeLimit` on a persona lane,
+    // 0 (none) otherwise.
+    double magnitude_limit = 0.0;
 
     bool operator==(const FjMovePolicy&) const = default;
 };

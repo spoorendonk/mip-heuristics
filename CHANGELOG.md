@@ -216,6 +216,12 @@ linked from each entry.
   improving direction and moves a second column of that row by what keeps
   the row's activity, rounded for an integer column, when the pair scores
   above 0. A default run is unchanged: the option stays off.
+- **FJ's lanes hold every move to cuOpt's start magnitude limit** (#405,
+  part of #312): with `mip_heuristic_fj_personas` on, a worker on any lane
+  but 0 clamps each move's value, integer and continuous columns alike,
+  into the column's bounds cut to `±1e7` (`kStartMagnitudeLimit`), unless
+  that range is empty, as cuOpt's climber does. A default run is
+  unchanged: the option stays off.
 - **FJ's lanes gain cuOpt's fixed-charge network start** (#383, part of
   #372): with `mip_heuristic_fj_personas` on, every lane but 0 and 8 whose
   first worker starts without a kept point, on a model that certifies as a

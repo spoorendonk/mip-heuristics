@@ -2861,9 +2861,9 @@ ordinal midpoint and precedence start. The integer cap and the start clamp
 seeded lane that neither propagates nor keeps a network start, and lane 0
 start unclamped, where cuOpt clamps every lane's start, and so does a
 feasible kept point, which cuOpt reports before clamping it. Only a
-propagating lane's workers search the capped domains, and no worker holds
-its moves to `kStartMagnitudeLimit`, as cuOpt's climber does on every
-lane: FJ's own search is outside the lane starts. The precedence start
+propagating lane's workers search the capped domains. Lane 0's workers do
+not hold their moves to `kStartMagnitudeLimit`, where cuOpt's climber holds
+every lane's (#405). The precedence start
 stops at `kPrecedenceEffortCap` units of its own charge, read at every
 row, where cuOpt reads a 0.05 s clock every 512 rows; its gate reads
 `detect_structure`'s row count, and a model with no rows, which cuOpt's
@@ -2948,7 +2948,11 @@ them.
 - **Meaning**: cuOpt's `start_magnitude_limit` (`clamp_start_magnitude`,
   #379): a start the lane table builds ends with every column, continuous
   ones too, clamped into its lane domain cut to `±1e7`, unless that range
-  is empty.
+  is empty. On every lane but 0, each FJ move is held to the column's
+  bounds cut to `±1e7` too, unless that range is empty (cuOpt's
+  `apply_move`, #405; `MovePolicy::magnitudeLimit`). The directed kick is
+  not held, as cuOpt's is not; random redraws already draw inside `±1e7`
+  (`kKickValueCap`).
 
 ### `kCoveringPasses`
 
