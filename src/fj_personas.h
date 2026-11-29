@@ -662,16 +662,54 @@ struct Dot2 {
     [[nodiscard]] double value() const { return sum + err; }
 };
 
+// The unit-commitment start's steps (#402), in the order it runs them:
+// the binary count, then the recognition passes, then the search.
+enum class UnitCommitmentStep : uint8_t {
+    kNotRun,
+    kBinaries,
+    kColumns,
+    kGroups,
+    kProducts,
+    kPeriods,
+    kCouplings,
+    kOrder,
+    kSearch,
+};
+// How the unit-commitment start ended at its step (#402): the step's test
+// failed, its cap or the deadline stopped it, the search audited no point,
+// or it kept one.
+enum class UnitCommitmentOutcome : uint8_t {
+    kNotRun,
+    kDeclined,
+    kCap,
+    kDeadline,
+    kNoPoint,
+    kKept,
+};
+const char* step_name(UnitCommitmentStep step);
+const char* outcome_name(UnitCommitmentOutcome outcome);
+// What the unit-commitment start did, for its `[FjPersonas]` line (#402):
+// the last step it reached, how it ended there, and the kept point's
+// objective, the view's costs over it with no offset (`kKept` only).
+struct UnitCommitmentReport {
+    UnitCommitmentStep step = UnitCommitmentStep::kNotRun;
+    UnitCommitmentOutcome outcome = UnitCommitmentOutcome::kNotRun;
+    double objective = 0.0;
+};
+
 // A propagating lane's own column domains (#386): the model's bounds or
 // tighter, and what its propagation did.  `fj::run` keeps a slot's for the
 // slot's whole run, as cuOpt's lane keeps its domains, and every worker of
-// the slot searches them (`with_domains`).
+// the slot searches them (`with_domains`).  Lane 6 propagates, so its
+// unit-commitment start reports here too (#402).
 struct LaneDomains {
     std::vector<double> lower;
     std::vector<double> upper;
     int passes = 0;
     HighsInt tightened = 0;
+    UnitCommitmentReport unit_commitment;
 };
+static_assert(lane_propagates(6) && kLanePersonas[6] == FjPersona::kUnitCommitment);
 
 // `problem` with `domains`' column bounds, pointing at them: `domains` must
 // outlive it.  Nothing else is reclassified: the one reader after
@@ -898,7 +936,10 @@ size_t unit_commitment_effort_cap(const StartBudget& budget);
 // lowest-objective point that passes a full audit, within the domains with
 // no row violated.  Reaching `unit_commitment_effort_cap` in the search
 // keeps the best found; in the recognition, or at the deadline, nothing.
-bool unit_commitment_start(const ProblemView& problem, std::vector<double>& x, StartBudget& budget);
+// A non-null `report` gets the step it ended at and how (#402); a step
+// that stops on the cap or the deadline reports that, not a decline.
+bool unit_commitment_start(const ProblemView& problem, std::vector<double>& x, StartBudget& budget,
+                           UnitCommitmentReport* report = nullptr);
 // cuOpt's `check_variable_feasibility`: every column of `x` within its
 // bounds and every integer column integral, to `feastol`.
 bool within_domains(const ProblemView& problem, const std::vector<double>& x, StartBudget& budget);

@@ -2604,10 +2604,16 @@ TEST_CASE("personas: the unit-commitment start dispatches a feasible schedule be
     const Setup s(lp, highs.getOptions().log_options);
     std::vector<double> x;
     StartBudget budget(s.exec, 100'000'000);
-    REQUIRE(unit_commitment_start(s.problem, x, budget));
+    UnitCommitmentReport report;
+    REQUIRE(unit_commitment_start(s.problem, x, budget, &report));
     CHECK(is_feasible(lp, x));
     const double objective = s.problem.objective(x);
     CHECK(objective < uc_all_on_objective());
+    // The report names the kept point (#402).
+    CHECK(report.step == UnitCommitmentStep::kSearch);
+    CHECK(report.outcome == UnitCommitmentOutcome::kKept);
+    CHECK(std::abs(report.objective - (objective - s.problem.offset)) <=
+          1e-9 * std::max(1.0, std::abs(objective)));
     CHECK(budget.effort() > 0);
     // The whole search finishes under the cap: the cap did not cut it short.
     CHECK(budget.effort() <= unit_commitment_effort_cap(StartBudget(s.exec, 100'000'000)));
@@ -2639,8 +2645,11 @@ TEST_CASE("personas: a cap reached in the search keeps the best schedule found",
     // A cap the recognition reaches keeps nothing.
     const std::vector<double> before(x);
     StartBudget tiny(s.exec, 1'000);
-    CHECK_FALSE(unit_commitment_start(s.problem, x, tiny));
+    UnitCommitmentReport report;
+    CHECK_FALSE(unit_commitment_start(s.problem, x, tiny, &report));
     CHECK(x == before);
+    CHECK(report.outcome == UnitCommitmentOutcome::kCap);
+    CHECK(report.step != UnitCommitmentStep::kSearch);
 }
 
 TEST_CASE("personas: the unit-commitment start stops at the deadline and declines other models",
@@ -2653,24 +2662,31 @@ TEST_CASE("personas: the unit-commitment start stops at the deadline and decline
     const Setup h(short_horizon, highs.getOptions().log_options);
     std::vector<double> x = before;
     StartBudget budget(h.exec, 100'000'000);
-    CHECK_FALSE(unit_commitment_start(h.problem, x, budget));
+    UnitCommitmentReport report;
+    CHECK_FALSE(unit_commitment_start(h.problem, x, budget, &report));
     CHECK(x == before);
+    // The horizon is read with the balance rows (#402).
+    CHECK(report.step == UnitCommitmentStep::kPeriods);
+    CHECK(report.outcome == UnitCommitmentOutcome::kDeclined);
     // A model of another class, with too few binaries.
     const HighsLp other = pmedian_epigraph();
     const Setup o(other, highs.getOptions().log_options);
     StartBudget small(o.exec, 100'000'000);
-    CHECK_FALSE(unit_commitment_start(o.problem, x, small));
+    CHECK_FALSE(unit_commitment_start(o.problem, x, small, &report));
     CHECK(x == before);
+    CHECK(report.step == UnitCommitmentStep::kBinaries);
+    CHECK(report.outcome == UnitCommitmentOutcome::kDeclined);
     // Past the deadline: the first poll returns, nothing charged.
     const HighsLp lp = unit_commitment();
     Setup s(lp, highs.getOptions().log_options);
     const std::atomic<bool> stopped{true};
     s.exec.stop = &stopped;
     StartBudget late(s.exec, 100'000'000);
-    CHECK_FALSE(unit_commitment_start(s.problem, x, late));
+    CHECK_FALSE(unit_commitment_start(s.problem, x, late, &report));
     CHECK(late.expired());
     CHECK(late.effort() == 0);
     CHECK(x == before);
+    CHECK(report.outcome == UnitCommitmentOutcome::kDeadline);
 }
 
 TEST_CASE("personas: lane 6 starts from the unit-commitment point", "[core][fj_personas]") {
@@ -2695,5 +2711,7 @@ TEST_CASE("personas: lane 6 starts from the unit-commitment point", "[core][fj_p
         CHECK_FALSE(d.lower.empty());
         CHECK(is_feasible(lp, start));
         CHECK(s.problem.objective(start) == s.problem.objective(point));
+        // The lane's domains carry the start's report to its log line (#402).
+        CHECK(d.unit_commitment.outcome == UnitCommitmentOutcome::kKept);
     }
 }

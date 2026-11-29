@@ -237,6 +237,13 @@ StartCharge lane_first_start(FjState& state, const ProblemView& problem,
                     "[FjPersonas] slot=%d boundprop_passes=%d bounds_tightened=%d\n",
                     state.trace.worker, lane.domains.passes,
                     static_cast<int>(lane.domains.tightened));
+        if (state.persona == FjPersona::kUnitCommitment) {
+            const UnitCommitmentReport& uc = lane.domains.unit_commitment;
+            highsLogDev(exec.log_options, HighsLogType::kVerbose,
+                        "[FjPersonas] slot=%d unit_commitment=%s step=%s objective=%.17g\n",
+                        state.trace.worker, outcome_name(uc.outcome), step_name(uc.step),
+                        uc.outcome == UnitCommitmentOutcome::kKept ? uc.objective : kHighsInf);
+        }
         // A start already feasible skips it, as cuOpt's
         // `try_equality_substituted_solve` returns on `feasible_found`.
         lane.reduction = lane_substitutes(slot) && !feasible && !start_budget.expired()

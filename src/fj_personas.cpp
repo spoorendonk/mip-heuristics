@@ -1853,7 +1853,9 @@ PersonaSteps apply_persona_steps(FjPersona persona, bool network, const ProblemV
     // p-median start, before the network start; a start after a kept point
     // has to beat it (`try_commit_start`).
     double kept = kHighsInf;
-    if (persona == FjPersona::kUnitCommitment && unit_commitment_start(searched, start, budget)) {
+    if (persona == FjPersona::kUnitCommitment &&
+        unit_commitment_start(searched, start, budget,
+                              domains != nullptr ? &domains->unit_commitment : nullptr)) {
         budget.charge(static_cast<size_t>(searched.ncol));
         kept = searched.objective(start);
     }

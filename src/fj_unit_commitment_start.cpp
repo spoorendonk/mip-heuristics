@@ -115,19 +115,40 @@ public:
           csc_(*problem.csc),
           n_(static_cast<size_t>(problem.ncol)) {}
 
-    // The recognition; false declines the start.
-    bool recognise() {
-        return classify_columns() && find_groups() && find_products() && find_periods() &&
-               find_couplings() && order_units();
+    // The recognition; false declines the start, with the step that ended
+    // it and how in `report`.
+    bool recognise(UnitCommitmentReport& report) {
+        using Step = UnitCommitmentStep;
+        using Pass = bool (UnitCommitmentStart::*)();
+        constexpr std::pair<Step, Pass> kPasses[] = {
+            {Step::kColumns, &UnitCommitmentStart::classify_columns},
+            {Step::kGroups, &UnitCommitmentStart::find_groups},
+            {Step::kProducts, &UnitCommitmentStart::find_products},
+            {Step::kPeriods, &UnitCommitmentStart::find_periods},
+            {Step::kCouplings, &UnitCommitmentStart::find_couplings},
+            {Step::kOrder, &UnitCommitmentStart::order_units},
+        };
+        for (const auto& [step, pass] : kPasses) {
+            report.step = step;
+            if (!(this->*pass)()) {
+                report.outcome = stop_outcome(UnitCommitmentOutcome::kDeclined);
+                return false;
+            }
+        }
+        return true;
     }
 
     // The commitment search; true when a point passed the audit, now in `x`.
-    bool search(std::vector<double>& x) {
+    bool search(std::vector<double>& x, UnitCommitmentReport& report) {
+        report.step = UnitCommitmentStep::kSearch;
         sweep_capacity();
         flip_units();
         if (!found_ || budget_.expired()) {
+            report.outcome = stop_outcome(UnitCommitmentOutcome::kNoPoint);
             return false;
         }
+        report.outcome = UnitCommitmentOutcome::kKept;
+        report.objective = best_objective_;
         x = std::move(best_x_);
         return true;
     }
@@ -135,6 +156,14 @@ public:
 private:
     [[nodiscard]] bool stopped() const {
         return budget_.expired() || budget_.effort() - origin_ >= cap_;
+    }
+    // How a step that gave up ended: on the deadline, on the cap, or else
+    // `otherwise`.
+    [[nodiscard]] UnitCommitmentOutcome stop_outcome(UnitCommitmentOutcome otherwise) const {
+        if (budget_.expired()) {
+            return UnitCommitmentOutcome::kDeadline;
+        }
+        return budget_.effort() - origin_ >= cap_ ? UnitCommitmentOutcome::kCap : otherwise;
     }
     // The cap and deadline poll every `kUnitCommitmentCheckPeriod` items.
     [[nodiscard]] bool poll_stopped(size_t i) const {
@@ -866,16 +895,64 @@ size_t unit_commitment_effort_cap(const StartBudget& budget) {
                                                   kUnitCommitmentLaneShareNum);
 }
 
-bool unit_commitment_start(const ProblemView& problem, std::vector<double>& x,
-                           StartBudget& budget) {
+const char* step_name(UnitCommitmentStep step) {
+    switch (step) {
+        case UnitCommitmentStep::kNotRun:
+            return "not_run";
+        case UnitCommitmentStep::kBinaries:
+            return "binaries";
+        case UnitCommitmentStep::kColumns:
+            return "columns";
+        case UnitCommitmentStep::kGroups:
+            return "groups";
+        case UnitCommitmentStep::kProducts:
+            return "products";
+        case UnitCommitmentStep::kPeriods:
+            return "periods";
+        case UnitCommitmentStep::kCouplings:
+            return "couplings";
+        case UnitCommitmentStep::kOrder:
+            return "order";
+        case UnitCommitmentStep::kSearch:
+            return "search";
+    }
+    return "?";
+}
+
+const char* outcome_name(UnitCommitmentOutcome outcome) {
+    switch (outcome) {
+        case UnitCommitmentOutcome::kNotRun:
+            return "not_run";
+        case UnitCommitmentOutcome::kDeclined:
+            return "declined";
+        case UnitCommitmentOutcome::kCap:
+            return "cap";
+        case UnitCommitmentOutcome::kDeadline:
+            return "deadline";
+        case UnitCommitmentOutcome::kNoPoint:
+            return "no_point";
+        case UnitCommitmentOutcome::kKept:
+            return "kept";
+    }
+    return "?";
+}
+
+bool unit_commitment_start(const ProblemView& problem, std::vector<double>& x, StartBudget& budget,
+                           UnitCommitmentReport* report) {
+    UnitCommitmentReport local;
+    UnitCommitmentReport& out = report != nullptr ? *report : local;
+    out = {.step = UnitCommitmentStep::kBinaries};
     const size_t cap = unit_commitment_effort_cap(budget);
     if (cap == 0 || budget.charge(0)) {
+        out.outcome =
+            budget.expired() ? UnitCommitmentOutcome::kDeadline : UnitCommitmentOutcome::kCap;
         return false;
     }
     const HighsInt n_binary = count_binaries(problem, budget);
     if (std::cmp_less(n_binary, kUnitCommitmentMinGroups) || n_binary == problem.ncol) {
+        out.outcome = UnitCommitmentOutcome::kDeclined;
         return false;
     }
     UnitCommitmentStart start(problem, budget, cap);
-    return start.recognise() && start.search(x);
+    return start.recognise(out) && start.search(x, out);
 }
