@@ -1411,6 +1411,35 @@ TEST_CASE("personas: the network start certifies a fixed-charge network and comm
     }
 }
 
+TEST_CASE("personas: a kept feasible start is not clamped to the start magnitude (#379)",
+          "[core][fj_personas]") {
+    // The network scaled by 1e7: demands 2e7 and 3e7, flows up to 1e8, so
+    // whichever tree is kept carries a flow past 1e7; clamping it would
+    // break flow conservation, and nothing offers the tree before the
+    // worker starts.
+    HighsLp lp = fixed_charge_network();
+    for (HighsInt col = 3; col < 6; ++col) {
+        lp.col_upper_[col] = 1e8;
+    }
+    for (HighsInt e = 0; e < 3; ++e) {
+        lp.a_matrix_.value_[lp.a_matrix_.start_[e]] = -1e8;
+    }
+    lp.row_lower_[3] = lp.row_upper_[3] = 2e7;
+    lp.row_lower_[4] = lp.row_upper_[4] = 3e7;
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    REQUIRE(network_start_applies(structure));
+    REQUIRE(lane_runs_network(1));
+    REQUIRE_FALSE(lane_propagates(1));
+    std::vector<double> start;
+    StartBudget budget(s.exec, 1'000'000);
+    REQUIRE(apply_lane_start(1, lane_persona(structure, s.problem.nnz, 1), s.problem, structure, 0,
+                             start, budget));
+    CHECK(is_feasible(lp, start));
+    CHECK(std::ranges::max(start) > kStartMagnitudeLimit);
+}
+
 TEST_CASE("personas: the network start reparents a node onto a cheaper shared path",
           "[core][fj_personas]") {
     // Unit demand at n1 and n2, fixed costs only (jitter `kNetworkJitter`):

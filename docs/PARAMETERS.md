@@ -2829,10 +2829,11 @@ its passes over the rows, O(passes · nnz log width), gated by
 `kPersonaNnzLimit` — is added to its slot's first attempt and taken off
 that worker's own budget (`StartBudget`). Every step of a lane start, bound
 propagation included, reads the integer domains capped at
-`kIntegerDomainLimit` (cuOpt's `cap_integer_domains`), and the start ends
-with every column clamped to `kStartMagnitudeLimit` (cuOpt's
-`clamp_start_magnitude`, #379), so no step sends a column to a far finite
-bound. A long-lived slot plans its lane,
+`kIntegerDomainLimit` (cuOpt's `cap_integer_domains`), and a start the lane
+table builds ends with every column, continuous ones too, clamped to
+`kStartMagnitudeLimit` (cuOpt's `clamp_start_magnitude`, #379), unless it
+is reported feasible (a kept point, which cuOpt reports before its clamp
+and nothing here offers first). A long-lived slot plans its lane,
 builds its first worker and books both in its first attempt. **Reading
 taken**: a long-lived slot resumed after a root restart starts as its lane
 again in the new presolved space, seeding rule included, as the chain's FJ
@@ -2857,7 +2858,8 @@ steps by size and still runs its anchor repair, ordinal midpoint and
 precedence start. The integer cap and the start clamp (#379) hold a start
 the lane table builds; a lane that keeps its point, a seeded lane with no
 network start and lane 0 start unclamped, where cuOpt clamps every lane's
-start. Only a propagating lane's workers search the capped domains, and no
+start, and so does a start reported feasible, which cuOpt reports before
+clamping it. Only a propagating lane's workers search the capped domains, and no
 worker holds its moves to `kStartMagnitudeLimit`, as cuOpt's climber does
 on every lane: FJ's own search is outside the lane starts. The precedence start stops at `kPrecedenceEffortCap`
 units of its own charge, read at every row, where cuOpt reads a 0.05 s

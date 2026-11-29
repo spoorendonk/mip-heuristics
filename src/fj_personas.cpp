@@ -76,9 +76,11 @@
 //   `clamp_start_magnitude`, #379) hold a start the lane table builds
 //   (`apply_persona`); a lane that keeps its point, a seeded lane with no
 //   network start and lane 0 start as FJ does, unclamped, where cuOpt clamps
-//   every lane's start.  Only a propagating lane's workers search the capped
-//   domains, the others the model's bounds, and no worker holds its moves to
-//   `kStartMagnitudeLimit`, as cuOpt's climber does on every lane
+//   every lane's start.  Nor is a start `apply_persona` reports feasible
+//   clamped: cuOpt reports a kept point (`try_commit_start`) before its
+//   clamp, and nothing offers it here before the worker starts from it.  Only a propagating lane's
+//   workers search the capped domains, the others the model's bounds, and no worker holds its moves
+//   to `kStartMagnitudeLimit`, as cuOpt's climber does on every lane
 //   (`search/update.hpp`): FJ's own search is outside the lane starts.
 
 void StartBudget::poll() {
@@ -1887,7 +1889,10 @@ bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
     const bool feasible = apply_persona_steps(persona, network, base, structure, seed, start,
                                               budget, domains, basis, check_feasible);
     // A seeded lane whose network start kept nothing has no start to clamp.
-    if (start.size() == static_cast<size_t>(problem.ncol)) {
+    // A feasible start is not clamped: cuOpt's `try_commit_start` reports a
+    // kept point before its clamp, and nothing here offers it first, so the
+    // clamp could cut the only copy of a feasible point.
+    if (!feasible && start.size() == static_cast<size_t>(problem.ncol)) {
         clamp_start_magnitude(domains != nullptr ? with_domains(base, *domains) : base, start,
                               budget);
     }

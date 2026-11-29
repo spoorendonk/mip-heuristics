@@ -705,9 +705,9 @@ void bound_propagation(const ProblemView& problem, LaneDomains& domains, StartBu
 // worker's), read by the ambiguous-lock, network and affine steps only.
 // Every step reads the model's bounds with its integer domains capped at
 // `kIntegerDomainLimit` (cuOpt's `cap_integer_domains`), and a built start
-// ends clamped to `kStartMagnitudeLimit` (cuOpt's `clamp_start_magnitude`),
-// after the feasibility below is decided, as cuOpt's clamp follows its
-// `feasible_found`.
+// the feasibility below does not report ends clamped to
+// `kStartMagnitudeLimit` (cuOpt's `clamp_start_magnitude`); a feasible one
+// is kept whole, as cuOpt reports a kept point before its clamp.
 // With `domains` (a slot that `lane_propagates`), they are set to the
 // capped bounds and, after the persona's steps, propagated
 // (`bound_propagation`), the start clamped into them, and the network and
