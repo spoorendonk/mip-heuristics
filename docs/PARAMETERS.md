@@ -4134,14 +4134,28 @@ must move with them on a HiGHS bump.
 - **Default**: `64`
 - **Meaning**: the grid climber's selection scan (`select_block`), its
   related-column marking (`mark_related`), a local minimum's weight change
-  (`minimum_weights`), its escape's scoring (`escape_block`) and the lift
-  and breakthrough moves' substitution (`substitute_moves`, #417) each run
-  this many blocks of 256 threads per climber, grid-striding over the
-  scanned admissible columns, the moved column's related cells, the rows,
-  the escape row's columns, or the admissible columns; `select_reduce` and `escape_reduce` then
-  reduce the blocks' best keys in one block, so it is at most 256. Moves no
+  (`minimum_weights`), its escapes' scoring (`escape_block`, and with
+  `objective_moves` `escape_break_block` and `escape_sat_block`, #418) and
+  the lift and breakthrough moves' substitution (`substitute_moves`, #417)
+  each run this many blocks of 256 threads per climber, grid-striding over
+  the scanned admissible columns, the moved column's related cells, the
+  rows, the escape row's columns, the objective columns, or the admissible
+  columns; `select_reduce` and the escapes' reduces (`escape_reduce`,
+  `escape_break_reduce`, `escape_sat_reduce`) then reduce the blocks' best
+  keys in one block, so it is at most 256. Moves no
   result: each argmax ties to the larger column (or later cell), a total
   order any reduction finds. A starting point for #322's load balancing.
+
+### `kSatisfiedRowSample` — rows a satisfied-row escape samples per column
+
+- **File**: `src/gpu/grid_climber.cu`
+- **Default**: `20`
+- **Meaning**: a local minimum's satisfied-row escape (`escape_sat_block`,
+  `objective_moves`, #418) takes each satisfied row of an objective column
+  with probability `min(1, 20 / rows)`, `rows` the column's row count, so
+  about this many per column: cuOpt's literal (`feasibility_jump_kernels.cu`,
+  its satisfied-mode MTM). Each cell's draw is its own (`GridDraw::kSatRow`).
+  Larger weighs more rows per escape, at more cells scanned.
 
 ### `kEffortSample` — a grid step's sample in its effort
 

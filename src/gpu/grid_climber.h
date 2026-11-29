@@ -15,7 +15,8 @@
 // **Partly built (#318's parts, #393-#395, #320, #416).**  Feasibility mode,
 // and the objective mode's score and weights (`Options::objective`, off by
 // default) and its lift and breakthrough moves (`Options::objective_moves`,
-// #417, off by default); its escapes are #418.  `seed`
+// #417, off by default), which also turns on a local minimum's objective
+// escapes (#418).  `seed`
 // builds a climber's state (LHS, violated set, every candidate); a step
 // selects, applies, refreshes the related columns, handles a local minimum
 // (weight bumps, smoothing, escape move), with cuOpt's tabu when
@@ -60,6 +61,7 @@
 //     `read_best` copies the point and synchronizes the climber's stream,
 //     so the race calls it only when `improvements` has grown.
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -89,6 +91,7 @@ enum class GridDraw : std::uint64_t {
     kSmooth,       // whether a local minimum smooths the weights or bumps them
     kEscapeRow,    // which violated row, in row order, a local minimum escapes by
     kTabuTenure,   // the tenure of the step's move (`GridTabuRule::tenure`)
+    kSatRow,       // a satisfied-row escape's sample, cell `p`'s `grid_mix(draw ^ p)`
 };
 
 [[nodiscard]] constexpr std::uint64_t grid_mix(std::uint64_t z) {
@@ -283,8 +286,12 @@ public:
         // breakthrough move, the step that takes the objective to the target.
         // A column whose candidate the compaction admits on the tabu but not
         // on its score takes its lift move, else its breakthrough move, in
-        // its candidate's place when that move's base is positive.  Needs
-        // `objective`; `create` refuses it without.  Off until a measurement
+        // its candidate's place when that move's base is positive.  A local
+        // minimum then escapes in cuOpt's order (#418): the violated row's
+        // MTM; above a finite target, the best breakthrough move under the
+        // strong tabu when strictly better; with neither, the best
+        // satisfied-row MTM of an objective column, with a positive base.
+        // Needs `objective`; `create` refuses it without.  Off until a measurement
         // turns it on.
         bool objective_moves = false;
         // Whether candidates are refreshed load-balanced (#322): each
@@ -516,6 +523,13 @@ public:
         std::vector<std::int32_t> weight_left, weight_right;
         std::vector<std::int32_t> violated, violated_pos;
         std::vector<std::uint8_t> violated_bit;
+        // The last step's local-minimum escapes (#418), stale unless it was
+        // at one: escapes 1-3's best scores (the violated row's MTM, the
+        // breakthrough, the satisfied-row MTM; `kNoMove` for none or not
+        // run), and which gave the move (1-3, 0 for none).
+        std::array<std::int64_t, 3> escape_base{kNoMove, kNoMove, kNoMove};
+        std::array<std::int64_t, 3> escape_bonus{kNoMove, kNoMove, kNoMove};
+        std::int32_t escape_taken = 0;
     };
     [[nodiscard]] bool read_state(std::int32_t climber, State& out, std::string& error) const;
 

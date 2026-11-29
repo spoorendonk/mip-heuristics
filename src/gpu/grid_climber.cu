@@ -135,7 +135,11 @@ constexpr int kRefreshBlocks = 1024;
 // The admissible candidates upstream's `selectScalarVariable` samples, the
 // share of a scan's own pick in its effort (the design note, section 9).
 constexpr std::int32_t kEffortSample = 25;
-static_assert(kStepBlocks <= kThreads, "select_reduce and escape_reduce take one key per thread");
+// The satisfied rows a satisfied-row escape samples per objective column, in
+// expectation (cuOpt's literal, K:288-291).
+constexpr double kSatisfiedRowSample = 20.0;
+static_assert(kStepBlocks <= kThreads,
+              "select_reduce and the escapes' reduces take one key per thread");
 
 std::int64_t padded(std::int64_t count) {
     return (count + kPad - 1) / kPad * kPad;
@@ -226,6 +230,13 @@ struct Tally {
     // point below the target, and the objective weight.
     double objective;
     std::int32_t objective_weight;
+    // A local minimum's escapes (#418), as its step left them: each one's
+    // best score, the MTM over a violated row's, the breakthrough's and the
+    // satisfied-row MTM's (`kNoScore` for none or not run), and which of
+    // them gave the move (1 to 3, 0 for none).  Stale on any other step.
+    std::int64_t escape_base[3];
+    std::int64_t escape_bonus[3];
+    std::int32_t escape_taken;
 };
 
 // A launch's control block, on the device: the steps it may take and the
@@ -295,6 +306,9 @@ struct Climbers {
     std::int32_t* admissible_count;
     // Each block's best key of the selection's scan.
     Key* keys;
+    // Each block's best key's value, where the key's column does not give
+    // it back: the satisfied-row escape's (#418).
+    double* key_value;
     // The step's move: its column (-1 for none) and new value.
     std::int32_t* move_col;
     double* move_value;
@@ -1579,6 +1593,13 @@ __global__ void __launch_bounds__(kThreads)
     if (threadIdx.x != 0) {
         return;
     }
+    t.escape_base[0] = best.base;
+    t.escape_bonus[0] = best.bonus;
+    for (std::int32_t e = 1; e < 3; ++e) {
+        t.escape_base[e] = kNoScore;
+        t.escape_bonus[e] = kNoScore;
+    }
+    t.escape_taken = best.index >= 0 ? 1 : 0;
     if (best.index >= 0) {
         const std::int32_t r = t.escape_row;
         const std::int32_t q = m.row_start[r] + best.index;
@@ -1593,6 +1614,225 @@ __global__ void __launch_bounds__(kThreads)
     t.full_refresh = 1;
     if (t.since_improvement > static_cast<std::uint64_t>(ch.minima_for_exit)) {
         t.finished = 1;
+    }
+}
+
+// The objective escapes (#418, `Options::objective_moves`; cuOpt's
+// `handle_local_minimum_kernel` after its MTM, K:1398-1437 of the design
+// note on #315, section 6), each a no-op for a climber not at a minimum.
+// Escape 2, while the point is above a finite target: every objective
+// column's breakthrough value at its point, under the strong tabu (with
+// `Options::tabu`), scored as the first escape scores, the grid's best key
+// replacing the first escape's move only when strictly better, `(base,
+// bonus)` as cuOpt's `bm_best_score > best_score`.  Binary columns are
+// weighed too: cuOpt's escape walks its objective columns with
+// `get_breakthrough_move`, without the step's non-binary filter.
+__device__ bool escape_breaks(const Climbers& c, std::int64_t k) {
+    return c.objective_moves && !halted(c) && c.tally[k].minimum != 0 && breaks(c, k);
+}
+
+__global__ void __launch_bounds__(kThreads)
+    escape_break_block(GridModelView m, Climbers c, std::int32_t first, Choice ch) {
+    __shared__ BlockReduce::TempStorage tmp;
+    const std::int64_t k = first + blockIdx.y;
+    if (!escape_breaks(c, k)) {
+        return;
+    }
+    const Tally& t = c.tally[k];
+    const double target = target_of(c, t);
+    const double* x = c.x + (k * c.col_stride);
+    const double* lhs = c.lhs + (k * c.row_stride);
+    const std::int32_t* weight_left = c.weight_left + (k * c.row_stride);
+    const std::int32_t* weight_right = c.weight_right + (k * c.row_stride);
+    Key best = kNoKey;
+    for (std::int32_t o = static_cast<std::int32_t>(blockIdx.x); o < m.nobj;
+         o += static_cast<std::int32_t>(gridDim.x)) {
+        const std::int32_t j = m.obj_cols[o];
+        const double v = breakthrough_value(m, t, target, j, x[j]);
+        const double delta = v - x[j];
+        if (fabs(delta) <= m.equality_tol || !isfinite(v) ||
+            (ch.tabu && !admitted(m, c, ch, k, j, delta, GridTabu::kStrong))) {
+            continue;
+        }
+        const Score s =
+            ScoreSum{}(score_candidate(m, lhs, weight_left, weight_right, j, delta, tmp),
+                       objective_share(m, c, k, j, delta));
+        const Key key{s.base, s.bonus + objective_bonus(m, c, k, j, delta), j};
+        if (threadIdx.x == 0 && greater(key, best)) {
+            best = key;
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        c.keys[(k * kStepBlocks) + blockIdx.x] = best;
+    }
+}
+
+__device__ bool beats(std::int64_t base, std::int64_t bonus, std::int64_t than_base,
+                      std::int64_t than_bonus) {
+    return base != than_base ? base > than_base : bonus > than_bonus;
+}
+
+__global__ void __launch_bounds__(kThreads)
+    escape_break_reduce(GridModelView m, Climbers c, std::int32_t first) {
+    __shared__ KeyReduce::TempStorage tmp;
+    const std::int64_t k = first + blockIdx.x;
+    if (!escape_breaks(c, k)) {
+        return;
+    }
+    const Key key = threadIdx.x < kStepBlocks ? c.keys[(k * kStepBlocks) + threadIdx.x] : kNoKey;
+    const Key best = KeyReduce(tmp).Reduce(key, KeyMax{});
+    if (threadIdx.x != 0) {
+        return;
+    }
+    Tally& t = c.tally[k];
+    t.escape_base[1] = best.base;
+    t.escape_bonus[1] = best.bonus;
+    if (best.index >= 0 && beats(best.base, best.bonus, t.escape_base[0], t.escape_bonus[0])) {
+        const std::int32_t j = best.index;
+        c.move_col[k] = j;
+        c.move_value[k] = breakthrough_value(m, t, target_of(c, t), j, c.x[(k * c.col_stride) + j]);
+        t.escape_taken = 2;
+    }
+}
+
+// Column `j`'s MTM value at `x` for a satisfied row `[lo, hi]` at `lhs`, its
+// coefficient `a` (cuOpt's `get_mtm_for_constraint` and `compute_best_mtm`
+// over satisfied rows): the row's first finite side, the lower first, made
+// tight; on an integer column rounded `floor(. + tol)` when `a * sign > 0`
+// (`sign` -1 for the lower side, +1 for the upper), else `ceil(. - tol)`;
+// past the column's bounds the lower bound when `a * sign > 0`, else the
+// upper, cuOpt's objective-mode fallback read literally, which from a
+// satisfied row is the bound the move heads away from (a violated row's
+// MTM clamps, `mtm_value`, where the two agree).  Not finite when that
+// bound is infinite.
+__device__ double satisfied_mtm_value(const GridModelView& m, double lhs, double lo, double hi,
+                                      double a, std::int32_t j, double x) {
+    const bool lower = isfinite(lo);
+    const double side = lower ? lo : hi;
+    const bool positive = (a > 0.0) != lower;  // `a * sign > 0`
+    double v = x + ((side - lhs) / a);
+    if (m.col_is_int[j] != 0) {
+        v = positive ? floor(v + m.equality_tol) : ceil(v - m.equality_tol);
+    }
+    if (v < m.col_lower[j] || v > m.col_upper[j]) {
+        v = positive ? m.col_lower[j] : m.col_upper[j];
+    }
+    return m.col_is_int[j] != 0 ? round(v) : v;
+}
+
+// Escape 3, only when the first two gave no move: each objective column of
+// a non-fixed range takes the best of its satisfied rows' MTM values, each
+// row sampled with probability `min(1, kSatisfiedRowSample / rows)`, each value
+// scored over the column as the first escape scores, ties to the smaller
+// value; the column then passes the strong tabu (with `Options::tabu`), and
+// the grid's best key is the move only with a positive base (K:1431).
+// cuOpt's satisfied-mode moves ask for a finite objective, which the point's
+// always is, and draw their samples from one stream per column seeded by
+// the iteration alone, so every column draws the same sequence; here each
+// cell's draw is its own (`GridDraw::kSatRow`, the cell mixed in), counter
+// based as every draw.  cuOpt's numerical-stability filter
+// (`move_numerically_stable`) is left out, as from every MTM candidate here.
+__device__ bool escape_satisfied(const Climbers& c, std::int64_t k) {
+    return c.objective_moves && !halted(c) && c.tally[k].minimum != 0 && c.move_col[k] < 0 &&
+           isfinite(c.tally[k].objective);
+}
+
+__global__ void __launch_bounds__(kThreads)
+    escape_sat_block(GridModelView m, Climbers c, std::int32_t first, Choice ch) {
+    __shared__ BlockReduce::TempStorage tmp;
+    const std::int64_t k = first + blockIdx.y;
+    if (!escape_satisfied(c, k)) {
+        return;
+    }
+    const double* x = c.x + (k * c.col_stride);
+    const double* lhs = c.lhs + (k * c.row_stride);
+    const std::int32_t* weight_left = c.weight_left + (k * c.row_stride);
+    const std::int32_t* weight_right = c.weight_right + (k * c.row_stride);
+    const std::uint32_t* bits = c.violated_bits + (k * c.row_words);
+    const std::uint64_t draws =
+        grid_draw(c.seeds[k], static_cast<std::int32_t>(k), c.steps[k], GridDraw::kSatRow);
+    Key best = kNoKey;
+    double best_value = 0.0;
+    for (std::int32_t o = static_cast<std::int32_t>(blockIdx.x); o < m.nobj;
+         o += static_cast<std::int32_t>(gridDim.x)) {
+        const std::int32_t j = m.obj_cols[o];
+        if (m.col_lower[j] == m.col_upper[j]) {
+            continue;
+        }
+        const std::int32_t begin = m.col_start[j];
+        const std::int32_t end = m.col_start[j + 1];
+        const double chance = fmin(1.0, kSatisfiedRowSample / static_cast<double>(end - begin));
+        Score column{kNoScore, kNoScore};
+        double value = x[j];
+        for (std::int32_t p = begin; p < end; ++p) {
+            const std::int32_t r = m.col_row[p];
+            if (bit(bits, r) ||
+                grid_uniform(grid_mix(draws ^ static_cast<std::uint64_t>(p))) > chance) {
+                continue;
+            }
+            const double v = satisfied_mtm_value(m, lhs[r], m.cell_lower[p], m.cell_upper[p],
+                                                 m.col_value[p], j, x[j]);
+            const double delta = v - x[j];
+            if (!isfinite(v) || fabs(delta) <= m.equality_tol) {
+                continue;
+            }
+            Score s = ScoreSum{}(score_candidate(m, lhs, weight_left, weight_right, j, delta, tmp),
+                                 objective_share(m, c, k, j, delta));
+            s.bonus += objective_bonus(m, c, k, j, delta);
+            if (threadIdx.x == 0 &&
+                (beats(s.base, s.bonus, column.base, column.bonus) ||
+                 (s.base == column.base && s.bonus == column.bonus && v < value))) {
+                column = s;
+                value = v;
+            }
+            __syncthreads();
+        }
+        if (threadIdx.x != 0 || column.base == kNoScore) {
+            continue;
+        }
+        const double delta = value - x[j];
+        if (ch.tabu && !admitted(m, c, ch, k, j, delta, GridTabu::kStrong)) {
+            continue;
+        }
+        const Key key{column.base, column.bonus, j};
+        if (greater(key, best)) {
+            best = key;
+            best_value = value;
+        }
+    }
+    if (threadIdx.x == 0) {
+        c.keys[(k * kStepBlocks) + blockIdx.x] = best;
+        c.key_value[(k * kStepBlocks) + blockIdx.x] = best_value;
+    }
+}
+
+__global__ void __launch_bounds__(kThreads) escape_sat_reduce(Climbers c, std::int32_t first) {
+    __shared__ KeyReduce::TempStorage tmp;
+    __shared__ Key best;
+    const std::int64_t k = first + blockIdx.x;
+    if (!escape_satisfied(c, k)) {
+        return;
+    }
+    const Key key = threadIdx.x < kStepBlocks ? c.keys[(k * kStepBlocks) + threadIdx.x] : kNoKey;
+    const Key reduced = KeyReduce(tmp).Reduce(key, KeyMax{});
+    if (threadIdx.x == 0) {
+        best = reduced;
+    }
+    __syncthreads();
+    // The block whose key won, found by its column: blocks stride disjoint
+    // columns, so exactly one holds it.
+    if (best.index < 0 || threadIdx.x >= kStepBlocks ||
+        c.keys[(k * kStepBlocks) + threadIdx.x].index != best.index) {
+        return;
+    }
+    Tally& t = c.tally[k];
+    t.escape_base[2] = best.base;
+    t.escape_bonus[2] = best.bonus;
+    if (best.base > 0) {
+        c.move_col[k] = best.index;
+        c.move_value[k] = c.key_value[(k * kStepBlocks) + threadIdx.x];
+        t.escape_taken = 3;
     }
 }
 
@@ -1950,6 +2190,7 @@ struct GridClimber::Impl {
     DeviceBuffer<std::uint64_t> seeds, steps;
     DeviceBuffer<std::int64_t> tabu_up, tabu_down;
     DeviceBuffer<Key> keys;
+    DeviceBuffer<double> key_value;
     // `cub::DeviceSelect`'s scratch for one climber's compaction.
     DeviceBuffer<std::uint8_t> select_temp;
     std::size_t select_temp_bytes = 0;
@@ -2058,7 +2299,8 @@ struct GridClimber::Impl {
             !move_value.allocate(cl, what, error) || !seeds.allocate(cl, what, error) ||
             !steps.allocate(cl, what, error) || !tabu_up.allocate(cols, what, error) ||
             !tabu_down.allocate(cols, what, error) ||
-            !keys.allocate(cl * static_cast<std::size_t>(kStepBlocks), what, error)) {
+            !keys.allocate(cl * static_cast<std::size_t>(kStepBlocks), what, error) ||
+            !key_value.allocate(cl * static_cast<std::size_t>(kStepBlocks), what, error)) {
             return false;
         }
         // The size query only: the predicate is never called.
@@ -2090,6 +2332,7 @@ struct GridClimber::Impl {
         view.admissible = admissible.get();
         view.admissible_count = admissible_count.get();
         view.keys = keys.get();
+        view.key_value = key_value.get();
         view.move_col = move_col.get();
         view.move_value = move_value.get();
         view.seeds = seeds.get();
@@ -2352,8 +2595,9 @@ struct GridClimber::Impl {
     // `listen`, or on the budget), weigh the lift and breakthrough moves
     // (`objective_moves`), compact the admissible columns, put the
     // substitutes in place (`substitute_moves`), select,
-    // at a local minimum change the weights and find the escape move,
-    // apply, check the point, mark the related columns, refresh them; then
+    // at a local minimum change the weights and find the escape move (with
+    // `objective_moves`, the breakthrough and satisfied-row escapes after
+    // it), apply, check the point, mark the related columns, refresh them; then
     // the periodic recompute of each climber it is due for.  The host
     // decides nothing between two steps, so a graph replays them as they
     // are.
@@ -2390,6 +2634,12 @@ struct GridClimber::Impl {
         escape_row<<<cl, kThreads, 0, stream>>>(m, view, 0);
         escape_block<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0, ch);
         escape_reduce<<<cl, kThreads, 0, stream>>>(m, view, 0, ch);
+        if (options.objective_moves && m.nobj > 0) {
+            escape_break_block<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0, ch);
+            escape_break_reduce<<<cl, kThreads, 0, stream>>>(m, view, 0);
+            escape_sat_block<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0, ch);
+            escape_sat_reduce<<<cl, kThreads, 0, stream>>>(view, 0);
+        }
         apply_move<<<cl, kThreads, 0, stream>>>(m, view, 0, ch);
         check_best<<<cl, kThreads, 0, stream>>>(m, view, 0);
         mark_related<<<dim3(kStepBlocks, cl), kThreads, 0, stream>>>(m, view, 0);
@@ -2701,6 +2951,11 @@ bool GridClimber::read_state(std::int32_t climber, State& out, std::string& erro
     out.last_small = tally.last_small;
     out.objective = tally.objective;
     out.objective_weight = tally.objective_weight;
+    for (std::size_t e = 0; e < out.escape_base.size(); ++e) {
+        out.escape_base[e] = tally.escape_base[e];
+        out.escape_bonus[e] = tally.escape_bonus[e];
+    }
+    out.escape_taken = tally.escape_taken;
     // `target_of`, as the next step reads it: the next launch writes
     // `set_target_objective`'s latest.
     out.target = std::fmin(s.target_objective, tally.best_objective) - 1e-4;

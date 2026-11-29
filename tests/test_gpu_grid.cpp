@@ -1538,6 +1538,280 @@ TEST_CASE("gpu_fj: a grid climber's lift and breakthrough moves score, keep rows
     REQUIRE(substituted > 0);
 }
 
+namespace {
+
+// An escape's best move as the host recomputes it: its column (-1 for none),
+// value and score.
+struct Escape {
+    std::int32_t col = -1;
+    double value = 0.0;
+    Score score{kNoMove, kNoMove};
+};
+
+// Whether `(base, bonus, col)` beats escape `e`'s best, ties to the larger
+// column, as the device's keys.
+bool better(const Score& s, std::int32_t col, const Escape& e) {
+    if (s.base != e.score.base) {
+        return s.base > e.score.base;
+    }
+    if (s.bonus != e.score.bonus) {
+        return s.bonus > e.score.bonus;
+    }
+    return col > e.col;
+}
+
+// Escape 2 from state `esc` (the state before the step, with the minimum's
+// weights): every objective column's breakthrough move, binaries included,
+// under the strong tabu, its score the candidate's with the objective's
+// share and crossing bonus.
+Escape escape_breakthrough(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,
+                           const GridClimber::Options& o, const Memory& mem, std::uint64_t seed,
+                           std::uint64_t step, const GridClimber::State& esc) {
+    Escape best;
+    for (std::int32_t j = 0; j < d.ncol; ++j) {
+        if (a.col_cost[j] == 0.0) {
+            continue;
+        }
+        const Candidate c = breakthrough_move(a, d, esc, j);
+        const double delta = c.value - esc.x[j];
+        if (c.score.base == kNoMove ||
+            !admits(o, a, mem, gpu_fj::GridTabu::kStrong, seed, 0, step, j, delta)) {
+            continue;
+        }
+        Score s = c.score;
+        s.bonus += objective_move(a, esc, j, delta).bonus;
+        if (better(s, j, best)) {
+            best = {j, c.value, s};
+        }
+    }
+    return best;
+}
+
+// Column `j`'s MTM value at `x` for a satisfied row `[lo, hi]` at `lhs`,
+// coefficient `coeff` (cuOpt's `get_mtm_for_constraint`), written
+// independently of the kernel: the first finite side, the lower first, made
+// tight, rounded on an integer column down when `coeff * sign > 0` (`sign`
+// -1 for the lower side), else up; past a bound, the lower bound when
+// `coeff * sign > 0`, else the upper.
+double satisfied_mtm(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d, double lhs,
+                     double lo, double hi, double coeff, std::int32_t j, double x) {
+    const bool lower = std::isfinite(lo);
+    const double sign = lower ? -1.0 : 1.0;
+    const bool positive = coeff * sign > 0.0;
+    double v = x + (((lower ? lo : hi) - lhs) / coeff);
+    const bool integer = a.col_is_int[j] != 0;
+    if (integer) {
+        v = positive ? std::floor(v + d.equality_tol) : std::ceil(v - d.equality_tol);
+    }
+    if (v < a.col_lower[j] || v > a.col_upper[j]) {
+        v = positive ? a.col_lower[j] : a.col_upper[j];
+    }
+    return integer ? std::round(v) : v;
+}
+
+// Escape 3 from state `esc`: each objective column of a non-fixed range
+// takes the best (ties to the smaller value) of its satisfied rows' MTM
+// values, each row sampled as the device draws it (`GridDraw::kSatRow`),
+// then passes the strong tabu; the grid's best.  `sampled`/`skipped` count
+// the satisfied rows the draw took and left.
+Escape escape_satisfied(const gpu_fj::GridModel::Arrays& a, const gpu_fj::GridModelData& d,
+                        const GridClimber::Options& o, const Memory& mem, std::uint64_t seed,
+                        std::uint64_t step, const GridClimber::State& esc, std::int64_t& sampled,
+                        std::int64_t& skipped) {
+    const std::uint64_t draws = gpu_fj::grid_draw(seed, 0, step, gpu_fj::GridDraw::kSatRow);
+    Escape best;
+    for (std::int32_t j = 0; j < d.ncol; ++j) {
+        if (a.col_cost[j] == 0.0 || a.col_lower[j] == a.col_upper[j]) {
+            continue;
+        }
+        const std::int32_t begin = a.col_start[j];
+        const std::int32_t end = a.col_start[j + 1];
+        const double chance = std::fmin(1.0, 20.0 / static_cast<double>(end - begin));
+        Escape column;
+        for (std::int32_t p = begin; p < end; ++p) {
+            const std::int32_t r = a.col_row[p];
+            if (esc.violated_bit[r] != 0) {
+                continue;
+            }
+            if (gpu_fj::grid_uniform(gpu_fj::grid_mix(draws ^ static_cast<std::uint64_t>(p))) >
+                chance) {
+                ++skipped;
+                continue;
+            }
+            ++sampled;
+            const double v = satisfied_mtm(a, d, esc.lhs[r], a.cell_lower[p], a.cell_upper[p],
+                                           a.col_value[p], j, esc.x[j]);
+            const double delta = v - esc.x[j];
+            if (!std::isfinite(v) || std::fabs(delta) <= d.equality_tol) {
+                continue;
+            }
+            Score s = score_move(a, d, esc.lhs, esc.weight_left, esc.weight_right, j, delta);
+            const Score share = objective_move(a, esc, j, delta);
+            s.base += share.base;
+            s.bonus += share.bonus;
+            const Score& b = column.score;
+            if (s.base > b.base || (s.base == b.base && s.bonus > b.bonus) ||
+                (s.base == b.base && s.bonus == b.bonus && v < column.value)) {
+                column = {j, v, s};
+            }
+        }
+        if (column.col < 0 || !admits(o, a, mem, gpu_fj::GridTabu::kStrong, seed, 0, step, j,
+                                      column.value - esc.x[j])) {
+            continue;
+        }
+        if (better(column.score, j, best)) {
+            best = column;
+        }
+    }
+    return best;
+}
+
+}  // namespace
+
+// The objective escapes (#418) after the violated row's MTM (escape 1), from
+// a feasible start aimed at its objective and from a bound start, with the
+// tabu; on presolved instances and on unpresolved ones with a costed column
+// over every row, whose satisfied rows outnumber the sample's 20, so the
+// draw leaves some (escape 3 is rare: bell5's and gesa2's minima give it a
+// few times, the dense column more).  At every local minimum the host recomputes escapes 2 and 3
+// from the state before the step and the minimum's weights: escape 2's best (above a finite target)
+// matches the device's, and is the move iff strictly better than escape 1's; escape 3 runs only
+// when neither gave a move, its best matches, and is the move iff its base is positive.  Each
+// branch is seen, and the satisfied-row draw both takes and leaves rows.
+TEST_CASE("gpu_fj: a grid climber's objective escapes follow escape 1 in cuOpt's order", "[gpu]") {
+    constexpr std::uint64_t kSteps = 400;
+    constexpr std::uint64_t kSeed = 3;
+    constexpr std::int32_t kWeight = 4;
+    std::int64_t minima = 0;
+    std::int64_t breakthrough_taken = 0;  // escape 2 strictly beat escape 1
+    std::int64_t breakthrough_lost = 0;   // escape 2 had a move, escape 1's was not worse
+    std::int64_t satisfied_taken = 0;     // escape 3 ran and moved
+    std::int64_t satisfied_declined = 0;  // escape 3 ran without a positive move
+    std::int64_t sampled = 0;
+    std::int64_t skipped = 0;
+    struct Case {
+        const char* instance;
+        bool dense;  // unpresolved, with a costed column over every row
+    };
+    for (const auto& [instance, dense] :
+         {Case{"bell5.mps", false}, Case{"lseu.mps", false}, Case{"gesa2.mps", false},
+          Case{"bell5.mps", true}, Case{"dcmulti.mps", true}}) {
+        INFO(instance << (dense ? " with a dense column" : ""));
+        Highs highs;
+        gpu_test::read(highs, instance);
+        HighsLp lp;
+        if (dense) {
+            const auto nrow = static_cast<HighsInt>(highs.getLp().num_row_);
+            std::vector<HighsInt> index(static_cast<std::size_t>(nrow));
+            std::vector<double> value(static_cast<std::size_t>(nrow));
+            for (HighsInt r = 0; r < nrow; ++r) {
+                index[r] = r;
+                value[r] = r % 2 == 0 ? 1.0 : -1.0;
+            }
+            REQUIRE(highs.addCol(1.0, 0.0, 50.0, nrow, index.data(), value.data()) ==
+                    HighsStatus::kOk);
+            REQUIRE(highs.changeColIntegrality(highs.getLp().num_col_ - 1,
+                                               HighsVarType::kInteger) == HighsStatus::kOk);
+            lp = highs.getLp();
+        } else {
+            REQUIRE(highs.presolve() == HighsStatus::kOk);
+            lp = highs.getPresolvedLp();
+        }
+        const Setup s(lp, highs.getOptions().log_options);
+        const gpu_fj::GridHostModel host(s.problem);
+        const gpu_fj::GridModelData d = host.data();
+        const auto model = build_model(d, feasibility());
+        gpu_fj::GridModel::Arrays a;
+        std::string error;
+        REQUIRE(model->download(a, error));
+        const std::vector<double> feasible = feasible_start(*model, d);
+        for (const bool from_feasible : {true, false}) {
+            INFO("feasible start " << from_feasible);
+            GridClimber::Options o = feasibility();
+            o.objective = true;
+            o.objective_moves = true;
+            o.tabu = true;
+            auto climber = GridClimber::create(*model, o, error);
+            INFO(error);
+            REQUIRE(climber != nullptr);
+            const std::vector<double> start = from_feasible ? feasible : gpu_test::bound_start(d);
+            if (from_feasible) {
+                climber->set_target_objective(static_cast<double>(objective_of(a, start).first));
+            }
+            REQUIRE(climber->seed(0, start, kSeed, false, error));
+            GridClimber::Weights w;
+            REQUIRE(climber->export_weights(0, w, error));
+            w.objective = kWeight;
+            REQUIRE(climber->import_weights(0, w, error));
+            GridClimber::State st;
+            REQUIRE(climber->read_state(0, st, error));
+            GridClimber::Stats before;
+            REQUIRE(climber->stats(0, before, error));
+            for (std::uint64_t step = 0; step < kSteps && !before.finished; ++step) {
+                INFO("step " << step);
+                REQUIRE(climber->run(1, error));
+                GridClimber::State now;
+                REQUIRE(climber->read_state(0, now, error));
+                GridClimber::Stats after;
+                REQUIRE(climber->stats(0, after, error));
+                if (after.minima > before.minima) {
+                    ++minima;
+                    GridClimber::State esc = st;
+                    esc.weight_left = now.weight_left;
+                    esc.weight_right = now.weight_right;
+                    esc.objective_weight = now.objective_weight;
+                    const Memory mem{st.tabu_up, st.tabu_down, st.last_small};
+                    const bool first = now.escape_base[0] != kNoMove;
+                    const bool breaks = std::isfinite(st.target) && st.objective > st.target;
+                    const Escape second =
+                        breaks ? escape_breakthrough(a, d, o, mem, kSeed, before.steps, esc)
+                               : Escape{};
+                    REQUIRE(now.escape_base[1] == second.score.base);
+                    REQUIRE(now.escape_bonus[1] == second.score.bonus);
+                    const bool beats =
+                        second.col >= 0 && (second.score.base != now.escape_base[0]
+                                                ? second.score.base > now.escape_base[0]
+                                                : second.score.bonus > now.escape_bonus[0]);
+                    REQUIRE((now.escape_taken == 2) == beats);
+                    if (beats) {
+                        ++breakthrough_taken;
+                    } else if (second.col >= 0) {
+                        ++breakthrough_lost;
+                    }
+                    const bool runs = !first && second.col < 0;
+                    const Escape third = runs ? escape_satisfied(a, d, o, mem, kSeed, before.steps,
+                                                                 esc, sampled, skipped)
+                                              : Escape{};
+                    REQUIRE(now.escape_base[2] == third.score.base);
+                    REQUIRE(now.escape_bonus[2] == third.score.bonus);
+                    const bool moves = third.col >= 0 && third.score.base > 0;
+                    REQUIRE((now.escape_taken == 3) == moves);
+                    if (runs) {
+                        ++(moves ? satisfied_taken : satisfied_declined);
+                    }
+                    const Escape& taken = now.escape_taken == 2 ? second : third;
+                    if (now.escape_taken >= 2) {
+                        REQUIRE(now.last_move == taken.col);
+                        REQUIRE(now.x[taken.col] == taken.value);
+                    }
+                }
+                st = std::move(now);
+                before = after;
+            }
+        }
+    }
+    INFO("minima " << minima << ", breakthrough taken " << breakthrough_taken << ", lost "
+                   << breakthrough_lost << ", satisfied taken " << satisfied_taken << ", declined "
+                   << satisfied_declined << ", rows sampled " << sampled << ", skipped "
+                   << skipped);
+    REQUIRE(breakthrough_taken > 0);
+    REQUIRE(breakthrough_lost > 0);
+    REQUIRE(satisfied_taken > 0);
+    REQUIRE(satisfied_declined > 0);
+    REQUIRE(sampled > 0);
+    REQUIRE(skipped > 0);
+}
+
 // A launch replays the steps `run` takes, bit for bit (#320): the graph's
 // steps, its budget halting it part way through the fourth replay, and the
 // launch's queued replays leave every climber where `run` does.  The
