@@ -30,7 +30,10 @@ The GPU FJ arms (#266) need a MIP_HEURISTICS_CUDA binary, and `--dev-log` on
 the tree's first run for the report's GPU-lane counts (`[HeurSol] worker=`);
 the tree pins it, since dev logging inflates every solve's wall time.  The
 Scylla arms (#292) need one too, for cuPDLP on the GPU; `scylla_cuopt` reads
-against `scylla` and against main.
+against `scylla` and against main.  The lane-table arms' per-lane counts
+(`[HeurSol] lane=`, #312) need `--dev-log` the same way.  A lane is FJ slot
+`s % 16`, one slot per scheduler thread, so a host's `Thread count` caps which
+lanes run.
 
 Smoke only at one seed: a verdict from those runs is a choice of what to measure
 properly, never a default change.  `run_unsolved15.sh` is the measured run (#244).
@@ -78,7 +81,7 @@ CONFIG = "all"
 # instances of the list those slots stay seeded, so the arm would measure
 # seed noise there, which `main` already does.  The completion lanes (#369:
 # 1, 9, 11, 12, 15) build a start on any model, so this arm measures them on
-# these instances only.
+# these instances only; the `lanes` arm takes the whole list.
 PERSONA_INSTANCES = frozenset(
     {
         "csched008",
@@ -117,6 +120,8 @@ T_FIRST_SHIFT = 1.0
 Results = dict[str, dict[int, dict[str, SolveResult]]]
 
 FJ_GPU = "mip_heuristic_fj_gpu=true"
+FJ_PERSONAS = "mip_heuristic_fj_personas=true"  # FJ's lane table (#365)
+FJ_EXCHANGE = "mip_heuristic_fj_exchange=true"
 FJ_ONLY = ("mip_heuristic_fpr_effort=0", "mip_heuristic_local_mip_effort=0")
 # Scylla ships off; its arms turn it on at one vanilla FJ budget, the unit of
 # every effort option, with the patience gate left at its default (off).
@@ -142,12 +147,13 @@ class Arm:
 ARMS: tuple[Arm, ...] = (
     Arm(BASELINE),
     Arm("early_fj", ("mip_heuristic_early_fj_effort=1.0",)),
-    Arm("personas", ("mip_heuristic_fj_personas=true",), PERSONA_INSTANCES),
-    Arm(
-        "exchange",
-        ("mip_heuristic_fj_personas=true", "mip_heuristic_fj_exchange=true"),
-        EXCHANGE_INSTANCES,
-    ),
+    Arm("personas", (FJ_PERSONAS,), PERSONA_INSTANCES),
+    Arm("exchange", (FJ_PERSONAS, FJ_EXCHANGE), EXCHANGE_INSTANCES),
+    # The whole lane table with its exchange lanes (#312), on every instance:
+    # since #365-#406 a lane builds its start, weights, moves and escapes on
+    # any model, and keeps them with an incumbent, so the list-wide arm is the
+    # one that asks which lanes pay.
+    Arm("lanes", (FJ_PERSONAS, FJ_EXCHANGE)),
     Arm("ruin", ("mip_heuristic_ruin_effort=1.0",)),
     Arm("recombine", ("mip_heuristic_recombine_effort=1.0",)),
     # The LP start persona (#217) is a lane of fpr_lp, which ships off, so it
@@ -538,6 +544,56 @@ def gpu_lane_rows(
     return lines
 
 
+def fj_lane_rows(results: Results, seeds: list[int], instances: list[str]) -> list[str]:
+    """Which lanes of FJ's lane table paid, per arm that turns it on (#312).
+
+    From `[HeurSol] lane=`: per lane, the runs with an accepted FJ find on it,
+    its accepted finds, and the runs whose first accepted FJ find is its own.
+    A lane shows only once it has a find: `[HeurSol]` logs offers, not starts.
+    Lane -1 is an FJ find off the table, which a lane-table run should not
+    have.  Needs a dev-log tree, as `gpu_lane_rows` does; over `seeds`.
+    """
+    table_arms = {arm.name for arm in ARMS if FJ_PERSONAS in arm.options}
+    lines: list[str] = []
+    for arm in results:
+        if arm not in table_arms:
+            continue
+        runs = with_finds = 0
+        run_counts: dict[int, int] = {}
+        finds: dict[int, int] = {}
+        firsts: dict[int, int] = {}
+        for seed in seeds:
+            seed_runs = results[arm].get(seed, {})
+            for instance in instances:
+                r = seed_runs.get(instance)
+                if r is None:
+                    continue
+                runs += 1
+                fj = [s for s in r.heursol_samples if s.name == "fj" and s.accepted]
+                if not fj:
+                    continue
+                with_finds += 1
+                for lane in {s.lane for s in fj}:
+                    run_counts[lane] = run_counts.get(lane, 0) + 1
+                for s in fj:
+                    finds[s.lane] = finds.get(s.lane, 0) + 1
+                first = min(fj, key=lambda s: (s.dispatch, s.wall_ms)).lane
+                firsts[first] = firsts.get(first, 0) + 1
+        if lines:
+            lines.append("")
+        lines += [
+            f"{arm}: {runs} runs, {with_finds} with FJ finds",
+            "",
+            "| lane | runs with finds | accepted finds | first FJ find |",
+            "|---|---|---|---|",
+        ]
+        lines.extend(
+            f"| {lane} | {run_counts[lane]} | {finds[lane]} | {firsts.get(lane, 0)} |"
+            for lane in sorted(run_counts)
+        )
+    return lines
+
+
 TABLE_HEADER = (
     "| arm | n | PI ratio | PI median | PI 95% CI | better/tied/worse | "
     "feasible runs (arm vs base) | T1st ratio | T1st median | T1st 95% CI | "
@@ -583,6 +639,12 @@ def report(args: argparse.Namespace) -> int:
     elif lanes:
         print("\nGPU FJ lanes, from [HeurSol]:\n")
         print("\n".join(lanes))
+    table = fj_lane_rows(results, args.seeds, instances)
+    if table and not dev_log:
+        print("\nNo FJ lane-table counts: the tree ran without --dev-log.")
+    elif table:
+        print("\nFJ lane table, from [HeurSol] lane=:\n")
+        print("\n".join(table))
     return 0
 
 

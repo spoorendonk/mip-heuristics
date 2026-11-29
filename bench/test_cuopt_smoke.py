@@ -290,6 +290,45 @@ def test_gpu_finds_are_the_slots_past_the_thread_pool():
     assert lanes(results, [1], ["a"])[0].startswith("fj_gpu: 0 runs,")
 
 
+def lane_find(lane: int, dispatch: int = 1, wall_ms: float = 1.0) -> HeurSolSample:
+    return HeurSolSample("fj", dispatch, 0, 0, wall_ms, 1.0, True, lane=lane)
+
+
+def test_the_lane_table_counts_runs_finds_and_first_finds_per_lane():
+    # Lane 3 finds first in the dispatch, though logged after lane 6.
+    early = solved(1.0)
+    early.heursol_samples = [
+        lane_find(6, wall_ms=2.0),
+        lane_find(3, wall_ms=1.0),
+        lane_find(3, wall_ms=3.0),
+        HeurSolSample("fj", 1, 0, 0, 0.5, 1.0, False, lane=9),  # rejected
+        HeurSolSample("fpr", 1, 0, 0, 0.1, 1.0, True),
+    ]
+    later = solved(1.0)
+    later.heursol_samples = [lane_find(6, dispatch=2), lane_find(3, dispatch=3)]
+    results = {
+        BASELINE: {0: {"a": solved(1.0)}},
+        "lanes": {0: {"a": early, "b": later, "c": solved(1.0), "off": early}},
+        "ruin": {0: {"a": early}},
+    }
+    assert cuopt_smoke.fj_lane_rows(results, [0], ["a", "b", "c"]) == [
+        "lanes: 3 runs, 2 with FJ finds",
+        "",
+        "| lane | runs with finds | accepted finds | first FJ find |",
+        "|---|---|---|---|",
+        "| 3 | 2 | 3 | 1 |",
+        "| 6 | 2 | 2 | 1 |",
+    ]
+
+
+def test_the_lanes_arm_runs_the_table_and_exchange_on_every_instance():
+    arms = {arm.name: arm for arm in ARMS}
+    lanes = arms["lanes"]
+    assert lanes.instances is None and lanes.base == BASELINE and not lanes.gpu
+    assert set(lanes.options) == {cuopt_smoke.FJ_PERSONAS, cuopt_smoke.FJ_EXCHANGE}
+    assert set(arms["exchange"].options) == set(lanes.options)
+
+
 def test_gpu_arms_pair_as_issue_266_asks():
     arms = {arm.name: arm for arm in ARMS}
     assert arms["fj_gpu"].base == BASELINE
