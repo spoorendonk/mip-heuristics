@@ -1760,6 +1760,7 @@ TEST_CASE("Objective cut: before an incumbent the row stays relaxed", "[scylla][
 // columns at their costs, free until a worker moves it, in both matrix forms,
 // with its locks counted as an upper-bounded row's.
 TEST_CASE("Objective cut: the rounding's view carries the cut row", "[scylla][cut]") {
+    highs::parallel::initialize_scheduler();
     for (const double cost : {1.0, -1.0}) {
         INFO("cost " << cost);
         Highs highs;
