@@ -239,9 +239,6 @@ struct Memory {
     }
 };
 
-// Whether climber `climber` may move column `j` by `delta` at step `step`
-// under `how`: `GridTabuRule::admits` with the replay's memory, always
-// without `Options::tabu`.
 // `GridTabuRule::small`'s edges, which the replay shares with the device:
 // the range truncated, below 1 taken as 1, infinite never small.
 constexpr gpu_fj::GridTabuRule kHalf{3, 13, 0.5, 4};
@@ -254,6 +251,9 @@ static_assert(kHalf.small(-1.0, -1.5, 1.5));  // |delta| / 3
 static_assert(!kHalf.small(1e-9, 0.0, std::numeric_limits<double>::infinity()));
 static_assert(!kHalf.small(1e-9, -std::numeric_limits<double>::infinity(), 0.0));
 
+// Whether climber `climber` may move column `j` by `delta` at step `step`
+// under `how`: `GridTabuRule::admits` with the replay's memory, always true
+// without `Options::tabu`.
 bool admits(const GridClimber::Options& o, const gpu_fj::GridModel::Arrays& a, const Memory& mem,
             gpu_fj::GridTabu how, std::uint64_t seed, std::int32_t climber, std::uint64_t step,
             std::int32_t j, double delta) {
@@ -706,6 +706,7 @@ TEST_CASE("gpu_fj: a grid climber's steps match a host replay", "[gpu]") {
     } else {
         REQUIRE(moves.tabu == 0);
         REQUIRE(moves.small == 0);
+        REQUIRE(moves.filtered == 0);
         REQUIRE(minima.weak == 0);
         REQUIRE(minima.reversals > 0);
     }

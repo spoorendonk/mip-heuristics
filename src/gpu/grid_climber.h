@@ -172,7 +172,8 @@ struct GridTabuRule {
     // Whether a move of `delta` is small on a column of bounds `[lower,
     // upper]`.  cuOpt divides by the range cast to `int`: truncated here, a
     // range below 1 taken as 1, and an infinite range never small (the
-    // design note's reading).
+    // design note's reading).  Below 1 departs from cuOpt's code, whose
+    // `int` range is then 0 and its quotient infinite: never small there.
     [[nodiscard]] constexpr bool small(double delta, double lower, double upper) const {
         const double range = upper - lower;
         if (!(range < std::numeric_limits<double>::infinity())) {

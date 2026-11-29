@@ -84,11 +84,13 @@
 //     rather than stored (cuOpt keeps `t + tenure`); the weak tabu forbids
 //     only `s == t + 1`; the scan skips a small move while `s - last_small`
 //     is within `small_tenure`, `last_small = -1` after a `seed`, as cuOpt
-//     zeroes its stamp.  The compaction admits under the direction tabu, the
-//     scan filters small moves among those admitted, and with the tabu the
-//     escape's weak tabu replaces the last-move reversal rule.  The scan
-//     still charges `min(25, A)` when the small-move filter leaves it
-//     nothing.  The stamps are written whether or not the tabu reads them.
+//     zeroes its stamp.  A `seed` leaves the direction stamps `kGridNever`:
+//     cuOpt fills its last-move stamps with -1 and its until-stamps with 0,
+//     which in its numbering (our step + 1) never forbid a move either.  The compaction admits
+//     under the direction tabu, the scan filters small moves among those admitted, and with the
+//     tabu the escape's weak tabu replaces the last-move reversal rule.  The scan still charges
+//     `min(25, A)` when the small-move filter leaves it nothing.  The stamps are written whether or
+//     not the tabu reads them.
 
 namespace gpu_fj {
 
