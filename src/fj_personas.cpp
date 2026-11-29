@@ -1522,6 +1522,7 @@ FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot) {
         // The p-median start's own gates (cuOpt's) make it a no-op on a
         // model it does not recognise.
         case FjPersona::kPmedian:
+        case FjPersona::kUnitCommitment:
             return persona;
     }
     return FjPersona::kSeeded;
@@ -1668,10 +1669,12 @@ void apply_construction_steps(FjPersona persona, const ProblemView& problem,
     }
     budget.charge(static_cast<size_t>(problem.ncol));
     switch (persona) {
-        // The affine and p-median starts run after the switch.
+        // The affine, p-median and unit-commitment starts run after the
+        // switch.
         case FjPersona::kSeeded:
         case FjPersona::kAffine:
         case FjPersona::kPmedian:
+        case FjPersona::kUnitCommitment:
             break;
         case FjPersona::kCovering:
             greedy_covering_start(problem, start, budget);
@@ -1752,12 +1755,17 @@ bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
         lane = with_domains(problem, *domains);
     }
     const ProblemView& searched = lane ? *lane : problem;
-    // cuOpt's lane 5 runs its p-median start before the network start, which
-    // then has to beat the point it keeps (`try_commit_start`).
+    // cuOpt's lane 6 runs its unit-commitment start, then lane 5 its
+    // p-median start, before the network start; a start after a kept point
+    // has to beat it (`try_commit_start`).
     double kept = kHighsInf;
+    if (persona == FjPersona::kUnitCommitment && unit_commitment_start(searched, start, budget)) {
+        budget.charge(static_cast<size_t>(searched.ncol));
+        kept = searched.objective(start);
+    }
     if (persona == FjPersona::kPmedian) {
         Rng rng = pmedian_rng(seed);
-        if (pmedian_start(searched, rng, start, budget)) {
+        if (pmedian_start(searched, rng, start, budget, kept)) {
             budget.charge(static_cast<size_t>(searched.ncol));
             kept = searched.objective(start);
         }

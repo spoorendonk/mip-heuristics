@@ -15,6 +15,15 @@ linked from each entry.
   The network start after it keeps a tree only if the tree beats that
   point. A default run is unchanged.
 
+- **FJ's lane 6 tries cuOpt's unit-commitment start** (#397, part of
+  #373): with `mip_heuristic_fj_personas` on, lane 6's first worker
+  recognises a 168-period unit-commitment model from its rows, sweeps the
+  committed capacity in merit order and flips units, dispatching each
+  period, up to 15% of the worker's effort. It starts from the best
+  schedule that passes a full feasibility check. The network start after
+  it keeps a tree only if the tree beats that schedule. A default run is
+  unchanged.
+
 - **A Python package** (#364): `pip install
   git+https://github.com/spoorendonk/mip-heuristics` builds highspy against
   the patched HiGHS and installs it as `mip_heuristics`, beside any upstream

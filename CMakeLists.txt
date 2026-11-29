@@ -117,6 +117,7 @@ add_library(mip_heuristics_core STATIC
     src/fj.h
     src/fj_network_start.cpp
     src/fj_pmedian_start.cpp
+    src/fj_unit_commitment_start.cpp
     src/fj_personas.cpp
     src/fj_personas.h
     src/fj_substitution.cpp

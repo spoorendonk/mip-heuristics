@@ -57,17 +57,26 @@ HighsLp model(const std::vector<HighsVarType>& integrality, const std::vector<do
     lp.a_matrix_.format_ = MatrixFormat::kColwise;
     lp.a_matrix_.num_col_ = lp.num_col_;
     lp.a_matrix_.num_row_ = lp.num_row_;
-    lp.a_matrix_.start_.assign(1, 0);
-    for (HighsInt col = 0; col < lp.num_col_; ++col) {
-        for (size_t r = 0; r < rows.size(); ++r) {
-            for (const Entry& e : rows[r].entries) {
-                if (e.col == col) {
-                    lp.a_matrix_.index_.push_back(static_cast<HighsInt>(r));
-                    lp.a_matrix_.value_.push_back(e.value);
-                }
-            }
+    // Column-wise by counting, each column's rows in row order.
+    std::vector<HighsInt>& start = lp.a_matrix_.start_;
+    start.assign(integrality.size() + 1, 0);
+    for (const Row& row : rows) {
+        for (const Entry& e : row.entries) {
+            ++start[e.col + 1];
         }
-        lp.a_matrix_.start_.push_back(static_cast<HighsInt>(lp.a_matrix_.index_.size()));
+    }
+    for (size_t col = 0; col < integrality.size(); ++col) {
+        start[col + 1] += start[col];
+    }
+    std::vector<HighsInt> next(start.begin(), start.end() - 1);
+    lp.a_matrix_.index_.resize(static_cast<size_t>(start.back()));
+    lp.a_matrix_.value_.resize(static_cast<size_t>(start.back()));
+    for (size_t r = 0; r < rows.size(); ++r) {
+        for (const Entry& e : rows[r].entries) {
+            const HighsInt at = next[e.col]++;
+            lp.a_matrix_.index_[at] = static_cast<HighsInt>(r);
+            lp.a_matrix_.value_[at] = e.value;
+        }
     }
     for (const Row& row : rows) {
         lp.row_lower_.push_back(row.lower);
@@ -426,13 +435,15 @@ std::vector<FjPersona> lane_personas(const RowStructure& structure, size_t nnz) 
 }
 
 // What `lane_personas` gives when every lane in `lanes` takes `persona`,
-// the completion lanes (#369) and lane 5's p-median start (#396) take
-// theirs, which need no structure, and every other is seeded.
+// the completion lanes (#369), lane 5's p-median start (#396) and lane 6's
+// unit-commitment start (#397) take theirs, which need no structure, and
+// every other is seeded.
 std::vector<FjPersona> on_lanes(std::initializer_list<std::pair<size_t, FjPersona>> lanes) {
     std::vector<FjPersona> out(2 * kLanePeriod, FjPersona::kSeeded);
-    const std::array<std::pair<size_t, FjPersona>, 6> completion = {{
+    const std::array<std::pair<size_t, FjPersona>, 7> completion = {{
         {1, FjPersona::kCompletion},
         {5, FjPersona::kPmedian},
+        {6, FjPersona::kUnitCommitment},
         {9, FjPersona::kCompletion},
         {11, FjPersona::kCoveringCompletion},
         {12, FjPersona::kAmbiguousLock},
@@ -1785,12 +1796,12 @@ TEST_CASE("personas: a propagating lane's start is clamped into its domains",
     Highs highs;
     const Setup s(lp, highs.getOptions().log_options);
     const RowStructure structure = detect_structure(s.problem);
-    REQUIRE(lane_persona(structure, s.problem.nnz, 6) == FjPersona::kSeeded);
-    // Lane 6 drops the point and propagates: the bound start, clamped.
+    REQUIRE(lane_persona(structure, s.problem.nnz, 14) == FjPersona::kSeeded);
+    // Lane 14 drops the point and propagates: the bound start, clamped.
     std::vector<double> start = {9, 9, 0};
     StartBudget budget(s.exec);
     LaneDomains d;
-    apply_lane_start(6, FjPersona::kSeeded, s.problem, structure, 0, start, budget, &d);
+    apply_lane_start(14, FjPersona::kSeeded, s.problem, structure, 0, start, budget, &d);
     CHECK(d.upper == std::vector<double>{3, 2, 10});
     CHECK(start == std::vector<double>{0, 0, 5});
     // The view the slot's workers search reads the domains, the rest the
@@ -1800,10 +1811,10 @@ TEST_CASE("personas: a propagating lane's start is clamped into its domains",
     CHECK(lane.col_upper == &d.upper);
     CHECK(lane.row_lower == s.problem.row_lower);
     // Without domains a seeded lane's start stays empty, as upstream's: the
-    // network start (#383), which lane 6 runs, certifies no network here.
+    // network start (#383), which lane 14 runs, certifies no network here.
     std::vector<double> plain;
     StartBudget plain_budget(s.exec);
-    apply_lane_start(6, FjPersona::kSeeded, s.problem, structure, 0, plain, plain_budget);
+    apply_lane_start(14, FjPersona::kSeeded, s.problem, structure, 0, plain, plain_budget);
     CHECK(plain.empty());
 }
 
@@ -2340,5 +2351,212 @@ TEST_CASE("substitution: a rejected lift drops the reduction only if the slot fo
     CHECK(log.starts.size() == 1);
     for (const std::vector<double>& upper : log.uppers) {
         CHECK(upper.size() == 2);
+    }
+}
+
+namespace {
+
+// A unit-commitment model (#397): `kUcUnits` units over `periods` periods,
+// each unit-period's columns `u` (on), `m` (its one mode, `m - u = 0`),
+// `p` (production, `Pmin m <= p <= Pmax m` as two capacity rows), `su` and
+// `sd` (startup and shutdown, `su - sd - u_t + u_(t-1) = 0`, against the
+// unit's initial state at t = 0); per period a balance row `sum p = D_t`
+// and a reserve row `sum Pmax u - sum p >= kUcReserve`; per unit a min-up
+// row `u_t - u_(t-1) - u_(t+1) <= 0` for each inner period.  Units 0 and 1
+// start on.  Marginal and fixed costs rise with the unit.
+constexpr HighsInt kUcUnits = 6;
+constexpr HighsInt kUcFields = 5;
+constexpr HighsInt kUcOn = 0;
+constexpr HighsInt kUcMode = 1;
+constexpr HighsInt kUcPower = 2;
+constexpr HighsInt kUcStartup = 3;
+constexpr HighsInt kUcShutdown = 4;
+constexpr double kUcMin = 10;
+constexpr double kUcMax = 100;
+constexpr double kUcReserve = 50;
+constexpr double kUcStartupCost = 200;
+
+HighsInt uc_col(HighsInt unit, HighsInt t, HighsInt periods, HighsInt field) {
+    return (kUcFields * ((unit * periods) + t)) + field;
+}
+
+double uc_demand(HighsInt t) {
+    return 150 + (100.0 * ((7 * t) % 13) / 12);
+}
+
+double uc_marginal(HighsInt unit) {
+    return 10 + (5.0 * unit);
+}
+
+double uc_fixed(HighsInt unit) {
+    return 100 + (20.0 * unit);
+}
+
+HighsLp unit_commitment(HighsInt periods = static_cast<HighsInt>(kUnitCommitmentHorizon)) {
+    const auto col = [&](HighsInt i, HighsInt t, HighsInt f) { return uc_col(i, t, periods, f); };
+    std::vector<Row> rows;
+    for (HighsInt i = 0; i < kUcUnits; ++i) {
+        for (HighsInt t = 0; t < periods; ++t) {
+            rows.push_back({0, 0, {{col(i, t, kUcMode), 1}, {col(i, t, kUcOn), -1}}});
+            rows.push_back(
+                {-kHighsInf, 0, {{col(i, t, kUcPower), -1}, {col(i, t, kUcMode), kUcMin}}});
+            rows.push_back(
+                {0, kHighsInf, {{col(i, t, kUcPower), -1}, {col(i, t, kUcMode), kUcMax}}});
+            Row transition{0, 0, {{col(i, t, kUcStartup), 1}, {col(i, t, kUcShutdown), -1}}};
+            transition.entries.push_back({col(i, t, kUcOn), -1});
+            if (t > 0) {
+                transition.entries.push_back({col(i, t - 1, kUcOn), 1});
+            } else if (i < 2) {
+                transition.lower = transition.upper = -1;
+            }
+            rows.push_back(transition);
+            if (t > 0 && t + 1 < periods) {
+                rows.push_back({-kHighsInf,
+                                0,
+                                {{col(i, t, kUcOn), 1},
+                                 {col(i, t - 1, kUcOn), -1},
+                                 {col(i, t + 1, kUcOn), -1}}});
+            }
+        }
+    }
+    for (HighsInt t = 0; t < periods; ++t) {
+        Row balance{uc_demand(t), uc_demand(t), {}};
+        Row reserve{kUcReserve, kHighsInf, {}};
+        for (HighsInt i = 0; i < kUcUnits; ++i) {
+            balance.entries.push_back({col(i, t, kUcPower), 1});
+            reserve.entries.push_back({col(i, t, kUcOn), kUcMax});
+            reserve.entries.push_back({col(i, t, kUcPower), -1});
+        }
+        rows.push_back(balance);
+        rows.push_back(reserve);
+    }
+    const size_t ncol = static_cast<size_t>(kUcFields) * kUcUnits * static_cast<size_t>(periods);
+    std::vector<HighsVarType> integrality(ncol, HighsVarType::kContinuous);
+    std::vector<double> upper(ncol, kHighsInf);
+    HighsLp lp = model(integrality, upper, rows);
+    for (HighsInt i = 0; i < kUcUnits; ++i) {
+        for (HighsInt t = 0; t < periods; ++t) {
+            for (const HighsInt f : {kUcOn, kUcMode}) {
+                lp.integrality_[col(i, t, f)] = HighsVarType::kInteger;
+                lp.col_upper_[col(i, t, f)] = 1;
+            }
+            lp.col_cost_[col(i, t, kUcOn)] = uc_fixed(i);
+            lp.col_cost_[col(i, t, kUcPower)] = uc_marginal(i);
+            lp.col_cost_[col(i, t, kUcStartup)] = kUcStartupCost;
+        }
+    }
+    return lp;
+}
+
+// Every unit on in every period, each period dispatched cheapest first: the
+// schedule the start's sweep begins from.
+double uc_all_on_objective() {
+    const auto periods = static_cast<HighsInt>(kUnitCommitmentHorizon);
+    double total = (kUcUnits - 2) * kUcStartupCost;
+    for (HighsInt t = 0; t < periods; ++t) {
+        double need = uc_demand(t) - (kUcUnits * kUcMin);
+        for (HighsInt i = 0; i < kUcUnits; ++i) {
+            const double add = std::min(need, kUcMax - kUcMin);
+            need -= add;
+            total += uc_fixed(i) + (uc_marginal(i) * (kUcMin + add));
+        }
+    }
+    return total;
+}
+
+}  // namespace
+
+TEST_CASE("personas: the unit-commitment start dispatches a feasible schedule below all-on",
+          "[core][fj_personas]") {
+    const HighsLp lp = unit_commitment();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    std::vector<double> x;
+    StartBudget budget(s.exec, 100'000'000);
+    REQUIRE(unit_commitment_start(s.problem, x, budget));
+    CHECK(is_feasible(lp, x));
+    const double objective = s.problem.objective(x);
+    CHECK(objective < uc_all_on_objective());
+    CHECK(budget.effort() > 0);
+    CHECK(budget.effort() <= unit_commitment_effort_cap(StartBudget(s.exec, 100'000'000)));
+    // Units 0 and 1 start on, so neither starts up at t = 0.
+    const auto periods = static_cast<HighsInt>(kUnitCommitmentHorizon);
+    for (HighsInt i = 0; i < 2; ++i) {
+        CHECK(x[uc_col(i, 0, periods, kUcStartup)] == 0);
+    }
+}
+
+TEST_CASE("personas: a cap reached in the search keeps the best schedule found",
+          "[core][fj_personas]") {
+    const HighsLp lp = unit_commitment();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    std::vector<double> full;
+    StartBudget unbound(s.exec, 100'000'000);
+    REQUIRE(unit_commitment_start(s.problem, full, unbound));
+    // Half the full search's effort as the cap: the recognition fits, the
+    // search stops early and keeps what it found.
+    const size_t half = unbound.effort() / 2;
+    StartBudget capped(s.exec, half / kUnitCommitmentLaneShareNum * kUnitCommitmentLaneShareDen);
+    REQUIRE(unit_commitment_effort_cap(capped) <= half);
+    std::vector<double> x;
+    REQUIRE(unit_commitment_start(s.problem, x, capped));
+    CHECK(capped.effort() < unbound.effort());
+    CHECK(is_feasible(lp, x));
+    CHECK(s.problem.objective(x) >= s.problem.objective(full));
+    // A cap the recognition reaches keeps nothing.
+    const std::vector<double> before(x);
+    StartBudget tiny(s.exec, 1'000);
+    CHECK_FALSE(unit_commitment_start(s.problem, x, tiny));
+    CHECK(x == before);
+}
+
+TEST_CASE("personas: the unit-commitment start stops at the deadline and declines other models",
+          "[core][fj_personas]") {
+    Highs highs;
+    const std::vector<double> before(3, 1.0);
+    // 167 periods: every family is there but the horizon.
+    const HighsLp short_horizon =
+        unit_commitment(static_cast<HighsInt>(kUnitCommitmentHorizon) - 1);
+    const Setup h(short_horizon, highs.getOptions().log_options);
+    std::vector<double> x = before;
+    StartBudget budget(h.exec, 100'000'000);
+    CHECK_FALSE(unit_commitment_start(h.problem, x, budget));
+    CHECK(x == before);
+    // A model of another class, with too few binaries.
+    const HighsLp other = pmedian_epigraph();
+    const Setup o(other, highs.getOptions().log_options);
+    StartBudget small(o.exec, 100'000'000);
+    CHECK_FALSE(unit_commitment_start(o.problem, x, small));
+    CHECK(x == before);
+    // Past the deadline: the first poll returns, nothing charged.
+    const HighsLp lp = unit_commitment();
+    Setup s(lp, highs.getOptions().log_options);
+    const std::atomic<bool> stopped{true};
+    s.exec.stop = &stopped;
+    StartBudget late(s.exec, 100'000'000);
+    CHECK_FALSE(unit_commitment_start(s.problem, x, late));
+    CHECK(late.expired());
+    CHECK(late.effort() == 0);
+    CHECK(x == before);
+}
+
+TEST_CASE("personas: lane 6 starts from the unit-commitment point", "[core][fj_personas]") {
+    const HighsLp lp = unit_commitment();
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    std::vector<double> point;
+    StartBudget budget(s.exec, 100'000'000);
+    REQUIRE(unit_commitment_start(s.problem, point, budget));
+    for (const size_t slot : {size_t{6}, size_t{6} + kLanePeriod}) {
+        CAPTURE(slot);
+        REQUIRE(lane_persona(structure, s.problem.nnz, slot) == FjPersona::kUnitCommitment);
+        std::vector<double> start;
+        StartBudget lane(s.exec, 100'000'000);
+        apply_lane_start(slot, lane_persona(structure, s.problem.nnz, slot), s.problem, structure,
+                         0, start, lane);
+        CHECK(is_feasible(lp, start));
+        CHECK(s.problem.objective(start) == s.problem.objective(point));
     }
 }

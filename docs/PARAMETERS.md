@@ -2623,7 +2623,8 @@ sweep. The tree's flow, its arcs open, replaces the start only within the
 domains with no row violated, and a kept tree skips the lane's affine
 start, which in cuOpt returns once a start is feasible
 (`feasible_found`). As in cuOpt's commit (`try_commit_start`), a tree
-after a point the lane already kept, lane 5's p-median start, replaces it
+after a point the lane already kept, lane 5's p-median start or lane 6's
+unit-commitment start, replaces it
 only if its objective is lower by more than `kStartCommitGain`; a seeded
 lane's start is replaced or left as it came. It reads the model's integrality, where
 cuOpt's climber first promotes implied integers, which can fail a flow
@@ -2660,6 +2661,48 @@ recurrence. The restarts shuffle with an `Rng` of the slot's seed and
 `kPmedianStream`, not cuOpt's PCG. The commit reads `feastol` where
 cuOpt's tests the bounds exactly and the rows to its absolute tolerance.
 Sums are plain where cuOpt's are compensated.
+
+The unit-commitment start (#397; cuOpt's `apply_unit_commitment_start`,
+`unit_commitment_start` in `src/fj_unit_commitment_start.cpp`) is lane 6's
+persona (`FjPersona::kUnitCommitment`). It runs after bound propagation,
+on the lane's domains, and before the network start; a lane that keeps a
+point runs none. It needs at least `kUnitCommitmentMinGroups` binaries,
+counted on those domains, and not every column binary. It proves from the
+matrix that the model is a unit-commitment schedule, else leaves the start
+alone:
+- **Mode groups**: zero-rhs equalities `-a u + a m_1 + … + a m_k = 0`, all
+  binary, at least `kUnitCommitmentMinGroups` of them before the
+  production rows add single-mode ones.
+- **Products**: continuous columns bounded by one commitment from below
+  and from above by two-entry zero-rhs rows, at least
+  `kUnitCommitmentMinProducts` of them. Two commitments on one product
+  decline the start.
+- **Periods**: exactly `kUnitCommitmentHorizon` balance rows summing
+  products at +1, each product and unit-period in one of them, and a
+  reserve row per period summing them at -1.
+- **Couplings**: at least one startup/shutdown pair (a `+a/-a` continuous
+  pair against a commitment difference in an equality), and at least one
+  duration row of three or more commitments. Units are the connected
+  components of the commitments under rows of commitments and repair
+  slacks alone.
+
+Units are ordered by merit (each product's cost times its capacity plus
+its mode's cost, over the unit's capacity, an epigraph model's cheapest
+cost-line slope standing in for a product with no cost). The search
+sweeps the committed capacity in `kUnitCommitmentSweepSteps` steps, then
+flips units, most expensive first, in `kUnitCommitmentFlipPasses` passes.
+Each candidate set is dispatched period by period in merit order, with
+mode swaps and repair slacks raised, scored with
+`kUnitCommitmentPenalty`, and audited to `kUnitCommitmentTolerance`; the
+lowest-objective point that passes, and lies within the domains with no
+row violated, replaces the start. A kept point sets the objective the
+network start must beat.
+
+**Readings taken**: the unit order is a stable sort, where cuOpt's
+`std::sort` leaves ties to its library; sums are plain where cuOpt's are
+compensated; the commit's re-check reads `feastol`. cuOpt publishes each
+better point as it finds it; this keeps the best and returns it when the
+search ends, which gives the same start.
 
 Bound propagation (#386; cuOpt's `apply_bound_propagation`,
 `bound_propagation`) runs on lanes 2, 4, 6, 8, 12 and 14
@@ -2816,10 +2859,10 @@ start stops at its effort cap (`affine_effort_cap`), read between
 iterations, where cuOpt reads a clock; it reads `feastol` for its
 violated-row count and its bound and integrality check where cuOpt reads
 its row and variable tolerances; its exchange draws are an `Rng` of the
-slot's seed and `kAffineStream`, not cuOpt's PCG; and it follows no
-unit-commitment start, which cuOpt's worker may run before it and which is
-not ported; it follows the network start (#383). The p-median start
-(#396) runs on lane 5, which has no affine start. Bound
+slot's seed and `kAffineStream`, not cuOpt's PCG; it follows the network
+start (#383). The p-median start (#396) runs on lane 5 and the
+unit-commitment start (#397) on lane 6, neither of which has an affine
+start. Bound
 propagation
 reads `feastol` where cuOpt reads its integrality tolerance, to round a
 limit, and its absolute tolerance, for the commit threshold, as
@@ -2827,8 +2870,10 @@ limit, and its absolute tolerance, for the commit threshold, as
 row's two activities in one read, the same sums; lane 0 does not run it;
 a deadline cut keeps the bounds it proved, each step being valid on its
 own; and no binary index is rebuilt after it, as cuOpt's is, since
-the one reader after it, the equality substitution, classifies binaries
-from the propagated domains itself. With no
+its two readers after it read the propagated domains themselves: the
+unit-commitment start, which needs cuOpt's rebuilt count, counts binaries
+on the lane's domains (`count_binaries`), and the equality substitution
+classifies binaries from them. With no
 `cap_integer_domains` (#379), a row with an unbounded integer column has
 an infinite activity and stays inert, where cuOpt's capped ±1e7 domain
 lets it propagate.
@@ -2850,7 +2895,8 @@ lets it propagate.
   the precedence start, on lane 8; the completion on lanes 1 and 9; covering, completion, covering on
   lane 11; ambiguous lock, covering, completion on lane 12; completion,
   ordinal midpoint on lane 15; the affine start on lanes 2 and 4; the
-  p-median start on lane 5 (#396); seeded elsewhere
+  p-median start on lane 5 (#396); the unit-commitment start on lane 6
+  (#397); seeded elsewhere
 - **Meaning**: each lane's start persona, cuOpt's
   `apply_lane_diversification` start switch over the starts this repo has
   (`lane_persona` narrows the covering and exact-k lanes to what the rows
@@ -3090,7 +3136,9 @@ lets it propagate.
 - **Meaning**: cuOpt's `breakthrough_move_epsilon`, as its
   `try_commit_start` reads it (#396). A start after one that the lane
   already kept replaces that point only if its objective is lower by more
-  than this. Today that is the network start after lane 5's p-median start.
+  than this. Today that is the network start after lane 5's p-median start
+  or lane 6's unit-commitment start. The p-median start takes the
+  objective to beat too, though no lane runs both.
 
 ### `kPmedianMaxEntries`, `kPmedianWeightTolerance`, `kPmedianSwapGain`
 
@@ -3123,6 +3171,45 @@ lets it propagate.
 - **Meaning**: the p-median start's restarts shuffle with an `Rng` of the
   slot's seed in this stream (`pmedian_rng`), apart from the network
   start's (`kNetworkStream`).
+
+### `kUnitCommitmentTolerance`, `kUnitCommitmentPenalty`, `kUnitCommitmentMinGroups`, `kUnitCommitmentMinProducts`, `kUnitCommitmentHorizon`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `1e-7`, `1e6`, `1000`, `1000`, `168`
+- **Meaning**: cuOpt's literals in `apply_unit_commitment_start` (#397).
+  Coefficients match, and the audit passes, to `kUnitCommitmentTolerance`.
+  Unserved demand, overgeneration, a reserve shortfall and an audit
+  violation score `kUnitCommitmentPenalty` a unit. The start needs at least
+  `kUnitCommitmentMinGroups` binaries and mode groups,
+  `kUnitCommitmentMinProducts` products, and exactly
+  `kUnitCommitmentHorizon` periods (one week of hours).
+
+### `kUnitCommitmentAliasPasses`, `kUnitCommitmentSwapPasses`, `kUnitCommitmentSlackPasses`, `kUnitCommitmentSweepSteps`, `kUnitCommitmentFlipPasses`, `kUnitCommitmentCheckPeriod`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `3`, `2`, `3`, `16`, `2`, `256`
+- **Meaning**: cuOpt's loop counts in `apply_unit_commitment_start`
+  (#397): alias pairs settled in `kUnitCommitmentAliasPasses` passes, a
+  period's modes swapped in `kUnitCommitmentSwapPasses`, repair slacks
+  raised in `kUnitCommitmentSlackPasses`; the committed capacity swept in
+  `kUnitCommitmentSweepSteps` steps (from all units down to none), then
+  units flipped in `kUnitCommitmentFlipPasses` passes. The recognition
+  reads its cap and the deadline every `kUnitCommitmentCheckPeriod` rows or
+  columns, where cuOpt reads its clock.
+
+### `kUnitCommitmentEffortCap`, `kUnitCommitmentLaneShareNum`, `kUnitCommitmentLaneShareDen`
+
+- **File**: `src/fj_personas.h`
+- **Default**: `300'000'000`, `15`, `100`
+- **Meaning**: the unit-commitment start's cap
+  (`unit_commitment_effort_cap`), in effort units of its own charge, in
+  place of cuOpt's `min(0.75 s, 0.15 × the lane's time left)`. The cap is
+  `kUnitCommitmentEffortCap` or `kUnitCommitmentLaneShareNum /
+  kUnitCommitmentLaneShareDen` of what the worker's effort has left,
+  whichever is less. **Reading taken**: as for `kNetworkEffortCap`, 0.75 s
+  at 4e8 units a second. A cap reached in the search keeps the best point
+  found, as cuOpt's clock does; one reached in the recognition, or the
+  deadline, keeps nothing.
 
 ### `kBoundPropRounds`
 

@@ -74,15 +74,6 @@ bool is_binary_column(const ProblemView& p, HighsInt v) {
     return is_integer(*p.integrality, v) && (*p.col_lower)[v] == 0.0 && (*p.col_upper)[v] == 1.0;
 }
 
-HighsInt count_binaries(const ProblemView& p, StartBudget& budget) {
-    budget.charge(static_cast<size_t>(p.ncol));
-    HighsInt count = 0;
-    for (HighsInt v = 0; v < p.ncol; ++v) {
-        count += is_binary_column(p, v) ? 1 : 0;
-    }
-    return count;
-}
-
 bool upper_zero_row(const ProblemView& p, HighsInt row) {
     return (*p.row_lower)[row] == -kHighsInf && (*p.row_upper)[row] == 0.0;
 }
@@ -687,6 +678,15 @@ std::vector<double> build_point(const ProblemView& p, const PmedianModel& m,
 }
 
 }  // namespace
+
+HighsInt count_binaries(const ProblemView& problem, StartBudget& budget) {
+    budget.charge(static_cast<size_t>(problem.ncol));
+    HighsInt count = 0;
+    for (HighsInt v = 0; v < problem.ncol; ++v) {
+        count += is_binary_column(problem, v) ? 1 : 0;
+    }
+    return count;
+}
 
 size_t pmedian_effort_cap(const StartBudget& budget) {
     return std::min(kPmedianEffortCap, budget.lane_left() / kPmedianLaneShareDen);

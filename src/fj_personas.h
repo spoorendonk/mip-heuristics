@@ -31,8 +31,9 @@ inline constexpr size_t kStartPollEffort = 100'000;
 // `fj::run` builds before a slot's first attempt takes one of these; a start
 // built elsewhere (`fpr_lp`'s LP-rounded one) is charged by its own caller.
 // `lane_effort` is the effort of the worker the start is for, which the
-// charge comes off (`fj::run`'s `per_worker`); only the affine, network
-// and p-median starts read it (`lane_left`), for their share of the lane.
+// charge comes off (`fj::run`'s `per_worker`); only the affine, network,
+// p-median and unit-commitment starts read it (`lane_left`), for their
+// share of the lane.
 class StartBudget {
 public:
     explicit StartBudget(const ExecutionContext& exec,
@@ -110,6 +111,10 @@ enum class FjPersona : uint8_t {
     // Lane 5 (#396): cuOpt's `apply_pmedian_start`, before the network
     // start, a no-op on a model it does not recognise.
     kPmedian,
+    // Lane 6 (#397): cuOpt's `apply_unit_commitment_start`, after bound
+    // propagation and before the network start, a no-op on a model it does
+    // not recognise.
+    kUnitCommitment,
 };
 
 // cuOpt's `start_nnz_limit`: no start persona on a larger model.
@@ -213,7 +218,8 @@ inline constexpr uint64_t kNetworkStream = 3;
 
 // cuOpt's `breakthrough_move_epsilon`, as its `try_commit_start` reads it: a
 // start after one a lane already kept is kept only if its objective is below
-// the kept one's by more than this (the p-median and network starts, #396).
+// the kept one's by more than this (the p-median and network starts, #396,
+// after a kept p-median or unit-commitment point, #397).
 inline constexpr double kStartCommitGain = 1e-4;
 
 // The p-median start (#396; cuOpt's literals in `cpu/starts/pmedian.cpp`):
@@ -233,6 +239,40 @@ inline constexpr size_t kPmedianLaneShareDen = 10;
 // (`pmedian_rng`).
 inline constexpr uint64_t kPmedianStream = 4;
 
+// The unit-commitment start (#397; cuOpt's literals in
+// `apply_unit_commitment_start`): coefficients matched and the audit run
+// to `kUnitCommitmentTolerance`; unserved demand, overgeneration, a reserve
+// shortfall and an audit violation scored at `kUnitCommitmentPenalty` a
+// unit; at least `kUnitCommitmentMinGroups` binaries and mode groups and
+// `kUnitCommitmentMinProducts` production columns, over exactly
+// `kUnitCommitmentHorizon` balance rows; aliases settled in
+// `kUnitCommitmentAliasPasses` passes, modes swapped in
+// `kUnitCommitmentSwapPasses`, repair slacks raised in
+// `kUnitCommitmentSlackPasses`; the committed capacity swept in
+// `kUnitCommitmentSweepSteps` steps, then units flipped in
+// `kUnitCommitmentFlipPasses` passes; the recognition polls its cap and
+// the deadline every `kUnitCommitmentCheckPeriod` rows or columns.
+inline constexpr double kUnitCommitmentTolerance = 1e-7;
+inline constexpr double kUnitCommitmentPenalty = 1e6;
+inline constexpr size_t kUnitCommitmentMinGroups = 1000;
+inline constexpr size_t kUnitCommitmentMinProducts = 1000;
+inline constexpr size_t kUnitCommitmentHorizon = 168;
+inline constexpr int kUnitCommitmentAliasPasses = 3;
+inline constexpr int kUnitCommitmentSwapPasses = 2;
+inline constexpr int kUnitCommitmentSlackPasses = 3;
+inline constexpr int kUnitCommitmentSweepSteps = 16;
+inline constexpr int kUnitCommitmentFlipPasses = 2;
+inline constexpr size_t kUnitCommitmentCheckPeriod = 256;
+// The unit-commitment start's cap, standing in for cuOpt's `min(0.75 s,
+// 0.15 × the lane's time left)`: `kUnitCommitmentEffortCap` units, about
+// 0.75 s at the precedence start's 4e8 a second, or
+// `kUnitCommitmentLaneShareNum / kUnitCommitmentLaneShareDen` of what the
+// worker's effort has left, whichever is less
+// (`unit_commitment_effort_cap`).
+inline constexpr size_t kUnitCommitmentEffortCap = 300'000'000;
+inline constexpr size_t kUnitCommitmentLaneShareNum = 15;
+inline constexpr size_t kUnitCommitmentLaneShareDen = 100;
+
 // cuOpt's lane count.  cuOpt runs at most 16 lanes and numbers no lane past
 // 15; FJ here may have more slots, and they wrap to lane `slot % 16`, so
 // slots 0, 16, … are all lane 0, vanilla FJ.
@@ -250,7 +290,9 @@ constexpr size_t lane_of(size_t slot) {
 // lane 11, then the affine start (#371, on its worker), ambiguous lock then
 // covering then the completion on lane 12, the completion then the ordinal
 // midpoint on lane 15, the p-median start on lane 5 (#396, on its worker,
-// before the network start), and the affine start alone on lanes 2 and 4.  Lane
+// before the network start), the unit-commitment start on lane 6 (#397,
+// on its worker, after bound propagation and before the network start),
+// and the affine start alone on lanes 2 and 4.  Lane
 // 4's construction case runs only without an LP start, and cuOpt's lane 4
 // always sets one (a no-op there: its lanes carry no LP, #377), so its only
 // start is the affine one; lane 12 shares that case and sets none.  Lane 10
@@ -265,6 +307,7 @@ inline constexpr std::array<FjPersona, kLanePeriod> kLanePersonas = [] {
     lanes[3] = FjPersona::kCovering;
     lanes[4] = FjPersona::kAffine;
     lanes[5] = FjPersona::kPmedian;
+    lanes[6] = FjPersona::kUnitCommitment;
     lanes[8] = FjPersona::kPrecedence;
     lanes[9] = FjPersona::kCompletion;
     lanes[10] = FjPersona::kCovering;
@@ -282,8 +325,8 @@ inline constexpr std::array<FjPersona, kLanePeriod> kLanePersonas = [] {
 // the exact-k choice; the affine persona when `affine_start_applies` — and
 // seeded otherwise.  The completion personas always apply:
 // their lock-weighted (or ambiguous-lock) step overwrites the start
-// whatever the rows; so does the p-median persona, whose own recognisers
-// make it a no-op on a model of another class.  All seeded above
+// whatever the rows; so do the p-median and unit-commitment personas,
+// whose own recognisers make each a no-op on a model of another class.  All seeded above
 // `kPersonaNnzLimit`.
 FjPersona lane_persona(const RowStructure& structure, size_t nnz, size_t slot);
 
@@ -812,6 +855,28 @@ Rng pmedian_rng(uint32_t seed);
 // an objective below `beat - kStartCommitGain`.  The deadline keeps nothing.
 bool pmedian_start(const ProblemView& problem, Rng& rng, std::vector<double>& x,
                    StartBudget& budget, double beat = std::numeric_limits<double>::infinity());
+// The columns integer with bounds exactly [0, 1] in the view, charged one
+// pass over the columns: cuOpt's binary count, which it takes on its
+// climber's domains (the p-median and unit-commitment starts).
+HighsInt count_binaries(const ProblemView& problem, StartBudget& budget);
+// The unit-commitment start's cap for `budget` (#397):
+// `kUnitCommitmentEffortCap`, or `kUnitCommitmentLaneShareNum /
+// kUnitCommitmentLaneShareDen` of `budget.lane_left()`, whichever is less.
+size_t unit_commitment_effort_cap(const StartBudget& budget);
+// cuOpt's `apply_unit_commitment_start` (#397), which ignores `x` and
+// either replaces it or leaves it.  With at least `kUnitCommitmentMinGroups`
+// binaries, not every column binary, it recognises a unit-commitment model
+// from the matrix: mode groups (`-u + sum m = 0`, all binary, at least
+// `kUnitCommitmentMinGroups` of them), production columns bounded by one
+// commitment from both sides (`-p + a m <= 0` and `>= 0`), exactly
+// `kUnitCommitmentHorizon` balance rows summing production at +1, a reserve
+// row per period, startup/shutdown pairs, and a duration row of at least
+// three commitments.  It then sweeps the committed capacity by merit order
+// and flips units, dispatching each period in merit order, and keeps the
+// lowest-objective point that passes a full audit, within the domains with
+// no row violated.  Reaching `unit_commitment_effort_cap` in the search
+// keeps the best found; in the recognition, or at the deadline, nothing.
+bool unit_commitment_start(const ProblemView& problem, std::vector<double>& x, StartBudget& budget);
 // cuOpt's `check_variable_feasibility`: every column of `x` within its
 // bounds and every integer column integral, to `feastol`.
 bool within_domains(const ProblemView& problem, const std::vector<double>& x, StartBudget& budget);
