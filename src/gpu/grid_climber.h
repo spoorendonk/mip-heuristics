@@ -112,13 +112,18 @@ public:
     // about 92 bytes per nonzero at one climber: the model 48.5 z + 20 m +
     // 58 n, each climber 28 z + 33 m + 140 n.  Host arithmetic, inline so
     // it is tested in every tree; #318 keeps it in step with the arrays it
-    // allocates.  A negative size or fewer than one climber needs more than
-    // any device has (the max), so no fit check passes it.  The table is
-    // capped by what the free memory leaves past this and a margin.
+    // allocates.  A negative size, fewer than one climber, or a total past
+    // 64 bits needs more than any device has (the max), so no fit check
+    // passes it.  The table is capped by what the free memory leaves past
+    // this and a margin.
     [[nodiscard]] static std::uint64_t device_bytes(std::int64_t ncol, std::int64_t nrow,
                                                     std::int64_t nnz, const Options& options) {
-        if (ncol < 0 || nrow < 0 || nnz < 0 || options.climbers < 1) {
-            return std::numeric_limits<std::uint64_t>::max();
+        constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+        // Past 2^40 a size's terms below could wrap; no device holds it.
+        constexpr std::int64_t kMaxSize = std::int64_t{1} << 40U;
+        if (ncol < 0 || nrow < 0 || nnz < 0 || options.climbers < 1 || ncol > kMaxSize ||
+            nrow > kMaxSize || nnz > kMaxSize) {
+            return kMax;
         }
         const auto n = static_cast<std::uint64_t>(ncol);
         const auto m = static_cast<std::uint64_t>(nrow);
@@ -126,6 +131,9 @@ public:
         const auto c = static_cast<std::uint64_t>(options.climbers);
         const std::uint64_t model = (((97 * z) + 1) / 2) + (20 * m) + (58 * n);
         const std::uint64_t climber = (28 * z) + (33 * m) + (140 * n);
+        if (climber != 0 && c > (kMax - model) / climber) {
+            return kMax;
+        }
         return model + (c * climber);
     }
 

@@ -23,9 +23,12 @@
 // dense `slice x ncol` matrix, which costs `ncol` cells per column however
 // sparse it is, and stops past a size cap or a time limit.  Here a slice's
 // columns gather their rows' columns, a segmented sort orders each
-// column's, and the distinct ones are its table entries: the work is the
-// gathered cells, which the byte cap bounds through the table they make,
-// so no time limit is needed and the table is the same on every run.
+// column's, and the distinct ones are its table entries.  The work is the
+// gathered cells, the sum over rows of their length squared, each pass:
+// not bounded by the byte cap (a column's cells count a related column
+// once per row they share, so a small table can take many), but known
+// before the build, and the stop predicate is polled between slices of
+// it.  No time limit, so the table is the same on every run.
 
 namespace gpu_fj {
 
@@ -58,8 +61,8 @@ __global__ void fill_cells(GridModelView m, double* lower, double* upper, double
 
 // Column `v`'s gathered cells: the lengths of its rows, summed.
 __global__ void column_work(GridModelView m, std::int64_t* work) {
-    const std::int32_t stride = static_cast<std::int32_t>(gridDim.x * blockDim.x);
-    for (std::int32_t v = static_cast<std::int32_t>((blockIdx.x * blockDim.x) + threadIdx.x);
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t v = (static_cast<std::int64_t>(blockIdx.x) * blockDim.x) + threadIdx.x;
          v < m.ncol; v += stride) {
         std::int64_t cells = 0;
         for (std::int32_t p = m.col_start[v]; p < m.col_start[v + 1]; ++p) {
@@ -74,8 +77,8 @@ __global__ void column_work(GridModelView m, std::int64_t* work) {
 // for `i <= count`.
 __global__ void slice_offsets(const std::int64_t* work_start, std::int32_t first,
                               std::int32_t count, std::int32_t* offsets) {
-    const std::int32_t stride = static_cast<std::int32_t>(gridDim.x * blockDim.x);
-    for (std::int32_t i = static_cast<std::int32_t>((blockIdx.x * blockDim.x) + threadIdx.x);
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t i = (static_cast<std::int64_t>(blockIdx.x) * blockDim.x) + threadIdx.x;
          i <= count; i += stride) {
         offsets[i] = static_cast<std::int32_t>(work_start[first + i] - work_start[first]);
     }
@@ -225,10 +228,24 @@ private:
     // the scratch and the offsets alone pass `cap`, or on a failure.
     bool plan(std::uint64_t cap, std::string& error, Result& result) {
         const auto ncol = static_cast<std::size_t>(m_.ncol);
+        std::size_t work_scan_bytes = 0;
+        if (!ok(cub::DeviceScan::ExclusiveSum(nullptr, work_scan_bytes,
+                                              static_cast<const std::int64_t*>(nullptr),
+                                              static_cast<std::int64_t*>(nullptr), ncol + 1),
+                "grid related: work scan", error)) {
+            return fail(result);
+        }
+        work_scan_bytes = std::max<std::size_t>(work_scan_bytes, 1);
+        // The plan's own buffers, priced before they are allocated: each
+        // column's work, its starts and the scan's temporary storage.
+        if ((2 * (ncol + 1) * sizeof(std::int64_t)) + work_scan_bytes > cap) {
+            result = Result::kNone;
+            return false;
+        }
         std::vector<std::int64_t> work_host(ncol + 1, 0);
         {
             DeviceBuffer<std::int64_t> work;
-            std::size_t scan_bytes = 0;
+            std::size_t scan_bytes = work_scan_bytes;
             if (!work.allocate(ncol + 1, "grid related: work", error) ||
                 !work_start_.allocate(ncol + 1, "grid related: work starts", error) ||
                 !ok(cudaMemset(work.get(), 0, (ncol + 1) * sizeof(std::int64_t)),
@@ -236,15 +253,9 @@ private:
                 return fail(result);
             }
             column_work<<<grid_for(m_.ncol), kThreads>>>(m_, work.get());
-            if (!launched("grid related: column work", error) ||
-                !ok(cub::DeviceScan::ExclusiveSum(nullptr, scan_bytes, work.get(),
-                                                  work_start_.get(), ncol + 1),
-                    "grid related: work scan", error)) {
-                return fail(result);
-            }
             DeviceBuffer<std::uint8_t> temp;
-            if (!temp.allocate(std::max<std::size_t>(scan_bytes, 1), "grid related: work scan",
-                               error) ||
+            if (!launched("grid related: column work", error) ||
+                !temp.allocate(work_scan_bytes, "grid related: work scan", error) ||
                 !ok(cub::DeviceScan::ExclusiveSum(temp.get(), scan_bytes, work.get(),
                                                   work_start_.get(), ncol + 1),
                     "grid related: work scan", error) ||
@@ -295,7 +306,10 @@ private:
                 "grid related: offsets scan", error)) {
             return fail(result);
         }
-        temp_bytes_ = std::max<std::size_t>({sort_bytes, scan_bytes, 1});
+        // At least the plan's scan, so `fixed` below is at least the plan's
+        // peak: the work the plan frees is the counts' and the table
+        // offsets' size together.
+        temp_bytes_ = std::max<std::size_t>({sort_bytes, scan_bytes, work_scan_bytes});
         // The work starts, the gathered and the sorted cells, the segment
         // offsets, the counts and the sort's temporary storage; then the
         // table's own offsets.
@@ -327,12 +341,21 @@ private:
         return true;
     }
 
+    // The stop predicate, looked at before each slice of either pass;
+    // false with `result` set once it says stop.
+    bool look(Result& result) {
+        if (stopped_ && stopped_()) {
+            result = Result::kStopped;
+            return false;
+        }
+        ++out_.related_slices;
+        return true;
+    }
+
     // `slice`'s cells gathered and sorted into `sorted_`, its segments in
     // `segments_`; false with `result` set on a stop or a failure.
     bool sort(const Slice& slice, std::string& error, Result& result) {
-        ++out_.related_slices;
-        if (stopped_ && stopped_()) {
-            result = Result::kStopped;
+        if (!look(result)) {
             return false;
         }
         slice_offsets<<<grid_for(slice.count + 1), kThreads>>>(work_start_.get(), slice.first,
@@ -391,19 +414,22 @@ private:
     }
 
     // Pass 2: the distinct columns written.  With one slice, pass 1's
-    // sorted cells are still in place.
+    // sorted cells are still in place.  Each slice is waited for before
+    // the next look, as pass 1's total read waits, so a stop is seen within
+    // one slice: CUB's sort need not wait on its own.
     bool write(std::string& error, Result& result) {
         for (const Slice& slice : slices_) {
-            if (slices_.size() > 1 && !sort(slice, error, result)) {
+            if (slices_.size() > 1 ? !sort(slice, error, result) : !look(result)) {
                 return false;
             }
             write_distinct<<<slice.count, kThreads>>>(sorted_.get(), segments_.get(), slice.first,
                                                       out_.rel_start.get(), out_.rel_col.get());
-            if (!launched("grid related: write", error)) {
+            if (!launched("grid related: write", error) ||
+                !ok(cudaDeviceSynchronize(), "grid related: write", error)) {
                 return fail(result);
             }
         }
-        return ok(cudaDeviceSynchronize(), "grid related: build", error) || fail(result);
+        return true;
     }
 
     static bool fail(Result& result) {
@@ -449,7 +475,10 @@ std::unique_ptr<GridModel> GridModel::build(const GridModelData& host,
                                    ? std::numeric_limits<std::uint64_t>::max()
                                    : model + kGridMemoryMargin;
     if (need > free) {
-        error = "grid model: needs " + std::to_string(model) + " bytes for the model and " +
+        const std::string bytes = model == std::numeric_limits<std::uint64_t>::max()
+                                      ? std::string("more than any device's")
+                                      : std::to_string(model);
+        error = "grid model: needs " + bytes + " bytes for the model and " +
                 std::to_string(options.climbers) + " climber(s) plus a " +
                 std::to_string(kGridMemoryMargin) + "-byte margin, " + std::to_string(free) +
                 " free";
@@ -515,6 +544,10 @@ std::unique_ptr<GridModel> GridModel::build(const GridModelData& host,
         if (!launched("grid model: cells", error)) {
             return nullptr;
         }
+    }
+    // The uploads and the cells done, so the table's seconds are its own.
+    if (!ok(cudaDeviceSynchronize(), "grid model: cells", error)) {
+        return nullptr;
     }
 
     const auto start = std::chrono::steady_clock::now();

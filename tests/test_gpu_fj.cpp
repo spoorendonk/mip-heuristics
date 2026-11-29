@@ -201,6 +201,11 @@ TEST_CASE("gpu_fj: the grid climber's device bytes are the model plus each climb
     CHECK(gpu_fj::GridClimber::device_bytes(-1, 20, 100, options) == kNever);
     options.climbers = 0;
     CHECK(gpu_fj::GridClimber::device_bytes(10, 20, 100, options) == kNever);
+    // A total past 64 bits saturates rather than wrapping into a fit.
+    options.climbers = std::numeric_limits<std::int32_t>::max();
+    constexpr std::int64_t kHuge = std::int64_t{1} << 40U;
+    CHECK(gpu_fj::GridClimber::device_bytes(kHuge, kHuge, kHuge, options) == kNever);
+    CHECK(gpu_fj::GridClimber::device_bytes(0, 0, kHuge + 1, options) == kNever);
 }
 
 // #389: the grid model keeps every row as one `[lo, hi]` constraint and
@@ -219,7 +224,7 @@ TEST_CASE("gpu_fj: the grid host model keeps rows whole and lists binaries", "[g
         const gpu_fj::GpuFjModel m = fj.pod();
         REQUIRE(d.ncol == s.problem.ncol);
         REQUIRE(d.nrow == s.problem.nrow);
-        REQUIRE(d.nnz == static_cast<std::int64_t>(s.problem.nnz));
+        REQUIRE(std::cmp_equal(d.nnz, s.problem.nnz));
         REQUIRE(d.row_lower == s.problem.row_lower->data());
         REQUIRE(d.row_upper == s.problem.row_upper->data());
         REQUIRE(d.row_start == m.row_start);
@@ -235,7 +240,7 @@ TEST_CASE("gpu_fj: the grid host model keeps rows whole and lists binaries", "[g
             REQUIRE((d.col_is_bin[j] != 0) == binary);
             (binary ? bin : nonbin).push_back(j);
         }
-        REQUIRE(d.nbin == static_cast<std::int32_t>(bin.size()));
+        REQUIRE(std::cmp_equal(d.nbin, bin.size()));
         REQUIRE(std::vector<std::int32_t>(d.bin_cols, d.bin_cols + d.nbin) == bin);
         REQUIRE(std::vector<std::int32_t>(d.nonbin_cols, d.nonbin_cols + (d.ncol - d.nbin)) ==
                 nonbin);
@@ -986,10 +991,11 @@ TEST_CASE("gpu_fj: the grid model's device arrays are the host model's", "[gpu]"
 
         const auto want = related_reference(d);
         require_related(*model, a, want);
-        REQUIRE(model->related_slices() == 1);
+        // One slice, visited by both passes; pass 2 reuses pass 1's sort.
+        REQUIRE(model->related_slices() == 2);
         const auto sliced =
             grid_model(d, std::numeric_limits<std::uint64_t>::max(), small_slices(d));
-        REQUIRE(sliced->related_slices() > 2);
+        REQUIRE(sliced->related_slices() > 4);
         gpu_fj::GridModel::Arrays b;
         require_ok(sliced->download(b, error), error);
         require_related(*sliced, b, want);
@@ -1458,15 +1464,18 @@ namespace {
 
 // Whether today's race would get its `default_climbers()` batch onto the
 // device for `m`: with the related table, else without it, as `fj_race`
-// tries them.
+// tries them.  A refusal's last reason goes to stderr, so one that is not
+// memory shows.
 const char* old_batch_fit(const gpu_fj::GpuFjModel& m, std::int32_t climbers) {
+    std::string error;
     for (const std::int64_t cap : {gpu_fj::kRelatedMaxCells, std::int64_t{0}}) {
-        std::string error;
+        error.clear();
         const auto device = gpu_fj::DeviceModel::upload(m, error, cap);
         if (device != nullptr && gpu_fj::Climber::create(*device, climbers, error) != nullptr) {
             return cap > 0 ? "table" : "no_table";
         }
     }
+    std::fprintf(stderr, "old batch refused: %s\n", error.c_str());
     return "refused";
 }
 
@@ -1499,13 +1508,14 @@ TEST_CASE("gpu_fj: the grid model's build time and bytes", "[.grid_model_bench]"
         const gpu_fj::GridHostModel host(s.problem);
         REQUIRE(host.legal_bounds());
         const gpu_fj::GridModelData d = host.data();
+        // Before the grid model is on the device, so the two do not share it.
+        const gpu_fj::HostModel fj(s.problem);
+        const char* old = old_batch_fit(fj.pod(), k_default);
         const Clock::time_point t0 = Clock::now();
         const auto model = gpu_fj::GridModel::build(d, gpu_fj::GridClimber::Options{}, error);
         const double build_s = seconds_since(t0);
         INFO(error);
         REQUIRE(model != nullptr);
-        const gpu_fj::HostModel fj(s.problem);
-        const char* old = old_batch_fit(fj.pod(), k_default);
         const std::string name = path.substr(path.find_last_of('/') + 1);
         std::printf(
             "%s,%d,%d,%lld,%llu,%.4f,%.4f,%lld,%d,%lld,%llu,%llu,%s\n", name.c_str(), d.ncol,

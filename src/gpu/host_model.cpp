@@ -110,9 +110,15 @@ GridHostModel::GridHostModel(const ProblemView& problem) : cols_(fj_columns(prob
     legal_bounds_ = cols_.legal;
     const auto ncol = static_cast<size_t>(problem.ncol);
     is_bin_.resize(ncol);
+    size_t nbin = 0;
     for (size_t col = 0; col < ncol; ++col) {
         is_bin_[col] =
             cols_.is_int[col] != 0 && cols_.lower[col] == 0.0 && cols_.upper[col] == 1.0 ? 1 : 0;
+        nbin += is_bin_[col];
+    }
+    bin_cols_.reserve(nbin);
+    nonbin_cols_.reserve(ncol - nbin);
+    for (size_t col = 0; col < ncol; ++col) {
         (is_bin_[col] != 0 ? bin_cols_ : nonbin_cols_).push_back(static_cast<std::int32_t>(col));
     }
 

@@ -29,8 +29,8 @@ inline constexpr std::uint64_t kGridMemoryMargin = std::uint64_t{256} << 20U;
 // The most cells one slice of the related table's build gathers: the sum,
 // over the slice's columns' cells, of each cell's row length.  The build
 // sorts one slice at a time, so this sets its scratch (about 8 bytes a
-// cell, a lone column past it taking its own size) and how often it looks
-// at its stop predicate.
+// cell plus CUB's sort storage, a lone column past it taking its own size)
+// and how often it looks at its stop predicate.
 inline constexpr std::int64_t kGridRelatedSliceCells = std::int64_t{1} << 22U;
 
 class GridModel {
@@ -71,7 +71,8 @@ public:
     // Wall seconds its build took, both passes and the sorts; that of the
     // attempt when none was kept.
     [[nodiscard]] double related_seconds() const;
-    // The slices its build took, over both passes.
+    // The slices its build visited, over both passes (a lone slice counts
+    // twice): the stop predicate's looks that let it go on.
     [[nodiscard]] std::int64_t related_slices() const;
     // The device bytes its build needed past the table's own, the most a
     // cap must leave beside it; 0 when no build was planned (no nonzero, or
