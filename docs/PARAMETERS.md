@@ -1011,7 +1011,9 @@ Three things to carry forward.
   snapshot, and its own counters are charged its PDLP effort in full rather
   than `÷ N`. Each instance's PDLP iteration cap is `compute_pdlp_iter_cap`
   of the budget's `1/N` share, since N solves now run at once and none is
-  stopped mid-way by the budget. Each instance holds its own copy of the LP
+  stopped mid-way by the budget. The cap's floor of 100 iterations still
+  wins over a small share (effort 1 at 16 workers gives 16), and N capped
+  solves can then spend more than the dispatch's budget. Each instance holds its own copy of the LP
   and its iterates, and builds it itself, so the uncharged setup is N times
   the shared one's.
   At `threads=1` there is one worker either way, so on and off run the same

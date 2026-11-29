@@ -2,6 +2,7 @@
 #include "fj_worker.h"
 #include "fpr_core.h"
 #include "fpr_var_order.h"
+#include "HConfig.h"  // CUPDLP_GPU
 #include "heuristic_context.h"
 #include "Highs.h"
 #include "highs_context.h"
@@ -170,6 +171,7 @@ TEST_CASE("Scylla per-worker PDLP: every round is fresh (#410)", "[heuristic][sc
     REQUIRE(std::regex_search(shared.overlap, match, re));
     CHECK(std::stoull(match[3].str()) == 1);
 }
+#endif
 
 // At `threads=1` there is one worker either way, so the option builds the
 // same one instance and charges the same effort: the run is the shared run.
@@ -183,7 +185,6 @@ TEST_CASE("Scylla per-worker PDLP: threads=1 matches the shared instance (#410)"
     CHECK(own.overlap == shared.overlap);
     CHECK(own.effort_trace == shared.effort_trace);
 }
-#endif
 
 // ── Cycle-history ring buffer (#126) ──
 // `pump::record_cycle_entry` is the slot rule of Algorithm 1.1 line 13

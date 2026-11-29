@@ -127,7 +127,11 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
     // solving at once, a whole-budget cap (a quarter of the total per solve)
     // could overshoot the dispatch N/4 times, and one capped solve would
     // cross the stall ceiling on its own.  With one instance this is the
-    // shared cap, unchanged.
+    // shared cap, unchanged.  `compute_pdlp_iter_cap`'s floor of 100
+    // iterations still wins over a small share: at effort 1 and 16 workers
+    // the share is 16 iterations, so N capped solves at once can spend about
+    // 1.6x the dispatch's budget.  The floor is kept so every solve can
+    // still move the iterate, as the shared cap's floor is.
     const HighsInt pdlp_iter_cap =
         compute_pdlp_iter_cap(budget.total / static_cast<size_t>(num_pdlps), problem.nnz);
     // Built here, on the dispatching thread, as the shared instance always
