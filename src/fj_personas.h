@@ -787,6 +787,24 @@ bool apply_lane_start(size_t slot, FjPersona persona, const ProblemView& problem
                       StartBudget& budget, LaneDomains* domains = nullptr,
                       FjNetworkBasis* basis = nullptr);
 
+// The first start of a substituted slot `slot` (#392) on `reduced`, its
+// reduced model: cuOpt's `make_equality_reduced_climber` copies the lane's
+// policy, so `cpufj_solve(child)` re-runs the lane's on-worker starts over
+// the reduced model's own structure (`detect_structure`, one unit per
+// nonzero, skipped above `kPersonaNnzLimit` as `fj::run`'s is), in its
+// order: lane 8's precedence start on `start` (a point of `reduced` within
+// its bounds; empty: the bound start) where `precedence_start_applies`, then
+// `apply_persona` with `domains` — bound propagation, the network start on
+// lanes 4 and 12 where `network_start_applies`, the affine start on lane 4
+// where `affine_start_applies`, the magnitude clamp.  The portfolio's
+// construction steps (exact-k, covering, ambiguous lock, completion) are not
+// re-run: cuOpt builds them on the parent only, whose start `start` was
+// projected from.  `seed` is the slot's.  Charged to `budget`, the slot's
+// start budget.  Reads the view only; safe on any thread.
+void apply_reduced_lane_start(size_t slot, const ProblemView& reduced, uint32_t seed,
+                              std::vector<double>& start, StartBudget& budget,
+                              LaneDomains& domains);
+
 // The steps, exposed for the tests.  Each returns whether it kept its
 // result, never one the deadline cut short.  `x` must be a full point.
 bool greedy_covering_start(const ProblemView& problem, std::vector<double>& x, StartBudget& budget);

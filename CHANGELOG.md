@@ -273,8 +273,11 @@ linked from each entry.
   columns through the model's exact
   equalities (cuOpt's `make_equality_reduced_climber`: unit or gcd pivots,
   fill capped at twice the nonzeros), and every worker of the slot searches
-  the reduced model on a lane-local copy; each find is lifted back and
-  checked against every row of the model before it reaches the pool. A
+  the reduced model on a lane-local copy, its first start re-running the
+  lane's precedence (lane 8), network (lanes 4 and 12) and affine (lane 4)
+  starts on the reduced model's own structure (#392); each find is lifted
+  back and checked against every row of the model before it reaches the
+  pool. A
   per-slot `[FjPersonas]` line gives `substitution pivots= columns= rows=
   nonzeros=`. A default run is unchanged: the option stays off.
 - **No `cudaDeviceReset()` after a GPU PDLP solve** (#299): in a

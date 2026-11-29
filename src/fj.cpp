@@ -215,7 +215,9 @@ AttemptResult attempt_after_start(StartCharge start, size_t run_cap, Attempt&& a
 // here and kept in `state.lane` for the slot's whole run (#386), with a
 // pivoting lane's kept network tree into `basis` (#384), and a substituting
 // slot's reduction (#387), built after the lane's start and propagation, as
-// cuOpt's `cpufj_solve` tries the substitution after its starts.  Charged to
+// cuOpt's `cpufj_solve` tries the substitution after its starts, with the
+// lane's on-worker starts re-run on it (#392), `start` coming back a point of
+// the reduced model.  Charged to
 // one `StartBudget` off the worker's effort, which also sets the affine
 // start's share of it (#371) and the reduction's.  Returns what it cost.
 StartCharge lane_first_start(FjState& state, const ProblemView& problem,
@@ -250,9 +252,14 @@ StartCharge lane_first_start(FjState& state, const ProblemView& problem,
                              ? reduce_equalities(lane.view, start_budget)
                              : nullptr;
         if (lane.reduction) {
+            // cuOpt's child starts from the slot's start projected onto its
+            // bounds, then re-runs the lane's on-worker starts (#392), bound
+            // propagation among them.
             lane.reduced_domains.lower = lane.reduction->col_lower;
             lane.reduced_domains.upper = lane.reduction->col_upper;
-            bound_propagation(lane.reduction->view, lane.reduced_domains, start_budget);
+            project_start(*lane.reduction, lane.reduced_domains, start);
+            apply_reduced_lane_start(slot, lane.reduction->view, state.initial_seed, start,
+                                     start_budget, lane.reduced_domains);
             lane.reduced_view = with_domains(lane.reduction->view, lane.reduced_domains);
             highsLogDev(exec.log_options, HighsLogType::kVerbose,
                         "[FjPersonas] slot=%d substitution pivots=%d columns=%d rows=%d "
@@ -338,12 +345,15 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
     }
     const bool drop_reduction = drops_reduction(state);
     // The model every worker of the slot searches: its reduced model's, else
-    // its propagated domains', if it has them.  A point of the slot's model
-    // is projected onto the reduced one.
+    // its propagated domains', if it has them.  A rebuild's point, one of the
+    // slot's model, is projected onto the reduced one; the first worker's
+    // already was, by `lane_first_start`.
     const bool reduced = state.lane && state.lane->reduction && !drop_reduction;
     const ProblemView* searched_view = state.lane ? &state.lane->view : &problem;
     if (reduced) {
-        project_start(*state.lane->reduction, state.lane->reduced_domains, start);
+        if (restart) {
+            project_start(*state.lane->reduction, state.lane->reduced_domains, start);
+        }
         searched_view = &state.lane->reduced_view;
     }
     const ProblemView& searched = *searched_view;

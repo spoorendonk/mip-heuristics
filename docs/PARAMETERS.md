@@ -2810,7 +2810,18 @@ the rows would pass the fill limit (`kSubstitutionFill`, or
 `kSubstitutionChainFill` on a cumulative-chain scheduling model). When a
 column was eliminated, the reduced model is propagated again (cuOpt's child
 keeps `use_bound_prop`), the start is projected onto it, and every worker
-of the slot, rebuilds included, searches it. Each find is lifted
+of the slot, rebuilds included, searches it. The slot's first start re-runs
+the lane's on-worker starts on the reduced model (#392;
+`apply_reduced_lane_start`, as cuOpt's child copies the lane's policy into
+`cpufj_solve`), over the reduced model's own `detect_structure` (one unit
+per nonzero, skipped above `kPersonaNnzLimit`), in cuOpt's order: lane 8's
+precedence start where `precedence_start_applies` on the reduced rows, then
+the propagation, then the network start on lanes 4 and 12 and the affine
+start on lane 4, each gated on the reduced model, all charged to the slot's
+start budget; the portfolio's construction steps are not re-run, as cuOpt
+builds them on the parent only. The reduction also builds the reduced
+rows column-wise, which those starts read, one unit per reduced nonzero
+past the substitution's cap. Each find is lifted
 (`lift_solution`: the substitutions backwards, compensated, each pivot
 clamped and rounded) and checked against the slot's columns and every row
 of the model within `feastol` before it reaches the sink, at the model's
@@ -2819,9 +2830,9 @@ nonzeros=` verbose line gives each slot's result. **Deviations**: the
 budget is effort and the deadline (`kSubstitutionEffortCap`); a rejected
 lift retires the worker, and the slot goes on in its own model if none of
 its workers had offered a lifted find (cuOpt's fallback), else in the
-reduced model, where cuOpt's lane ends; and the reduced model
-re-runs none of the lane's on-worker starts, which cuOpt's child does
-(#392).
+reduced model, where cuOpt's lane ends; and a rebuilt worker of the slot
+starts from its pool point projected onto the reduced model, running none
+of the lane's starts again, as the lane's own rebuilt workers run none.
 
 The structural completion (#369; cuOpt's
 `apply_structural_completion_start`) is the lock-weighted start

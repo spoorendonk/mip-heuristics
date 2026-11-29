@@ -77,9 +77,11 @@ struct EqualityReduction {
     std::vector<HighsVarType> integrality;
     std::vector<HighsInt> ar_start, ar_index;
     std::vector<double> ar_value;
+    // The rows column-wise, which the precedence and network starts read
+    // (#392), as cuOpt's child builds its column index.
+    CscMatrix csc;
     // The reduced model, `offset` the slot's plus the eliminated columns'
-    // constants' cost; no column-wise matrix and no locks, which no FJ
-    // worker reads.
+    // constants' cost; no locks, which no FJ worker or lane start reads.
     ProblemView view;
 };
 
@@ -97,7 +99,8 @@ size_t substitution_effort_cap(const StartBudget& budget);
 // not finite (sides have no magnitude cap, as cuOpt's have none), or the
 // rows would exceed the fill limit.  Charged one unit per entry read or merged,
 // to `substitution_effort_cap` or the deadline, which stops it keeping the
-// pivots it made, as cuOpt's does.  Null when nothing was eliminated, an
+// pivots it made, as cuOpt's does, and one per reduced nonzero for the
+// column-wise copy, past the cap.  Null when nothing was eliminated, an
 // emptied row is infeasible, a cost leaves the finite range, or nothing is
 // left to search.  Reads the view only; safe on any thread.
 std::unique_ptr<EqualityReduction> reduce_equalities(const ProblemView& problem,

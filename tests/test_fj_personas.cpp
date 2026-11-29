@@ -2371,6 +2371,53 @@ TEST_CASE("substitution: lane 8 searches the reduced model and offers only lifte
     }
 }
 
+TEST_CASE("substitution: lane 8 re-runs the precedence start on the reduced model",
+          "[core][fj_personas][fj_substitution]") {
+    // x1 - x2 = 0 and x0 - x1 >= 3 over free continuous columns: one
+    // lower-only row of two, so the slot's model fails the precedence gate
+    // and lane 8 starts at the bound start, 0, which propagation cannot
+    // move.  x2, in fewer rows, pivots out, and the emptied equality is
+    // dropped: the reduced model over x0 and x1 is the lower-only row
+    // alone, which passes the gate, and its start raises x0, the row's
+    // head, to 3 (#392).
+    HighsLp lp = model(std::vector<HighsVarType>(3, HighsVarType::kContinuous),
+                       std::vector<double>(3, kHighsInf),
+                       {{0, 0, {{1, 1}, {2, -1}}}, {3, kHighsInf, {{0, 1}, {1, -1}}}});
+    lp.col_lower_.assign(3, -kHighsInf);
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    highs::parallel::initialize_scheduler();
+    const Setup s(lp, highs.getOptions().log_options);
+    REQUIRE_FALSE(precedence_start_applies(detect_structure(s.problem)));
+    const auto reduction = reduce(s.problem, s.exec);
+    REQUIRE(reduction);
+    REQUIRE(reduction->retained == std::vector<HighsInt>{0, 1});
+    REQUIRE(reduction->view.nrow == 1);
+
+    // The start itself, on the reduction's own domains.
+    {
+        LaneDomains domains{.lower = reduction->col_lower, .upper = reduction->col_upper};
+        std::vector<double> start;
+        StartBudget budget(s.exec, size_t{1} << 20);
+        apply_reduced_lane_start(8, reduction->view, 0, start, budget, domains);
+        CHECK(start == std::vector<double>{3, 0});
+        CHECK(budget.effort() > 0);
+    }
+
+    // And the slot's first worker starts there.
+    HeuristicBudget budget = make_until_stopped_budget(1024, 1);
+    budget.total = size_t{1} << 24;
+    budget.fj_personas = true;
+    const RestartSource no_source;
+    StartLog log;
+    SolutionSink sink(*s.problem.integrality, 0);
+    REQUIRE(fj::run_until_stopped(s.problem, budget, s.exec, 8, no_source, sink) > 0);
+    CHECK(log.first(8) == std::vector<double>{3, 0});
+    std::vector<double> best;
+    REQUIRE(sink.copy_best(best));
+    CHECK(is_feasible(lp, best));
+}
+
 TEST_CASE("substitution: a rejected lift drops the reduction only if the slot found nothing",
           "[core][fj_personas][fj_substitution]") {
     const HighsLp lp = substitution_model(HighsVarType::kInteger);

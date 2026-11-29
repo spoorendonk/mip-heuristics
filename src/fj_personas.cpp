@@ -1672,15 +1672,10 @@ bool lp_rounded_start(const ProblemView& problem, std::span<const double> lp_x, 
 
 namespace {
 
-// `persona`'s steps up to bound propagation (#386) and the network start
-// (#383), in cuOpt's `apply_lane_diversification` order for each lane; the
-// rest run after them, in `apply_persona`.
-void apply_construction_steps(FjPersona persona, const ProblemView& problem,
-                              const RowStructure& structure, uint32_t seed,
-                              std::vector<double>& start, StartBudget& budget) {
-    // The point `FjWorker` would start from: the resolved one clamped into
-    // the bounds, a column it has no finite value for (or every column, for
-    // an empty start) at its bound start.
+// The point `FjWorker` would start from: the resolved one clamped into the
+// bounds, a column it has no finite value for (or every column, for an
+// empty start) at its bound start.
+void fill_start(const ProblemView& problem, std::vector<double>& start, StartBudget& budget) {
     start.resize(static_cast<size_t>(problem.ncol), kHighsInf);
     for (HighsInt col = 0; col < problem.ncol; ++col) {
         const double lower = (*problem.col_lower)[col];
@@ -1688,6 +1683,15 @@ void apply_construction_steps(FjPersona persona, const ProblemView& problem,
         start[col] = fj_clamped_start(lower, upper, start[col]);
     }
     budget.charge(static_cast<size_t>(problem.ncol));
+}
+
+// `persona`'s steps up to bound propagation (#386) and the network start
+// (#383), in cuOpt's `apply_lane_diversification` order for each lane; the
+// rest run after them, in `apply_persona`.
+void apply_construction_steps(FjPersona persona, const ProblemView& problem,
+                              const RowStructure& structure, uint32_t seed,
+                              std::vector<double>& start, StartBudget& budget) {
+    fill_start(problem, start, budget);
     switch (persona) {
         // The affine, p-median and unit-commitment starts run after the
         // switch.
@@ -1940,4 +1944,40 @@ bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
         start = std::move(clamped);
     }
     return false;
+}
+
+// The lanes that substitute and what their child re-runs: lane 4 the network
+// and affine starts, lane 8 the precedence start, lane 12 the network start.
+// None pivots, so the child keeps no tree.
+static_assert(kLanePersonas[4] == FjPersona::kAffine &&
+              kLanePersonas[8] == FjPersona::kPrecedence &&
+              kLanePersonas[12] == FjPersona::kAmbiguousLock && lane_runs_network(4) &&
+              !lane_runs_network(8) && lane_runs_network(12) && !lane_pivots(4) &&
+              !lane_pivots(8) && !lane_pivots(12));
+
+void apply_reduced_lane_start(size_t slot, const ProblemView& reduced, uint32_t seed,
+                              std::vector<double>& start, StartBudget& budget,
+                              LaneDomains& domains) {
+    const size_t lane = lane_of(slot);
+    // The structure pass, as `fj::run`'s: within `kPersonaNnzLimit`, after a
+    // poll of the deadline, one unit per nonzero.
+    const bool structured = reduced.nnz <= kPersonaNnzLimit && !budget.charge(0);
+    RowStructure structure;
+    if (structured) {
+        structure = detect_structure(reduced);
+        budget.charge(reduced.nnz);
+    }
+    // cuOpt's `use_precedence_start`, ahead of bound propagation.
+    if (structured && kLanePersonas[lane] == FjPersona::kPrecedence &&
+        precedence_start_applies(structure)) {
+        fill_start(reduced, start, budget);
+        precedence_completion_start(reduced, structure, start, budget);
+    }
+    // Then bound propagation, the network start and the affine start, each
+    // gated on the reduced model as the lane's own are on the slot's.
+    const FjPersona persona = kLanePersonas[lane] == FjPersona::kAffine
+                                  ? lane_persona(structure, reduced.nnz, slot)
+                                  : FjPersona::kSeeded;
+    const bool network = structured && lane_runs_network(slot) && network_start_applies(structure);
+    apply_persona(persona, network, reduced, structure, seed, start, budget, &domains);
 }

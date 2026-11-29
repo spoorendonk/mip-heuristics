@@ -8,8 +8,9 @@
 // - The reduced model is searched by the slot's workers, rebuilt ones too,
 //   where cuOpt's child climber is one search; a rebuilt worker's pool
 //   point is projected onto it (`project_start`).
-// - The reduced model's own on-worker starts (cuOpt's child copies the
-//   lane's start flags) are #392's.
+// - The reduced model's own on-worker starts (#392; cuOpt's child copies
+//   the lane's start flags) run on the slot's first worker only, as the
+//   lane's own starts do (`apply_reduced_lane_start`).
 
 #include "fj_substitution.h"
 
@@ -368,7 +369,16 @@ std::unique_ptr<EqualityReduction> Reducer::run() {
             return nullptr;
         }
     }
-    return substitutions_.empty() ? nullptr : assemble();
+    if (substitutions_.empty()) {
+        return nullptr;
+    }
+    std::unique_ptr<EqualityReduction> out = assemble();
+    if (out) {
+        // The column-wise copy, a model the child has to have once the
+        // pivots are made, as cuOpt's child builds it past its clock.
+        budget_.charge(out->view.nnz);
+    }
+    return out;
 }
 
 // The reduced model over the columns left: a free row is dropped, an empty
@@ -441,6 +451,10 @@ std::unique_ptr<EqualityReduction> Reducer::assemble() const {
     view.ar_start = &out->ar_start;
     view.ar_index = &out->ar_index;
     view.ar_value = &out->ar_value;
+    out->csc = build_csc(static_cast<HighsInt>(out->retained.size()),
+                         static_cast<HighsInt>(out->row_lower.size()), out->ar_start, out->ar_index,
+                         out->ar_value);
+    view.csc = &out->csc;
     view.feastol = p_.feastol;
     view.epsilon = p_.epsilon;
     view.ncol = static_cast<HighsInt>(out->retained.size());
