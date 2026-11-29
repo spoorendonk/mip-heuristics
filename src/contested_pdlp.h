@@ -38,9 +38,10 @@ class HighsMipSolver;
 //
 // One instance per worker (`mip_heuristic_scylla_pdlp_per_worker`, #410):
 // in a CPU PDLP build `scylla::run` may build one instance per worker
-// instead.  Each instance then has one caller, its `try_lock` never fails
-// and it publishes snapshots nobody reads, at one LP copy and iterate per
-// worker.  cuPDLP-C's CPU path is single-threaded and keeps no global
+// instead.  Each instance then has one caller, so its `try_lock` is never
+// contended (the standard lets it fail spuriously, which pthread's does
+// not), and it publishes snapshots nobody reads, at one LP copy and iterate
+// per worker.  cuPDLP-C's CPU path is single-threaded and keeps no global
 // state, so separate instances solve side by side.  A GPU PDLP build keeps
 // the shared instance.
 //

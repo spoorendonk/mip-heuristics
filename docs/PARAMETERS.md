@@ -1009,7 +1009,11 @@ Three things to carry forward.
   `ContestedPdlp`, built on the dispatching thread with the rest of the
   setup. No worker then waits on another's solve or rounds a peer's
   snapshot, and its own counters are charged its PDLP effort in full rather
-  than `÷ N`. Each instance holds its own copy of the LP and its iterates.
+  than `÷ N`. Each instance's PDLP iteration cap is `compute_pdlp_iter_cap`
+  of the budget's `1/N` share, since N solves now run at once and none is
+  stopped mid-way by the budget. Each instance holds its own copy of the LP
+  and its iterates, and builds it itself, so the uncharged setup is N times
+  the shared one's.
   At `threads=1` there is one worker either way, so on and off run the same
   draws. A build with the GPU PDLP (`CUPDLP_GPU`) ignores the option and
   keeps one shared instance.

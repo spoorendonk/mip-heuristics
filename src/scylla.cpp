@@ -109,7 +109,6 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
         return {};
     }
 
-    const HighsInt pdlp_iter_cap = compute_pdlp_iter_cap(budget.total, problem.nnz);
     const int n = static_cast<int>(exec.num_workers);
     // `mip_heuristic_scylla_pdlp_per_worker` (#410): one PDLP per worker, so
     // no worker waits on the mutex or rounds a peer's snapshot.  CPU PDLP
@@ -123,15 +122,27 @@ DispatchOutcome run(HighsMipSolver& mipsolver, const ProblemView& problem,
 #endif
     // Each worker's effort split: how many workers share its instance.
     const int pdlp_sharers = num_pdlps == 1 ? n : 1;
+    // Each instance's cap is sized from its share of the budget.  A solve
+    // is not stopped mid-way by the attempt's budget, so with N instances
+    // solving at once, a whole-budget cap (a quarter of the total per solve)
+    // could overshoot the dispatch N/4 times, and one capped solve would
+    // cross the stall ceiling on its own.  With one instance this is the
+    // shared cap, unchanged.
+    const HighsInt pdlp_iter_cap =
+        compute_pdlp_iter_cap(budget.total / static_cast<size_t>(num_pdlps), problem.nnz);
     // Built here, on the dispatching thread, as the shared instance always
-    // was: the LP copy reads `model_` and `mipdata`.  `mip_heuristic_scylla_
-    // cuopt_pump` (#290): the cuOpt-style projection, whose exact L1 distance
-    // needs the auxiliary columns built with the copy.
+    // was: the LP copy reads `model_` and `mipdata`.  Each instance builds
+    // its own copy, so the setup is N times the shared one's, uncharged as
+    // effort like it.  `mip_heuristic_scylla_cuopt_pump` (#290): the
+    // cuOpt-style projection, whose exact L1 distance needs the auxiliary
+    // columns built with the copy.
     std::vector<std::unique_ptr<ContestedPdlp>> pdlps;
     pdlps.reserve(static_cast<size_t>(num_pdlps));
     for (int i = 0; i < num_pdlps; ++i) {
         // Each further copy is another unbounded, effort-independent setup,
         // so it is deadline-gated as the var orders below are (#117, #119).
+        // The copies built so far are dropped rather than run shared: past
+        // the deadline, the var orders' own gate abandons the dispatch next.
         if (i > 0 && exec.past_deadline()) {
             return DispatchOutcome::abandoned();
         }
