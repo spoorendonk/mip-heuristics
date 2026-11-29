@@ -196,6 +196,7 @@ struct EarlyFj::Run {
                     });
                 } catch (const std::system_error&) {
                     // No thread to be had: slot 0 alone, as without the lane.
+                    lane_slot = false;
                 }
             }
             effort = fj::run_until_stopped(*problem, budget, exec, 0, RestartSource{}, *sink);
