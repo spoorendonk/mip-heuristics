@@ -1101,7 +1101,7 @@ TEST_CASE("gpu_fj: a grid climber finds a feasible point on presolved bundled MI
 // The objective mode (#416) from a feasibility-mode climber's feasible
 // point, aimed at that point's objective, with an imported objective weight
 // so the first steps already score it: after every step each candidate
-// matches the host's score with the objective's share and the MTM's snap,
+// matches the host's score with the objective's share,
 // on the block and the load-balanced refresh alike (the same states); a
 // minimum with no row violated bumps the objective weight (no smoothing
 // here), any other step leaves it; a feasible point does not finish the
@@ -1232,7 +1232,7 @@ TEST_CASE("gpu_fj: a grid climber's objective mode scores, weighs and improves",
             }
             last[balance ? 1 : 0] = st;
             // A `seed` keeping the weights keeps the objective weight too (on
-            // a second climber, so this one's run goes on undisturbed).
+            // a second `GridClimber`, so this one's run goes on undisturbed).
             {
                 GridClimber::Weights kept;
                 REQUIRE(climber->export_weights(0, kept, error));

@@ -77,10 +77,13 @@
 //     (`objective_bonus`) from the point's objective as it then is, kept
 //     move by move (summed again at a `seed`, at each full LHS recompute and
 //     at a feasible point below the target).  Only an improvement, as above,
-//     resets the minima-since-improvement count, where cuOpt's counter resets
-//     at a feasible point `max(1e-4, 1e-4 |objective|)` under its last saved
-//     one.  No refresh reads the target, so a `set_target_objective` reaches
-//     the scan, the weights and `check_best` at the next `launch`.
+//     resets the minima-since-improvement count.  cuOpt's rule (#416's
+//     scope) resets it at a feasible minimum `max(1e-4, 1e-4 |objective|)`
+//     under its last saved point, but it saves every feasible step below
+//     its best minus 1e-4, so a minimum is never that far under the saved
+//     point and, read literally, the count never resets in objective mode;
+//     the reading taken counts each improvement instead.  No refresh reads the target, so a
+//     `set_target_objective` reaches the scan, the weights and `check_best` at the next `launch`.
 //   - Effort is the design note's section 9, per step: a move's column
 //     cells, plus `min(25, A)` on the scan's own pick (not a random pick or
 //     an escape); a bump's violated rows, a smoothing's changed rows (the
@@ -1446,14 +1449,15 @@ __global__ void __launch_bounds__(kThreads)
 }
 
 // A block per climber, after the step's move: the fewest violated rows
-// seen; at a feasible point whose kept objective is below the target
-// (`target_of`), its objective summed again (`point_objective`), and an
-// improvement on that sum becomes the best point.  Only then: the objective
-// mode stays feasible for many steps, and a sum at each would scan every
-// column per step where the kept objective already answers; a kept value
-// drifted across the target by rounding misses (or re-sums for) that one
-// point, against a target already 1e-4 under the best.  A feasible point
-// finishes the climber in feasibility mode; in the objective mode it goes on.
+// seen; at a feasible point, its objective summed again (`point_objective`),
+// and an improvement on that sum below the target (`target_of`) becomes the
+// best point.  A feasible point finishes the climber in feasibility mode, so
+// its one sum is always taken; in the objective mode it goes on, and the sum
+// is taken only when the kept objective is below the target: that mode stays
+// feasible for many steps, and a sum at each would scan every column per step
+// where the kept objective already answers.  A kept value drifted across the
+// target by rounding misses (or re-sums for) that one point, against a target
+// already 1e-4 under the best.
 __global__ void __launch_bounds__(kThreads)
     check_best(GridModelView m, Climbers c, std::int32_t first) {
     __shared__ SumReduce::TempStorage tmp;
@@ -1464,7 +1468,7 @@ __global__ void __launch_bounds__(kThreads)
         return;
     }
     const std::int32_t count = c.violated_count[k];
-    const bool resum = count == 0 && t.objective < target_of(c, t);
+    const bool resum = count == 0 && (!c.objective || t.objective < target_of(c, t));
     const double objective = resum ? point_objective(m, c, k, tmp) : t.objective;
     // Every thread has read the tally before thread 0 writes it.
     __syncthreads();
@@ -2061,7 +2065,7 @@ struct GridClimber::Impl {
         // five launches that only return (nine load-balanced, whose refresh
         // is five); #322 prices that against the step.  With no rows the
         // violated count stays the 0 a `seed` set.  The objective is summed
-        // again before the refresh, which scores against it.
+        // again with the LHS, clearing the kept value's drift.
         if (m.nrow > 0) {
             recompute_lhs<<<dim3(std::min(grid_for((m.nrow + kWarps - 1) / kWarps), kRefreshBlocks),
                                  cl),
