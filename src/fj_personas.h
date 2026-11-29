@@ -715,15 +715,14 @@ void bound_propagation(const ProblemView& problem, LaneDomains& domains, StartBu
 // affine steps run on them: cuOpt's `cpufj_solve` order, precedence start,
 // bound propagation, network start, affine start.  A seeded persona then
 // builds its start too.  Charged to `budget`; a deadline already passed
-// returns `start` as it came, and `domains` at the model's bounds.  A kept tree fills `basis`, when
-// given
-// (#384).  True when the start is feasible as cuOpt's `feasible_found`
-// would have it: the p-median start kept its point (#396), the network
-// start kept its tree, or the affine start kept a point with no violated
-// row within the domains (#387).  The affine point counts, at the check's
-// cost, only with `check_feasible` (a slot that `lane_substitutes`, the one
-// caller that reads it); without, it reports false.  Reads the view only;
-// safe on any thread.
+// returns `start` as it came, and `domains` at the model's bounds.  A
+// kept tree fills `basis`, when given (#384).  True when the start is
+// feasible as cuOpt's `feasible_found` would have it: the p-median start
+// kept its point (#396), the network start kept its tree, or the affine
+// start kept a point with no violated row within the domains (#387).  The
+// affine point counts, at the check's cost, only with `check_feasible` (a
+// slot that `lane_substitutes`, the one caller that reads it); without, it
+// reports false.  Reads the view only; safe on any thread.
 bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
                    const RowStructure& structure, uint32_t seed, std::vector<double>& start,
                    StartBudget& budget, LaneDomains* domains = nullptr,
