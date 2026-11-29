@@ -316,7 +316,7 @@ def test_the_lane_table_counts_runs_finds_and_first_finds_per_lane():
     }
     header = "| lane | runs with finds | accepted finds | first FJ find |"
     assert cuopt_smoke.fj_lane_rows(results, [0], ["a", "b", "c"]) == [
-        "lanes: 3 runs, 2 with FJ finds; thread count 8-16",
+        "lanes: 3 runs, 2 with FJ finds; thread count 8-16 (1 runs without one)",
         "",
         header,
         "|---|---|---|---|",
@@ -330,6 +330,8 @@ def test_the_lane_table_counts_runs_finds_and_first_finds_per_lane():
         "| 3 | 1 | 1 | 0 |",
         "| 6 | 1 | 1 | 1 |",
     ]
+    # An arm without a run at the seed prints no empty table.
+    assert cuopt_smoke.fj_lane_rows(results, [1], ["a", "b", "c"]) == []
 
 
 def test_the_lanes_arm_runs_the_table_and_exchange_on_every_instance():
@@ -348,8 +350,9 @@ def test_a_lane_counted_arm_without_dev_logs_warns(tmp_path: Path, monkeypatch, 
     lanes = next(arm for arm in ARMS if arm.name == "lanes")
     run(plan(["a"], [0], (Arm("x"), lanes)), args)
     assert "Warning: lanes run without --dev-log" in capsys.readouterr().err
-    run(plan(["a"], [0], (lanes,)), args, dev_log=True)
     run(plan(["a"], [0], (Arm("x"),)), args)
+    args.output = tmp_path / "dev-log"  # a tree pinned with dev logs
+    run(plan(["a"], [0], (lanes,)), args, dev_log=True)
     assert "Warning" not in capsys.readouterr().err
 
 

@@ -138,8 +138,9 @@ ARMS: tuple[Arm, ...] = (
     # since #365-#406 a lane builds its start, weights, moves and escapes on
     # any model, and keeps them with an incumbent, so the list-wide arm is the
     # one that asks which lanes pay.  It replaces #218's `exchange` arm, the
-    # same two options on #206's exact-k instances: `report --instances` with
-    # a list of those reads its row.
+    # same two options on #206's exact-k instances (csched008, dano3_3,
+    # fiball, nw04, qap10, satellites2-60-fs, unitcal_7): `report
+    # --instances` with a list of those reads its row.
     Arm("lanes", (FJ_PERSONAS, FJ_EXCHANGE)),
     Arm("ruin", ("mip_heuristic_ruin_effort=1.0",)),
     Arm("recombine", ("mip_heuristic_recombine_effort=1.0",)),
@@ -311,15 +312,16 @@ def run(todo: list[Solve], args: argparse.Namespace, dev_log: bool = False) -> i
     that solve would otherwise only be a smaller n in the report.
     """
     cap = 1.5 * len(todo) * TIME_LIMIT if args.wall_cap is None else args.wall_cap
-    args.binary = pin_binary(args.binary, args.output)
-    record_dev_log(args.output, dev_log)
     counted = sorted({s.arm.name for s in todo if lane_counted(s.arm)})
     if counted and not dev_log:
         print(
-            f"Warning: {', '.join(counted)} run without --dev-log, which this "
-            "tree has pinned: report will have no per-lane counts for them.",
+            f"Warning: {', '.join(counted)} run without --dev-log, and the tree "
+            "pins that: report will have no per-lane counts for them.  For "
+            "counts, stop and use a fresh --output with --dev-log.",
             file=sys.stderr,
         )
+    args.binary = pin_binary(args.binary, args.output)
+    record_dev_log(args.output, dev_log)
     start = time.monotonic()
     for i, solve in enumerate(todo, 1):
         if time.monotonic() - start > cap:
@@ -559,7 +561,7 @@ def fj_lane_rows(results: Results, seeds: list[int], instances: list[str]) -> li
     for arm in results:
         if arm not in table_arms:
             continue
-        runs = with_finds = 0
+        runs = with_finds = unknown = 0
         threads: set[int] = set()
         run_counts: dict[int, int] = {}
         finds: dict[int, int] = {}
@@ -571,7 +573,9 @@ def fj_lane_rows(results: Results, seeds: list[int], instances: list[str]) -> li
                 if r is None:
                     continue
                 runs += 1
-                if r.thread_count is not None:
+                if r.thread_count is None:
+                    unknown += 1
+                else:
                     threads.add(r.thread_count)
                 fj = [s for s in r.heursol_samples if s.name == "fj" and s.accepted]
                 if not fj:
@@ -583,11 +587,17 @@ def fj_lane_rows(results: Results, seeds: list[int], instances: list[str]) -> li
                     finds[s.lane] = finds.get(s.lane, 0) + 1
                 first = min(fj, key=lambda s: (s.dispatch, s.wall_ms)).lane
                 firsts[first] = firsts.get(first, 0) + 1
+        if runs == 0:
+            continue
         if lines:
             lines.append("")
         span = f"{min(threads)}-{max(threads)}" if threads else "unknown"
+        no_count = f" ({unknown} runs without one)" if unknown and threads else ""
         lines += [
-            f"{arm}: {runs} runs, {with_finds} with FJ finds; thread count {span}",
+            (
+                f"{arm}: {runs} runs, {with_finds} with FJ finds; "
+                f"thread count {span}{no_count}"
+            ),
             "",
             "| lane | runs with finds | accepted finds | first FJ find |",
             "|---|---|---|---|",
