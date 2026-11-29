@@ -1675,12 +1675,12 @@ TEST_CASE("personas: a propagating lane's start is clamped into its domains",
     CHECK(lane.col_lower == &d.lower);
     CHECK(lane.col_upper == &d.upper);
     CHECK(lane.row_lower == s.problem.row_lower);
-    // Without domains a seeded lane's start stays empty, as upstream's.
+    // Without domains a seeded lane's start stays empty, as upstream's: the
+    // network start (#383), which lane 6 runs, certifies no network here.
     std::vector<double> plain;
     StartBudget plain_budget(s.exec);
     apply_lane_start(6, FjPersona::kSeeded, s.problem, structure, 0, plain, plain_budget);
     CHECK(plain.empty());
-    CHECK(plain_budget.effort() == 0);
 }
 
 TEST_CASE("personas: fj::run propagates only the lanes' slots, and only with the option",
