@@ -408,7 +408,8 @@ HeuristicResult ScyllaWorker::round_x_bar(const std::vector<double>& x_bar, size
     return fpr_attempt(problem_, exec_.deadline, cfg, rng_, 0);
 }
 
-// Cognitive complexity 99 (threshold 25).  Kept whole: one feasibility-pump chain iteration (Mexi
+// Cognitive complexity above the threshold of 25 even with `round_x_bar` split out (#411).  Kept
+// whole otherwise: one feasibility-pump chain iteration (Mexi
 // et al. Alg 1.1) plus the stale-snapshot fallback that keeps N-1 workers productive. Decomposing
 // it would move work across a worker's inner loop, and the closeout takes no unmeasured performance
 // risk; the standards also rank fidelity to the reference algorithm above mechanical extraction.
@@ -720,7 +721,8 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
             // rounding does, so the detectors are skipped.
             bool improved = rounding_improved;
             // Not on a start point: it is no rounding, and FJ from it could
-            // offer it.
+            // offer it.  A recorded reading (#411): that round's solve earns
+            // no FJ credit either, as it is not a failed rounding's.
             if (!rounded.found_feasible && !from_start) {
                 const AttemptResult fj = run_cuopt_failed_rounding_fj(
                     x_hat, actual_effort + rounded.effort,

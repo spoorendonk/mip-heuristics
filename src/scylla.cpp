@@ -178,9 +178,11 @@ size_t run_until_stopped(const Setup& setup, const ProblemView& problem,
         return 0;
     }
     ContestedPdlp& pdlp = *setup.pdlps[static_cast<size_t>(worker) % setup.pdlps.size()];
-    // A setup built over another model (say, one kept across a restart's
-    // re-presolve) would index past the view's arrays.
-    if (pdlp.num_col() != problem.ncol) {
+    // The caller guarantees that `setup` and `problem` come from one model;
+    // this catches only the mismatches that would index out of bounds: a
+    // setup over another column count (say, one kept across a restart's
+    // re-presolve), or one with too few var orders.
+    if (pdlp.num_col() != problem.ncol || std::cmp_less(setup.var_orders.size(), kNumFprConfigs)) {
         return 0;
     }
     struct SlotState {

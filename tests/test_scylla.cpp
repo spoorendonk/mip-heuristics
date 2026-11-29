@@ -602,7 +602,8 @@ TEST_CASE("Scylla run_until_stopped: steps without the solver and stops on the f
     auto built = scylla::build_setup(*mipsolver, exec, cap, /*num_pdlps=*/1);
     REQUIRE(built.has_value());
 
-    // What a long-lived thread may not touch.  The solver itself stays, for
+    // What a long-lived thread may not touch, taken away on purpose: the
+    // test's mechanism for #411's "no step reads it".  The solver stays, for
     // the timer the PDLP copy's deadline reads; `model_` is put back before
     // it is destroyed.
     const HighsLp* solver_model = mipsolver->model_;

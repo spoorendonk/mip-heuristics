@@ -50,14 +50,18 @@ struct Setup {
 
 // The runner contract's `run_until_stopped` (heuristic_context.h), with the
 // solving thread's `setup` in front.  `UntilStopped` is a plain function
-// pointer, so a caller holding a `Setup` calls this in its place.  It reads
-// no `model_` and no `mipdata`, so it may run on a long-lived thread over
-// the slot's frozen view; a `setup` whose LP has another column count than
-// `problem` returns 0 at once.  The slot steps on
-// `setup.pdlps[worker % size]`, charged its PDLP effort in full; slots that
-// share one instance contend on its mutex.  The worker's ceilings are
-// `budget.per_worker` and `budget.worker_stale` (not the chain's dispatch
-// `stale`: a slot is its PDLP's only sharer).  It is rebuilt on a stall, on
+// pointer, so a caller holding a `Setup` calls this in its place, and
+// builds that setup over `problem`'s model with
+// `until_stopped_pdlp_iter_cap(budget.attempt_cap, problem.nnz)` as its
+// cap: the stop latency below is that cap's.  It reads no `model_` and no
+// `mipdata`, so it may run on a long-lived thread over the slot's frozen
+// view; a `setup` whose LP has another column count than `problem`, or too
+// few var orders, returns 0 at once.  The slot steps on
+// `setup.pdlps[worker % size]`, charged its PDLP effort in full whether or
+// not slots share the instance (they then contend on its mutex).  The
+// worker's ceilings are `budget.per_worker` and `budget.worker_stale` (not
+// the chain's dispatch `stale`, which sizes a chain charged `÷ N`).  It is
+// rebuilt on a stall, on
 // spending `per_worker`, and when `exec.restart_now` says so, keeping its FJ.
 //
 // Start point: the first worker's is `source`'s; a rebuilt one's is
@@ -66,8 +70,10 @@ struct Setup {
 // (`ScyllaWorker::start_from`) and is not offered; with none the pump starts
 // from the plain relaxation, as in the chain.
 //
-// Stop latency: `past_deadline()` is polled before every pump round and,
-// through `exec.deadline`, inside the FPR rounding's DFS.  A PDLP solve in
+// Stop latency: `past_deadline()` is polled before every pump round, and
+// the FPR rounding's DFS polls `exec.deadline`, which sees the flag only
+// when the caller puts it on `exec.deadline.stop` as well; without that a
+// stop also waits out the rounding in progress.  A PDLP solve in
 // flight is waited out — cuPDLP-C polls no flag, and the lock is not
 // re-checked once taken — so a stop waits out one solve of the setup's
 // `pdlp_iter_cap` iterations per slot queued on the same instance, its own

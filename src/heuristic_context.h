@@ -684,7 +684,8 @@ inline HeuristicBudget make_budget(size_t total, size_t num_workers, size_t stal
 // solver construction, FJ's lane plan (`fj_personas`/`fj_exchange`: one
 // O(nnz) structure pass, the deadline polled once ahead of it) and
 // LocalMIP's cold-start construction sweep (one O(nnz) pass) poll nothing,
-// as in the presolve dispatch, and Scylla's PDLP solve in flight (scylla.h).
+// as in the presolve dispatch, and Scylla's PDLP solve in flight and, unless
+// the flag is on `exec.deadline.stop` too, its FPR rounding (scylla.h).
 // The other exception is recombine's bound-prop arm: it takes a `Deadline`, which sees
 // the flag only when the caller puts it on `exec.deadline.stop` as well.
 // Without that a stop waits out the recombination in progress, and
