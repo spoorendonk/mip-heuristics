@@ -705,20 +705,22 @@ void bound_propagation(const ProblemView& problem, LaneDomains& domains, StartBu
 // worker's), read by the ambiguous-lock, network and affine steps only.
 // Every step reads the model's bounds with its integer domains capped at
 // `kIntegerDomainLimit` (cuOpt's `cap_integer_domains`), and a built start
-// the feasibility below does not report ends clamped to
-// `kStartMagnitudeLimit` (cuOpt's `clamp_start_magnitude`); a feasible one
-// is kept whole, as cuOpt reports a kept point before its clamp.
+// ends clamped to `kStartMagnitudeLimit` (cuOpt's `clamp_start_magnitude`)
+// unless it is feasible as below, checked or not: cuOpt reports a kept
+// point before its clamp.  A kept affine point is checked for this only
+// when the clamp would move it.
 // With `domains` (a slot that `lane_propagates`), they are set to the
 // capped bounds and, after the persona's steps, propagated
 // (`bound_propagation`), the start clamped into them, and the network and
 // affine steps run on them: cuOpt's `cpufj_solve` order, precedence start,
 // bound propagation, network start, affine start.  A seeded persona then
 // builds its start too.  Charged to `budget`; a deadline already passed
-// returns `start` as it came.  A kept tree fills `basis`, when given
+// returns `start` as it came, and `domains` at the model's bounds.  A kept tree fills `basis`, when
+// given
 // (#384).  True when the start is feasible as cuOpt's `feasible_found`
 // would have it: the p-median start kept its point (#396), the network
 // start kept its tree, or the affine start kept a point with no violated
-// row within the domains (#387).  The affine point is checked, at its
+// row within the domains (#387).  The affine point counts, at the check's
 // cost, only with `check_feasible` (a slot that `lane_substitutes`, the one
 // caller that reads it); without, it reports false.  Reads the view only;
 // safe on any thread.

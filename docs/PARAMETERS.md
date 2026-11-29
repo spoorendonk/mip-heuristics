@@ -2832,8 +2832,10 @@ propagation included, reads the integer domains capped at
 `kIntegerDomainLimit` (cuOpt's `cap_integer_domains`), and a start the lane
 table builds ends with every column, continuous ones too, clamped to
 `kStartMagnitudeLimit` (cuOpt's `clamp_start_magnitude`, #379), unless it
-is reported feasible (a kept point, which cuOpt reports before its clamp
-and nothing here offers first). A long-lived slot plans its lane,
+is a feasible kept point (a network, p-median or unit-commitment point, or
+an affine one with no violated row within its domains, checked only when
+the clamp would move it), which cuOpt reports before its clamp and nothing
+here offers first. A long-lived slot plans its lane,
 builds its first worker and books both in its first attempt. **Reading
 taken**: a long-lived slot resumed after a root restart starts as its lane
 again in the new presolved space, seeding rule included, as the chain's FJ
@@ -2858,11 +2860,11 @@ steps by size and still runs its anchor repair, ordinal midpoint and
 precedence start. The integer cap and the start clamp (#379) hold a start
 the lane table builds; a lane that keeps its point, a seeded lane with no
 network start and lane 0 start unclamped, where cuOpt clamps every lane's
-start, and so does a start reported feasible, which cuOpt reports before
-clamping it. Only a propagating lane's workers search the capped domains, and no
-worker holds its moves to `kStartMagnitudeLimit`, as cuOpt's climber does
-on every lane: FJ's own search is outside the lane starts. The precedence start stops at `kPrecedenceEffortCap`
-units of its own charge, read at every row, where cuOpt reads a 0.05 s
+start, and so does a feasible kept point, which cuOpt reports before
+clamping it. Only a propagating lane's workers search the capped domains,
+and no worker holds its moves to `kStartMagnitudeLimit`, as cuOpt's
+climber does on every lane: FJ's own search is outside the lane starts.
+The precedence start stops at `kPrecedenceEffortCap` units of its own charge, read at every row, where cuOpt reads a 0.05 s
 clock every 512 rows; its gate reads `detect_structure`'s row count, and a
 model with no rows, which cuOpt's gate passes, stays seeded on lane 8.
 cuOpt's `low_latency` mode, which turns it off, has no counterpart here.

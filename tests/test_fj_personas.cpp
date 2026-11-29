@@ -1901,6 +1901,26 @@ TEST_CASE("personas: a lane start caps integer domains and clamps its magnitude 
     CHECK(*s.problem.col_upper == std::vector<double>{1e9, 1e9, 3e7, 1});
 }
 
+TEST_CASE("personas: a feasible affine point is not clamped, checked or not (#379)",
+          "[core][fj_personas]") {
+    // Continuous c0, c1 on [0, 1e9], `c0 + c1 = 3e7`: every feasible point
+    // has a column past 1e7, so clamping one would violate the row.  Lane
+    // 2's caller asks for no check, so the point is checked only because
+    // the clamp would move it.
+    using V = HighsVarType;
+    const HighsLp lp =
+        model({V::kContinuous, V::kContinuous}, {1e9, 1e9}, {{3e7, 3e7, {{0, 1}, {1, 1}}}});
+    Highs highs;
+    const Setup s(lp, highs.getOptions().log_options);
+    const RowStructure structure = detect_structure(s.problem);
+    REQUIRE(affine_start_applies(structure));
+    std::vector<double> start;
+    StartBudget budget(s.exec, 1'000'000);
+    CHECK_FALSE(apply_persona(FjPersona::kAffine, false, s.problem, structure, 0, start, budget));
+    CHECK(is_feasible(lp, start));
+    CHECK(std::ranges::max(start) > kStartMagnitudeLimit);
+}
+
 TEST_CASE("personas: a propagating lane searches and propagates the capped domains (#379)",
           "[core][fj_personas]") {
     // i0 integer on [0, inf), c1 continuous on [0, inf), `c1 - i0 <= 0`:

@@ -76,11 +76,13 @@
 //   `clamp_start_magnitude`, #379) hold a start the lane table builds
 //   (`apply_persona`); a lane that keeps its point, a seeded lane with no
 //   network start and lane 0 start as FJ does, unclamped, where cuOpt clamps
-//   every lane's start.  Nor is a start `apply_persona` reports feasible
-//   clamped: cuOpt reports a kept point (`try_commit_start`) before its
-//   clamp, and nothing offers it here before the worker starts from it.  Only a propagating lane's
-//   workers search the capped domains, the others the model's bounds, and no worker holds its moves
-//   to `kStartMagnitudeLimit`, as cuOpt's climber does on every lane
+//   every lane's start.  Nor is a feasible kept point clamped (a network,
+//   p-median or unit-commitment point, or an affine one that passes
+//   `affine_feasible`): cuOpt reports it (`try_commit_start`, the affine
+//   start's report) before its clamp, and nothing offers it here before the
+//   worker starts from it.  Only a propagating lane's workers search the
+//   capped domains, the others the model's bounds, and no worker holds its
+//   moves to `kStartMagnitudeLimit`, as cuOpt's climber does on every lane
 //   (`search/update.hpp`): FJ's own search is outside the lane starts.
 
 void StartBudget::poll() {
@@ -1787,23 +1789,44 @@ bool cap_integer_domains(const ProblemView& problem, LaneDomains& capped, StartB
 // cuOpt's `clamp_start_magnitude`: every column of the full point `x` into
 // its domain in `problem` cut to `kStartMagnitudeLimit`, unless that is
 // empty.
-void clamp_start_magnitude(const ProblemView& problem, std::vector<double>& x,
+// empty.  Whether it moved a column.
+bool clamp_start_magnitude(const ProblemView& problem, std::vector<double>& x,
                            StartBudget& budget) {
+    bool moved = false;
     for (HighsInt col = 0; col < problem.ncol; ++col) {
         const auto cut =
             cut_domain((*problem.col_lower)[col], (*problem.col_upper)[col], kStartMagnitudeLimit);
         if (cut) {
-            x[col] = std::clamp(x[col], cut->first, cut->second);
+            const double value = std::clamp(x[col], cut->first, cut->second);
+            moved = moved || value != x[col];
+            x[col] = value;
         }
     }
     budget.charge(static_cast<size_t>(problem.ncol));
+    return moved;
 }
 
+// Whether the affine start's point sets cuOpt's `feasible_found`: no
+// violated row and every column within its domain.  An expired budget's
+// count is partial, so it proves nothing.
+bool affine_feasible(const ProblemView& problem, const std::vector<double>& x,
+                     StartBudget& budget) {
+    return count_violated_rows(problem, x, budget) == 0 && !budget.expired() &&
+           within_domains(problem, x, budget);
+}
+
+// What `apply_persona`'s steps did: `feasible` as it returns it, and
+// whether the affine start kept a point, unchecked unless the caller asked.
+struct PersonaSteps {
+    bool feasible = false;
+    bool affine_kept = false;
+};
+
 // `apply_persona`'s steps once the model's domains are capped (`base`).
-bool apply_persona_steps(FjPersona persona, bool network, const ProblemView& base,
-                         const RowStructure& structure, uint32_t seed, std::vector<double>& start,
-                         StartBudget& budget, LaneDomains* domains, FjNetworkBasis* basis,
-                         bool check_feasible) {
+PersonaSteps apply_persona_steps(FjPersona persona, bool network, const ProblemView& base,
+                                 const RowStructure& structure, uint32_t seed,
+                                 std::vector<double>& start, StartBudget& budget,
+                                 LaneDomains* domains, FjNetworkBasis* basis, bool check_feasible) {
     // A propagating lane builds its start even when seeded, to clamp it.
     if (persona != FjPersona::kSeeded || domains != nullptr) {
         apply_construction_steps(persona, base, structure, seed, start, budget);
@@ -1848,20 +1871,20 @@ bool apply_persona_steps(FjPersona persona, bool network, const ProblemView& bas
     // cuOpt's lanes 2, 4 and 11 run the affine start last; a kept point sets
     // cuOpt's `feasible_found`, which the affine start returns on.
     if (kept_tree || kept != kHighsInf) {
-        return true;
+        return {.feasible = true};
     }
     if (persona == FjPersona::kAffine ||
         (persona == FjPersona::kCoveringCompletion && affine_start_applies(structure))) {
         Rng rng = affine_rng(seed);
         // The affine start sets `feasible_found` only on a point with no
         // violated row within the domains, which a kept result need not be.
-        // An expired budget's count is partial, so it proves nothing.  Only
-        // a caller that reads it pays for the check.
-        return affine_equality_start(searched, rng, start, budget) && check_feasible &&
-               count_violated_rows(searched, start, budget) == 0 && !budget.expired() &&
-               within_domains(searched, start, budget);
+        // Only a caller that reads it pays for the check here.
+        const bool affine_kept = affine_equality_start(searched, rng, start, budget);
+        return {
+            .feasible = affine_kept && check_feasible && affine_feasible(searched, start, budget),
+            .affine_kept = affine_kept};
     }
-    return false;
+    return {};
 }
 
 }  // namespace
@@ -1886,15 +1909,26 @@ bool apply_persona(FjPersona persona, bool network, const ProblemView& problem,
         domains->upper = capped.upper;
     }
     const ProblemView base = cap ? with_domains(problem, capped) : problem;
-    const bool feasible = apply_persona_steps(persona, network, base, structure, seed, start,
-                                              budget, domains, basis, check_feasible);
+    const PersonaSteps steps = apply_persona_steps(persona, network, base, structure, seed, start,
+                                                   budget, domains, basis, check_feasible);
     // A seeded lane whose network start kept nothing has no start to clamp.
-    // A feasible start is not clamped: cuOpt's `try_commit_start` reports a
-    // kept point before its clamp, and nothing here offers it first, so the
-    // clamp could cut the only copy of a feasible point.
-    if (!feasible && start.size() == static_cast<size_t>(problem.ncol)) {
-        clamp_start_magnitude(domains != nullptr ? with_domains(base, *domains) : base, start,
-                              budget);
+    // A feasible start is not clamped: cuOpt reports a kept point
+    // (`try_commit_start`, the affine start's own report) before its clamp,
+    // and nothing here offers it first, so the clamp could cut the only copy
+    // of a feasible point.  A kept affine point nobody checked is checked
+    // only when the clamp would move it.
+    if (steps.feasible || start.size() != static_cast<size_t>(problem.ncol)) {
+        return steps.feasible;
     }
-    return feasible;
+    const ProblemView searched = domains != nullptr ? with_domains(base, *domains) : base;
+    if (!steps.affine_kept) {
+        clamp_start_magnitude(searched, start, budget);
+        return false;
+    }
+    std::vector<double> clamped = start;
+    if (clamp_start_magnitude(searched, clamped, budget) &&
+        !affine_feasible(searched, start, budget)) {
+        start = std::move(clamped);
+    }
+    return false;
 }
