@@ -600,8 +600,9 @@ __global__ void __launch_bounds__(kThreads)
 // path's total order: the larger `{base, bonus}`, then the smaller value,
 // then the earlier candidate in cell order.  Readings taken here:
 //   - Equal MTM values within one 32-cell chunk are scored once (the first
-//     cell's, by `__match_any_sync` on the value's bits; sm_70 on), as
-//     cuOpt dedupes them.  Equal values score alike, so the choice is the
+//     cell's, by `__match_any_sync` on the value's bits; from sm_70 on,
+//     below which every candidate is kept), as cuOpt dedupes them.  Equal
+//     values score alike, so the choice is the
 //     block path's either way; across chunks they are scored again.
 //   - The sums run in a fixed block per climber, not cuOpt's device-wide
 //     scan: the refresh list's length is known only on the device, and a
@@ -680,12 +681,16 @@ __global__ void __launch_bounds__(kThreads)
                     }
                 }
                 const unsigned any = __ballot_sync(kFullMask, candidate);
-                bool keep = false;
+                bool keep = candidate;
+#if __CUDA_ARCH__ >= 700
                 if (candidate) {
                     const unsigned same = __match_any_sync(
                         any, static_cast<unsigned long long>(__double_as_longlong(v)));
                     keep = lane == __ffs(static_cast<int>(same)) - 1;
                 }
+#else
+                static_cast<void>(any);
+#endif
                 const unsigned kept = __ballot_sync(kFullMask, keep);
                 if (keep) {
                     const std::int64_t at =
@@ -1691,12 +1696,16 @@ struct GridClimber::Impl {
             !ok(cudaStreamWaitEvent(side, fork, 0), what, error)) {
             return false;
         }
+        // A failed join leaves the flips' scoring unordered against what the
+        // caller enqueues next: wait for it (a capture fails either way).
         lb_slice<<<grid, kThreads, 0, side>>>(m, view, first, gate, true);
         if (!ok(cudaEventRecord(join, side), what, error)) {
+            static_cast<void>(cudaStreamSynchronize(side));
             return false;
         }
         lb_slice<<<grid, kThreads, 0, stream>>>(m, view, first, gate, false);
         if (!ok(cudaStreamWaitEvent(stream, join, 0), what, error)) {
+            static_cast<void>(cudaStreamSynchronize(side));
             return false;
         }
         lb_finish<<<grid, kThreads, 0, stream>>>(m, view, first, gate);
@@ -1971,7 +1980,8 @@ std::unique_ptr<GridClimber> GridClimber::create(const GridModel& model, const O
     // plus the bitmaps' padding words.
     const std::int64_t n = padded(m.ncol);
     const std::int64_t r = padded(m.nrow);
-    const std::uint64_t each = device_bytes(n, r, m.nnz, two) - device_bytes(n, r, m.nnz, one) +
+    const std::int64_t z = padded(m.nnz);
+    const std::uint64_t each = device_bytes(n, r, z, two) - device_bytes(n, r, z, one) +
                                (2 * kPad * sizeof(std::uint32_t));
     if (!fits(0, each, static_cast<std::size_t>(options.climbers), "grid climber", error)) {
         return nullptr;

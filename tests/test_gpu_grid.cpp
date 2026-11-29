@@ -985,6 +985,7 @@ TEST_CASE("gpu_fj: a grid climber's load-balanced refresh takes the block path's
         bool dense;
     };
     std::vector<Case> cases;
+    cases.reserve(gpu_test::kInstances.size() + 2);
     for (const char* instance : gpu_test::kInstances) {
         cases.push_back({instance, false});
     }
@@ -1042,6 +1043,17 @@ TEST_CASE("gpu_fj: a grid climber's load-balanced refresh takes the block path's
             REQUIRE(balanced->run(kChunk, error));
             compare();
         }
+        // An import rescores a seeded climber: climber 1's weights, the
+        // left weights doubled, into climber 0 of each.
+        GridClimber::Weights w;
+        REQUIRE(block->export_weights(1, w, error));
+        for (std::int32_t& v : w.left) {
+            v *= 2;
+        }
+        for (GridClimber* climber : {block.get(), balanced.get()}) {
+            REQUIRE(climber->import_weights(0, w, error));
+        }
+        compare();
         const std::uint64_t n = (3 * static_cast<std::uint64_t>(options.steps_per_replay)) + 7;
         for (GridClimber* climber : {block.get(), balanced.get()}) {
             REQUIRE(climber->launch(n, error));
