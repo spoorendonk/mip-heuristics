@@ -427,6 +427,9 @@ public:
     // single-threaded -- but the wrapper's whole contract is that the
     // mutex covers the solve and nothing avoidable beside it.
     std::vector<Call> calls;
+    // Set, `*stop_on` is raised as solve number `stop_after` begins.
+    std::atomic<bool>* stop_on = nullptr;
+    size_t stop_after = 0;
 
 protected:
     SolveResult solve_locked(const std::vector<double>& modified_cost,
@@ -435,6 +438,9 @@ protected:
                              double epsilon, double time_limit,
                              std::span<const double> aux_row_lower) override {
         calls.push_back({modified_cost, warm_start_col_value, warm_start_valid});
+        if (stop_on != nullptr && calls.size() == stop_after) {
+            stop_on->store(true);
+        }
         return ContestedPdlp::solve_locked(modified_cost, warm_start_col_value, warm_start_row_dual,
                                            warm_start_valid, epsilon, time_limit, aux_row_lower);
     }
@@ -535,6 +541,35 @@ TEST_CASE("Scylla: the pump advances on a failed FPR rounding (#155)",
 
 // ── `run_until_stopped` (#411) ──
 
+namespace {
+
+// `setup` with one recording LP copy of the parity MIP and the var orders,
+// built as `scylla::build_setup` builds them.
+RecordingPdlp& recording_parity_setup(HighsMipSolver& mipsolver, scylla::Setup& setup) {
+    auto recording = std::make_unique<RecordingPdlp>(mipsolver, /*pdlp_iter_cap=*/1000);
+    REQUIRE(recording->initialized());
+    RecordingPdlp& pdlp = *recording;
+    setup.pdlps.push_back(std::move(recording));
+    Rng order_rng(11);
+    for (int i = 0; i < kNumFprConfigs; ++i) {
+        setup.var_orders.push_back(
+            compute_var_order(mipsolver, kFprConfigs[i].strat.var_strategy, order_rng, nullptr));
+    }
+    return pdlp;
+}
+
+// The solver's clock with `stop` on both polls, and no terminator: only the
+// flag ends a run.
+ExecutionContext stoppable_exec(HighsMipSolver& mipsolver, std::atomic<bool>& stop) {
+    ExecutionContext exec = make_exec(mipsolver);
+    exec.stop = &stop;
+    exec.deadline.stop = &stop;
+    exec.terminator = {};
+    return exec;
+}
+
+}  // namespace
+
 TEST_CASE("Scylla run_until_stopped: steps without the solver and stops on the flag (#411)",
           "[heuristic][scylla][until_stopped]") {
     highs::parallel::initialize_scheduler();
@@ -604,23 +639,10 @@ TEST_CASE("Scylla run_until_stopped: the source's point is the first projection'
 
     CscMatrix csc;
     const ProblemView problem = make_problem(*mipsolver, csc);
-
     scylla::Setup setup;
-    auto recording = std::make_unique<RecordingPdlp>(*mipsolver, /*pdlp_iter_cap=*/1000);
-    REQUIRE(recording->initialized());
-    const RecordingPdlp& pdlp = *recording;
-    setup.pdlps.push_back(std::move(recording));
-    Rng order_rng(11);
-    for (int i = 0; i < kNumFprConfigs; ++i) {
-        setup.var_orders.push_back(
-            compute_var_order(*mipsolver, kFprConfigs[i].strat.var_strategy, order_rng, nullptr));
-    }
-
+    const RecordingPdlp& pdlp = recording_parity_setup(*mipsolver, setup);
     std::atomic<bool> stop{false};
-    ExecutionContext exec = make_exec(*mipsolver);
-    exec.stop = &stop;
-    exec.deadline.stop = &stop;
-    exec.terminator = {};
+    ExecutionContext exec = stoppable_exec(*mipsolver, stop);
     // One whole attempt, then the stop.
     int restart_calls = 0;
     exec.restart_now = [&] {
@@ -651,6 +673,36 @@ TEST_CASE("Scylla run_until_stopped: the source's point is the first projection'
                                  *problem.col_upper, pump::kAlpha, /*cost_scale=*/1.0, 2, expected);
     CAPTURE(point, pdlp.calls[1].modified_cost);
     CHECK(pdlp.calls[1].modified_cost == expected);
+}
+
+TEST_CASE("Scylla run_until_stopped: a stop inside an attempt ends it at the next round (#411)",
+          "[heuristic][scylla][until_stopped]") {
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    // Integer-infeasible: every rounding fails, so only the stop ends a round
+    // sequence that one attempt's budget would carry far past two solves.
+    auto mipsolver = bare_mipsolver_on_parity(highs, cb);
+
+    CscMatrix csc;
+    const ProblemView problem = make_problem(*mipsolver, csc);
+    scylla::Setup setup;
+    RecordingPdlp& pdlp = recording_parity_setup(*mipsolver, setup);
+    std::atomic<bool> stop{false};
+    pdlp.stop_on = &stop;
+    pdlp.stop_after = 2;
+    const ExecutionContext exec = stoppable_exec(*mipsolver, stop);
+
+    core_test::BestSink sink(*problem.integrality, 0);
+    const size_t effort = scylla::run_until_stopped(
+        setup, problem, make_until_stopped_budget(size_t{1} << 30, /*patience=*/0), exec,
+        /*worker=*/0, RestartSource{}, sink);
+
+    // The solve that raised the flag is waited out; the poll before the
+    // next round sees it, inside the same attempt.
+    CHECK(pdlp.calls.size() == 2);
+    CHECK(effort > 0);
 }
 
 // ── cuOpt projection (#290, `mip_heuristic_scylla_cuopt_pump`) ──

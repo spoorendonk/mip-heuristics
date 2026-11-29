@@ -42,31 +42,37 @@ struct Setup {
                                                                 int num_pdlps);
 
 // A `run_until_stopped` slot's cap on one PDLP solve (#411): as many
-// iterations as fit in one attempt (`attempt_cap / nnz`), floored at the
-// chain's 100 so a solve can still move the iterate.  The per-round limit;
-// nothing caps the run.
+// iterations as fit in half an attempt (`attempt_cap / 2 / nnz`), so a
+// capped solve leaves the other half to the round's rounding, floored at
+// `kMinPdlpIterCap` so a solve can still move the iterate.  The per-round
+// limit; nothing caps the run.
 [[nodiscard]] HighsInt until_stopped_pdlp_iter_cap(size_t attempt_cap, size_t nnz);
 
 // The runner contract's `run_until_stopped` (heuristic_context.h), with the
-// solving thread's `setup` in front: a caller binds it to fit `UntilStopped`.
-// It reads no `model_` and no `mipdata`, so it may run on a long-lived
-// thread over the slot's frozen view.  The slot steps on
+// solving thread's `setup` in front.  `UntilStopped` is a plain function
+// pointer, so a caller holding a `Setup` calls this in its place.  It reads
+// no `model_` and no `mipdata`, so it may run on a long-lived thread over
+// the slot's frozen view; a `setup` whose LP has another column count than
+// `problem` returns 0 at once.  The slot steps on
 // `setup.pdlps[worker % size]`, charged its PDLP effort in full; slots that
 // share one instance contend on its mutex.  The worker's ceilings are
 // `budget.per_worker` and `budget.worker_stale` (not the chain's dispatch
 // `stale`: a slot is its PDLP's only sharer).  It is rebuilt on a stall, on
 // spending `per_worker`, and when `exec.restart_now` says so, keeping its FJ.
 //
-// Start point: `source`'s, else on a rebuild `budget.restart`'s
-// (`rebuild_restart_point`), stands in for the first fresh round's rounding
-// (`ScyllaWorker::start_from`); with none the pump starts from the plain
-// relaxation, as in the chain.
+// Start point: the first worker's is `source`'s; a rebuilt one's is
+// `budget.restart`'s (`rebuild_restart_point`), or under `kDefault`
+// `source`'s.  It stands in for the first fresh round's rounding
+// (`ScyllaWorker::start_from`) and is not offered; with none the pump starts
+// from the plain relaxation, as in the chain.
 //
 // Stop latency: `past_deadline()` is polled before every pump round and,
 // through `exec.deadline`, inside the FPR rounding's DFS.  A PDLP solve in
-// flight is waited out — cuPDLP-C polls no flag — so a stop waits at most one
-// solve of `pdlp_iter_cap` iterations: the contract's other exception beside
-// recombine's bound-prop arm.  Returns the effort charged.
+// flight is waited out — cuPDLP-C polls no flag, and the lock is not
+// re-checked once taken — so a stop waits out one solve of the setup's
+// `pdlp_iter_cap` iterations per slot queued on the same instance, its own
+// included: the contract's exception beside recombine's bound-prop arm.
+// Returns the effort charged.
 size_t run_until_stopped(const Setup& setup, const ProblemView& problem,
                          const HeuristicBudget& budget, const ExecutionContext& exec, int worker,
                          const RestartSource& source, SolutionSink& sink);

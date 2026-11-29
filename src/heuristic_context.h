@@ -650,6 +650,9 @@ inline HeuristicBudget make_budget(size_t total, size_t num_workers, size_t stal
 // a stalled worker is always rebuilt rather than retiring its slot
 // (`attempt_with_rebuild`), and a rebuild asks `source` for its start point
 // before the sink's own pool.  The in-HiGHS dispatch does not use it.
+// Scylla's (#411) takes a `scylla::Setup` built on the solving thread in
+// front of these arguments, so it fits no `UntilStopped`; its exceptions to
+// what follows are in scylla.h.
 //
 // What ends it:
 //   - `exec.stop` or the deadline, both polled through `past_deadline()`
@@ -681,8 +684,8 @@ inline HeuristicBudget make_budget(size_t total, size_t num_workers, size_t stal
 // solver construction, FJ's lane plan (`fj_personas`/`fj_exchange`: one
 // O(nnz) structure pass, the deadline polled once ahead of it) and
 // LocalMIP's cold-start construction sweep (one O(nnz) pass) poll nothing,
-// as in the presolve dispatch.  The other
-// exception is recombine's bound-prop arm: it takes a `Deadline`, which sees
+// as in the presolve dispatch, and Scylla's PDLP solve in flight (scylla.h).
+// The other exception is recombine's bound-prop arm: it takes a `Deadline`, which sees
 // the flag only when the caller puts it on `exec.deadline.stop` as well.
 // Without that a stop waits out the recombination in progress, and
 // `attempt_cap`, at most `kRewardNominalEffort`, caps only its DFS, not its

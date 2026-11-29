@@ -96,12 +96,18 @@ void log_overlap_ratio(const HighsLogOptions& log_options,
                 ratio, pdlps);
 }
 
-HighsInt compute_pdlp_iter_cap(size_t max_effort, size_t nnz_lp) {
+// The PDLP iterations `effort` buys at `iters x nnz`, saturated at
+// `HighsInt`'s range and floored at `kMinPdlpIterCap`.
+HighsInt iter_cap_for(size_t effort, size_t nnz_lp) {
     if (nnz_lp == 0) {
         return kMinPdlpIterCap;
     }
-    auto cap = static_cast<HighsInt>((max_effort >> 2) / nnz_lp);
-    return cap < kMinPdlpIterCap ? kMinPdlpIterCap : cap;
+    const size_t cap = std::min<size_t>(effort / nnz_lp, std::numeric_limits<HighsInt>::max());
+    return std::max(static_cast<HighsInt>(cap), kMinPdlpIterCap);
+}
+
+HighsInt compute_pdlp_iter_cap(size_t max_effort, size_t nnz_lp) {
+    return iter_cap_for(max_effort >> 2, nnz_lp);
 }
 
 }  // namespace
@@ -162,11 +168,7 @@ std::expected<Setup, DispatchOutcome> build_setup(HighsMipSolver& mipsolver,
 }
 
 HighsInt until_stopped_pdlp_iter_cap(size_t attempt_cap, size_t nnz) {
-    if (nnz == 0) {
-        return kMinPdlpIterCap;
-    }
-    const size_t cap = std::min<size_t>(attempt_cap / nnz, std::numeric_limits<HighsInt>::max());
-    return std::max(static_cast<HighsInt>(cap), kMinPdlpIterCap);
+    return iter_cap_for(attempt_cap / 2, nnz);
 }
 
 size_t run_until_stopped(const Setup& setup, const ProblemView& problem,
@@ -176,6 +178,11 @@ size_t run_until_stopped(const Setup& setup, const ProblemView& problem,
         return 0;
     }
     ContestedPdlp& pdlp = *setup.pdlps[static_cast<size_t>(worker) % setup.pdlps.size()];
+    // A setup built over another model (say, one kept across a restart's
+    // re-presolve) would index past the view's arrays.
+    if (pdlp.num_col() != problem.ncol) {
+        return 0;
+    }
     struct SlotState {
         std::unique_ptr<ScyllaWorker> worker;
         WorkerTrace trace;
@@ -202,14 +209,21 @@ size_t run_until_stopped(const Setup& setup, const ProblemView& problem,
                 state.trace.effort_base = state.worker->traced_effort();
                 auto fresh = build(static_cast<uint32_t>(rng()), state.trace);
                 fresh->take_fj(*state.worker);
+                // As FJ's rebuild: the policy's point (`kHybrid` perturbs the
+                // source's), and the source's own only under `kDefault`, so a
+                // source that just declined is not asked twice.
                 std::vector<double> start;
-                if (take_restart(source, rng, start, problem) ||
-                    rebuild_restart_point(budget.restart, {}, sink, rng, start, problem)) {
+                if (rebuild_restart_point(budget.restart, source, sink, rng, start, problem) ||
+                    (budget.restart == RestartPoint::kDefault &&
+                     take_restart(source, rng, start, problem))) {
                     fresh->start_from(std::move(start));
                 }
                 state.worker = std::move(fresh);
             };
-            if (exec.restart_now && exec.restart_now()) {
+            // Spending `per_worker` is a rebuild, as a stall is: a worker
+            // past its budget runs no round and would not retire by itself.
+            if ((exec.restart_now && exec.restart_now()) ||
+                state.worker->total_effort() >= budget.per_worker) {
                 rebuild();
             }
             AttemptResult attempt = attempt_with_rebuild(state.worker, run_cap, rebuild);

@@ -595,6 +595,9 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
         attempt.effort += actual_effort;
 
         const auto& x_bar = *x_bar_ptr;
+        // `start_from`'s point belongs to the first fresh round alone
+        // (#411), even one the fast path below ends.
+        std::vector<double> start = fresh ? std::exchange(start_point_, {}) : std::vector<double>{};
 
         // Fast path: PDLP solution already MIP-feasible.
         {
@@ -648,11 +651,12 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
         }
 
         HeuristicResult rounded;
-        if (fresh && !start_point_.empty()) {
+        const bool from_start = !start.empty();
+        if (from_start) {
             // `start_from`'s point stands in for this round's rounding
             // (#411): it costs nothing and is not offered, since
             // `found_feasible` stays false; the pump advances on it below.
-            rounded.solution = std::exchange(start_point_, {});
+            rounded.solution = std::move(start);
         } else {
             const size_t remaining_budget =
                 std::min(attempt_budget - std::min(attempt_budget, attempt.effort),
@@ -715,7 +719,9 @@ AttemptResult ScyllaWorker::run_attempt(size_t attempt_budget) {
             // offers that improves ends the descent as an improving
             // rounding does, so the detectors are skipped.
             bool improved = rounding_improved;
-            if (!rounded.found_feasible) {
+            // Not on a start point: it is no rounding, and FJ from it could
+            // offer it.
+            if (!rounded.found_feasible && !from_start) {
                 const AttemptResult fj = run_cuopt_failed_rounding_fj(
                     x_hat, actual_effort + rounded.effort,
                     attempt_budget - std::min(attempt_budget, attempt.effort));
