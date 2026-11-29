@@ -113,6 +113,9 @@ public:
     // restart, an odd one its hard restart.  False before FJ's model is
     // built, at the first attempt.  For the tests.
     [[nodiscard]] bool soft_restart() const;
+    // Whether the move policy FJ was handed pair-lifts (#398), on the same
+    // terms.  For the tests.
+    [[nodiscard]] bool pair_lift() const;
 
     // A substituted slot's worker (#387): this worker's model is
     // `reduction`'s, and each find is lifted into `parent`, the slot's

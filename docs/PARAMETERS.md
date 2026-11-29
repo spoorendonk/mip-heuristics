@@ -3553,10 +3553,14 @@ policy draws nothing and searches exactly as upstream does. The parts:
   tabu, its flip lowers the objective and breaks exactly one row; its
   partner is a binary of that row, not tabu, whose flip with it lowers the
   objective and leaves no row of either column violated. The largest gain
-  wins, the first found on a tie, and the pair is the step's move. HiGHS's
-  FJ has no single lift, so a pick that breaks no row is taken as it is
-  (cuOpt tries its single lift first). Charged to FJ's effort per row entry
-  read.
+  wins, the first found on a tie, as cuOpt's code has it (the issue's
+  objective and age tie-breaks belong to `two_opt_move_t`, which
+  `find_lift_2opt_move` never compares), and the pair is the step's move.
+  HiGHS's FJ has no single lift, so a pick that breaks no row is taken as it
+  is (cuOpt tries its single lift first). Our reading: cuOpt's single lift
+  scans every objective column, ours is the pick alone, so a lift column the
+  sample passed over can lose its step to a pair. A flip lands on 0 or 1
+  exactly. Charged to FJ's effort per row entry read.
 
 **Mapping notes**: cuOpt samples rows (`mtm_viol_samples` violated rows,
 `mtm_sat_samples` satisfied ones) and scores the columns in them; HiGHS's FJ

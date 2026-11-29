@@ -3415,7 +3415,9 @@ if(_fj_pl_found EQUAL -1)
 
   // The scalar pick, unless the pair lift is due, the pick breaks a row (so
   // it is no single lift, which cuOpt would have taken first) and a pair
-  // lift applies.
+  // lift applies.  Our reading: cuOpt's `find_lift_move` scans every
+  // objective column for a single lift, HiGHS's FJ only has its pick, so a
+  // lift column the sample passed over can lose its step to a pair here.
   uint32_t pairLiftOr(uint32_t pick) {
     if (!pairLiftDue()) return pick;
     const double delta =
@@ -3428,9 +3430,9 @@ if(_fj_pl_found EQUAL -1)
   // two; `row`, when given, gets the first.
   size_t rowsBroken(uint32_t varIdx, double delta, uint32_t* row) {
     const std::vector<IdxCoeff>& coeffs = problem.vars[varIdx].coeffs;
-    totalEffort += coeffs.size();
     size_t broken = 0;
     for (const IdxCoeff& cell : coeffs) {
+      totalEffort += 1;  // the entries read, up to the second broken row
       Constraint& c = problem.constraints[cell.idx];
       if (c.score(c.incumbentLhs + cell.coeff * delta) <
           -problem.rowTolerance()) {
@@ -3479,7 +3481,9 @@ if(_fj_pl_found EQUAL -1)
   // partner is a binary of that row, not tabu, whose flip with it improves
   // the objective and keeps every row feasible.  The largest objective gain
   // wins, the first found on a tie; the score is the gain alone, as
-  // cuOpt's.  A flip lands on 0 or 1 exactly, from a kept start's value
+  // cuOpt's code has it (#398's text names `two_opt_move_t`'s objective and
+  // age tie-breaks, which `find_lift_2opt_move` never reads).  A flip lands
+  // on 0 or 1 exactly, from a kept start's value
   // within tolerance of either.
   bool tryPairLift() {
     const size_t nObj = objectiveVars.size();
@@ -3510,16 +3514,16 @@ if(_fj_pl_found EQUAL -1)
         const double t2 = x2 < 0.5 ? 1.0 : 0.0;
         const double d2 = t2 - x2;
         const double combined = d1 * c1 + d2 * problem.vars[v2].objectiveCoeff;
-        if (combined >= 0.0) continue;
+        // A pair that cannot beat the best skips its feasibility check:
+        // the same pair wins, for less effort.
+        if (combined >= 0.0 || -combined <= bestGain) continue;
         if (tabuForbids(v2, t2, false)) continue;
         if (!pairKeepsFeasible(v1, d1, v2, d2)) continue;
-        if (-combined > bestGain) {
-          bestGain = -combined;
-          first = v1;
-          second = v2;
-          firstValue = t1;
-          secondValue = t2;
-        }
+        bestGain = -combined;
+        first = v1;
+        second = v2;
+        firstValue = t1;
+        secondValue = t2;
       }
     }
     if (first == UINT_MAX) return false;

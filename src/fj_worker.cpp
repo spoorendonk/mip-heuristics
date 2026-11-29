@@ -224,6 +224,10 @@ bool FjWorker::soft_restart() const {
     return impl_ && impl_->solver.movePolicyInUse().softRestart;
 }
 
+bool FjWorker::pair_lift() const {
+    return impl_ && impl_->solver.movePolicyInUse().pairLift;
+}
+
 bool FjWorker::add_columns() {
     // The view's minimisation form (#170), so FJ's own minimised objective
     // is the view's up to the offset, with no sense to correct for.
