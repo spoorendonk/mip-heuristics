@@ -78,7 +78,9 @@ linked from each entry.
   presolve chain's final pool, and given HiGHS's latest incumbent at each
   drain where the bound moved. A restart carries the pool over (#362): its
   members are postsolved to the original space, and those still feasible in
-  the new presolved space seed the new epoch's pool.
+  the new presolved space seed the new epoch's pool. While slots or the GPU
+  race will run, one that the new space made cheaper, and better than
+  HiGHS's bound, is also queued for HiGHS.
 - **`mip_heuristic_long_lived_threads`** (int, default `0`; #356, part of
   #334): with `mip_heuristic_long_lived` on, that many threads run
   FeasibilityJump, LocalMIP, ruin-and-repair and recombine (dealt

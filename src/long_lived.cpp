@@ -337,7 +337,7 @@ void LongLivedOwner::resume() {
     // with the mode on does what a default run does.
     const bool producers =
         !long_lived_slot_specs(options, mipsolver_.mipdata_->ARindex_.size()).empty() ||
-        long_lived_gpu_requested(options);
+        (long_lived_gpu_requested(options) && !gpu_failed_);
     const double bound = highs_bound(mipsolver_) + model.offset_;
     size_t kept = 0;
     for (const CarriedMember& member : carried_) {

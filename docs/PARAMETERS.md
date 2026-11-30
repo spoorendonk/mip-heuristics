@@ -1491,6 +1491,9 @@ they differ free for FPR to complete.
 - **It is also the twin margin** (#204): an offer whose integer part
   matches a pool entry's replaces that entry only if it is better by more
   than this, so an ulp-lower copy is refused.
+- **And the queueing margin at a restart** (#362): `LongLivedOwner::resume`
+  queues a carried member for HiGHS only if the new presolved space made
+  it cheaper, and it beats HiGHS's bound, both by more than this.
 - **It is the definition the shipped patience defaults were measured
   under.** `bench/analyze_presolve_probe.py`'s `improving_offers`
   reconstructs its improvement trajectory with the same margin on purpose,

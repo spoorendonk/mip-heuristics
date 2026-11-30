@@ -1000,6 +1000,11 @@ TEST_CASE("long-lived pool: a restart carries the members feasible in the new sp
         if (callback_type != kCallbackLogging || solver == nullptr || !solver->mipdata_) {
             return;
         }
+        if (message.contains("[LongLivedPool] ")) {
+            // The owner's last line: the solver may be gone by the next.
+            solver = nullptr;
+            return;
+        }
         if (message.contains(" inactive integer columns, restarting")) {
             // On the solving thread, right before `performRestart`.
             const std::vector<double>& incumbent = solver->mipdata_->incumbent;
@@ -1121,6 +1126,11 @@ TEST_CASE("long-lived pool: resume queues a member only when the new space made 
         HighsMipSolver& mipsolver = *bare.mipsolver;
         require_option(bare.highs, "mip_heuristic_long_lived", true);
         require_option(bare.highs, "mip_heuristic_long_lived_threads", c.threads);
+        // `upper_bound` excludes the offset that pool objectives include, so
+        // without the conversion this makes the bound look far better.  The
+        // two models' offsets agree, as an incumbent's objective needs.
+        REQUIRE(bare.highs.changeObjectiveOffset(1e7) == HighsStatus::kOk);
+        mipsolver.mipdata_->presolvedModel.offset_ = 1e7;
         {
             IncumbentSink chain(mipsolver, kSolutionSourceFPR);
             REQUIRE(chain
