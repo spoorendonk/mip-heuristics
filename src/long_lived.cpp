@@ -523,6 +523,10 @@ void LongLivedOwner::drain() {
     }
     drained_.clear();
     // The best point the radius refused (#432), after whatever crowded it out.
+    // A bound the loop lowered refills the tries for this one already.
+    if (installed != kSolutionSourceNone) {
+        tries_ = kMaxCrowdedTries;
+    }
     const double bound = highs_bound(mipsolver_);
     if (has_crowded && tries_ > 0 && clears_margin(crowded_.objective.value, bound)) {
         mipdata.trySolution(crowded_.x, crowded_.source);

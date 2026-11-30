@@ -52,7 +52,9 @@ public:
     // before the insertion, which is the same thing while a presolve
     // dispatch runs: the sink seeds the pool from the incumbent and every
     // solution that reaches HiGHS goes through the pool first, so nothing
-    // can lower the incumbent behind the pool's back.  Deriving it there
+    // can lower the incumbent behind the pool's back (a crowded offer lowers
+    // only HiGHS's bound, which HiGHS held above the pool's best by refusing
+    // it, and is no progress over that best).  Deriving it there
     // rather than from a solver field is also what keeps it off a worker
     // thread, where reading `mipdata` races `addIncumbent` (#98/#99).
     struct OfferResult {
@@ -60,9 +62,9 @@ public:
         bool improved_incumbent = false;
     };
 
-    // Offer a candidate solution.  When the pool accepts it, `on_accept`
-    // has already run, from inside this call.  Safe to call concurrently
-    // from any worker.
+    // Offer a candidate solution.  When the pool accepts it, `on_accept` (or
+    // `on_crowded`, for a crowded one) has already run, from inside this
+    // call.  Safe to call concurrently from any worker.
     //
     // Two verdicts, because there are two questions and #111 answered the
     // wrong one with the right mechanism.  Every presolve worker used to
@@ -125,13 +127,14 @@ public:
         bool crowded = false;
     };
 
-    // `offer`, with the same verdicts and count, except that an accepted
-    // offer's `on_accept`, or a crowded offer's retry, does not run: the
-    // offer is appended to `held`, for `release` on a thread `on_accept` may
-    // run on.  For an offering thread that must not submit to HiGHS itself:
-    // the first dispatch's GPU climbers, whose plain thread has no HiGHS
-    // executor for `trySolution`'s repair LP (#409).  Thread-safe as `offer`
-    // is; `held` is the caller's.
+    // `offer`, except that an accepted offer's `on_accept`, or a crowded
+    // offer's retry, does not run: the offer is appended to `held`, for
+    // `release` on a thread `on_accept` may run on.  The verdicts and the
+    // count are `offer`'s for an accepted offer; a crowded one is reported
+    // refused, and counted only if its retry at `release` succeeds.  For an offering thread that
+    // must not submit to HiGHS itself: the first dispatch's GPU climbers, whose plain thread has no
+    // HiGHS executor for `trySolution`'s repair LP (#409).  Thread-safe as `offer` is; `held` is
+    // the caller's.
     [[nodiscard]] OfferResult offer_held(double objective, const std::vector<double>& solution,
                                          const WorkerTrace& trace, size_t effort_at,
                                          std::vector<Held>& held);

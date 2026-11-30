@@ -1005,6 +1005,7 @@ TEST_CASE("SolutionPool radius: the same offers give the same members and radius
             b.try_add(offer.obj, std::make_shared<const std::vector<double>>(offer.sol), kSourceA);
         REQUIRE(ra.accepted == rb.accepted);
         REQUIRE(ra.improved_best == rb.improved_best);
+        REQUIRE(ra.crowded == rb.crowded);
         REQUIRE(a.diversity().radius == b.diversity().radius);
     }
     require_same_pool(a, b);
@@ -1012,6 +1013,7 @@ TEST_CASE("SolutionPool radius: the same offers give the same members and radius
     const auto spread = a.diversity();
     REQUIRE(spread.widened > 0);
     const auto entries = a.sorted_entries();
+    REQUIRE(entries.size() >= 2);
     for (size_t i = 0; i < entries.size(); ++i) {
         for (size_t j = i + 1; j < entries.size(); ++j) {
             int dist = 0;

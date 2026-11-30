@@ -18,8 +18,9 @@ linked from each entry.
   tried there, at most four times in a row without success (#432). The
   pool then holds up to 32 solutions instead of 10.
   `log_dev_level=3` logs the pool's spread as `[Pool]` lines, and as more
-  fields of `[LongLivedPool]`. A default run is unchanged; a refused pool
-  offer no longer copies or allocates (#328).
+  fields of `[LongLivedPool]`. A default run is unchanged; an
+  offer the pool refuses on its objective alone no longer copies or
+  allocates (#328).
 
 - **`mip_heuristic_scylla_objective_cut`** (bool, default `false`; #412,
   part of #338): Scylla's pump keeps going after the first incumbent, as

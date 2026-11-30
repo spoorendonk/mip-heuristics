@@ -223,7 +223,7 @@ public:
     // them, then the crowded one to its retry; returns at once while another call releases.  On a
     // thread with a HiGHS executor.  A flag, not a mutex: a worker that picked up another slot's
     // attempt inside `trySolution` would otherwise try to lock a mutex it holds.  A throw drops the
-    // rest of its batch, already counted in `accepted()`; it ends the dispatch anyway.
+    // rest of its batch, its accepted offers already counted in `accepted()`; it ends the dispatch.
     void release() {
         if (releasing_flag_.exchange(true, std::memory_order_acquire)) {
             return;

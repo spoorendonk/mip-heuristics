@@ -214,6 +214,31 @@ TEST_CASE("crowded: the long-lived drain bounds its failed tries", "[long-lived]
     owner.stop();
 }
 
+TEST_CASE("crowded: a bound the drain's own entries lowered refills the tries at once",
+          "[long-lived][radius]") {
+    const Cover cover;
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    REQUIRE(offer(sink, 9.0, rejected()).accepted);
+    owner.drain();
+    for (int i = 0; i < kMaxCrowdedTries; ++i) {
+        REQUIRE_FALSE(offer(sink, 11.0, decoy()).accepted);
+        owner.drain();
+    }
+    // A point queued between the last failed try and that drain's publish,
+    // which a second publish stands in for; then one entry that installs.
+    const double inf = std::numeric_limits<double>::infinity();
+    owner.queue().publish(0, inf, false, true);
+    const std::vector<double>& cost = cover.mipsolver->model_->col_cost_;
+    REQUIRE(owner.queue().push_crowded(0, kSolutionSourceFPR, highs_objective(cost, feasible()),
+                                       feasible()));
+    REQUIRE(owner.queue().push(0, kSolutionSourceFJ, highs_objective(cost, other_feasible()),
+                               other_feasible()));
+    owner.drain();
+    REQUIRE(cover.incumbent() == feasible());
+    owner.stop();
+}
+
 TEST_CASE("crowded: the queue's crowded slot displaces nothing and keeps the best",
           "[long-lived][radius]") {
     heuristics::SolutionQueue queue;

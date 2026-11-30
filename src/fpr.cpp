@@ -343,7 +343,7 @@ AttemptResult FprWorker::run_attempt(size_t attempt_budget) {
     // approached: each attempt's begin charges O(nnz) coefficient accesses (initial propagate), and
     // the per-call slice is sized so an instance with non-trivial DFS spends most of the slice
     // inside step rather than restarting attempts.  HighsSpinMutex critical sections in `try_add`
-    // are sub-microsecond (lower_bound over <= kPoolCapacity entries plus a pointer snapshot of
+    // are sub-microsecond (lower_bound over the pool's few entries plus a pointer snapshot of
     // them); the scans and copies run outside it.  Even worst-case, total mutex-time per attempt is
     // bounded ms (review R2 U-1 / Finding 3).
     constexpr int kMaxAttemptsPerCall = 32;

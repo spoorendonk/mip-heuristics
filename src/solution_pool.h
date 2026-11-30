@@ -275,10 +275,9 @@ public:
 
     // Copy only the best entry's solution vector into `out`, outside the
     // pool lock, which covers one pointer copy (vs `sorted_entries`,
-    // which copies the whole pool including up to kPoolCapacity - 1
-    // unused vectors).  Returns false when the pool is empty, with
-    // `out` untouched.  Preferred entry point when the caller only
-    // needs the top-ranked warm-start.
+    // which copies the whole pool, every vector but one of them unused).  Returns false when the
+    // pool is empty, with `out` untouched.  Preferred entry point when the caller only needs the
+    // top-ranked warm-start.
     bool copy_best(std::vector<double>& out);
 
     // The best entry's solution by pointer, or null while the pool is empty;

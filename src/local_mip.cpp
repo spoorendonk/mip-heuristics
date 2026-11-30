@@ -201,7 +201,7 @@ std::vector<double> resolve_worker_start(const ProblemView& problem, SolutionSin
                                          size_t* effort_out = nullptr) {
     // `copy_best` takes the pool lock once and copies only the top
     // entry's solution vector.  Previous versions used
-    // `sorted_entries()` which copies up to kPoolCapacity entries
+    // `sorted_entries()` which copies every pool entry
     // (each sized `ncol`) just to read entry 0 — round-2 reviewers R1,
     // R2, R3 all flagged the waste on big MIPs.
     std::vector<double> start;
