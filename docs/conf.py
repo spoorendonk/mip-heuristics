@@ -100,7 +100,8 @@ extensions = [
 ]
 
 # docs/README.md lists the source papers beside their PDFs, a page of the
-# repository rather than of the site; the README links it on GitHub.
+# repository rather than of the site; the README links docs/ on GitHub, which
+# shows it.
 exclude_patterns = ["README.md"]
 
 html_theme = "furo"
