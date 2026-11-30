@@ -91,7 +91,9 @@ struct Setup {
 // flight is waited out — cuPDLP-C polls no flag, and the lock is not
 // re-checked once taken — so a stop waits out one solve of the setup's
 // `pdlp_iter_cap` iterations per slot queued on the same instance, its own
-// included: the contract's exception beside recombine's bound-prop arm.
+// included, and a second one for each that ends on an infeasible cut still
+// to be confirmed (`run_locked_with_accounting`): the contract's exception
+// beside recombine's bound-prop arm.
 //
 // Early return: with `mip_heuristic_scylla_objective_cut` on, a slot returns
 // before the stop once a solve on its instance has proven the cut

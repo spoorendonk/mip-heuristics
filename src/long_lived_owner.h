@@ -256,8 +256,8 @@ public:
     // line.  Does nothing when `specs` is empty, the owner is stopped (until
     // `resume`), the slots already run, or the deadline has passed.  Solving
     // thread, once the presolve chain has returned or after a restart's
-    // `resume`.  Whether it started any.
-    [[nodiscard]] bool start_slots(std::span<const LongLivedSlotSpec> specs);
+    // `resume`.  How many it started.
+    [[nodiscard]] size_t start_slots(std::span<const LongLivedSlotSpec> specs);
 
     // Start the whole-solve GPU race (#340) on a thread of its own when
     // `long_lived_gpu_requested`: `fj::race_long_lived` over the slots'

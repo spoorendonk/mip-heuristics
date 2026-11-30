@@ -464,24 +464,26 @@ TEST_CASE("Options: long-lived slots skip the chain in a sub-MIP only", "[option
         bool submip;
         bool on;
         int threads;
-        bool fpr_only;
+        const char* only;
         bool charged;
     };
     for (const Case c : {
-             Case{.submip = true, .on = true, .threads = 1, .fpr_only = false, .charged = false},
-             Case{.submip = true, .on = true, .threads = 0, .fpr_only = false, .charged = true},
-             Case{.submip = true, .on = false, .threads = 1, .fpr_only = false, .charged = true},
-             Case{.submip = true, .on = true, .threads = 1, .fpr_only = true, .charged = true},
-             Case{.submip = false, .on = true, .threads = 1, .fpr_only = false, .charged = true},
+             Case{.submip = true, .on = true, .threads = 1, .only = nullptr, .charged = false},
+             Case{.submip = true, .on = true, .threads = 0, .only = nullptr, .charged = true},
+             Case{.submip = true, .on = false, .threads = 1, .only = nullptr, .charged = true},
+             Case{.submip = true, .on = true, .threads = 1, .only = "fpr", .charged = true},
+             Case{.submip = true, .on = true, .threads = 1, .only = "scylla", .charged = false},
+             Case{.submip = false, .on = true, .threads = 1, .only = nullptr, .charged = true},
          }) {
-        CAPTURE(c.submip, c.on, c.threads, c.fpr_only);
+        CAPTURE(c.submip, c.on, c.threads, c.only != nullptr ? c.only : "");
         Highs highs;
         highs.setOptionValue("output_flag", false);
         require_option(highs, "mip_heuristic_long_lived", c.on);
         require_option(highs, "mip_heuristic_long_lived_threads", c.threads);
         require_option(highs, "mip_heuristic_fj_gpu", true);
-        if (c.fpr_only) {
-            select_heuristics(highs, "fpr");
+        if (c.only != nullptr) {
+            select_heuristics(highs, c.only);
+            enable_scylla(highs, std::string(c.only) == "scylla" ? 0.05 : 0.0);
         }
         HighsCallback cb(&highs);
         auto mipsolver = build_bare_mipsolver(highs, cb);

@@ -767,6 +767,27 @@ TEST_CASE("long-lived slots: dealt round-robin in chain order, FJ first", "[long
     }
 }
 
+// A PDLP solve at its cap leaves an attempt room for the rounding, at any
+// effort: the cap's floor alone would fill an attempt below about effort 1.
+TEST_CASE("long-lived pump: a capped solve leaves the attempt room to round", "[long-lived]") {
+    constexpr size_t kNnz = 100;
+    for (const double effort : {1e-3, 0.05, 0.5, 1.0, kScyllaMeasuredEffort}) {
+        INFO("effort = " << effort);
+        Highs h;
+        h.setOptionValue("output_flag", false);
+        select_heuristics(h, "scylla");
+        enable_scylla(h, effort);
+        require_option(h, "mip_heuristic_long_lived", true);
+        require_option(h, "mip_heuristic_long_lived_threads", 1);
+        const auto specs = heuristics::long_lived_slot_specs(h.getOptions(), kNnz);
+        REQUIRE(specs.size() == 1);
+        const size_t attempt = specs.front().budget.attempt_cap;
+        const auto solve =
+            static_cast<size_t>(scylla::until_stopped_pdlp_iter_cap(attempt, kNnz)) * kNnz;
+        CHECK(2 * solve <= attempt);
+    }
+}
+
 TEST_CASE("long-lived slots: they oversubscribe past the hardware thread count", "[long-lived]") {
     using heuristics::long_lived_oversubscribes;
     // The 8-core Mac without SMT: HiGHS's default `threads` is every core.
@@ -1261,6 +1282,11 @@ TEST_CASE("long-lived pump: the slots run to the time limit and stop on it", "[l
     const auto setups = pump_setup_lines(solve.lines);
     REQUIRE(setups.size() == 1);
     REQUIRE(field(setups.front(), "slots") == "2");
+#ifdef MIP_HEURISTICS_HAS_GPU_FJ
+    CHECK(field(setups.front(), "pdlps") == "1");
+#else
+    CHECK(field(setups.front(), "pdlps") == "2");
+#endif
     Highs options;
     options.setOptionValue("output_flag", false);
     pump_slots_on(options, 2);
@@ -1612,6 +1638,7 @@ TEST_CASE("long-lived gpu: a solve with the race runs no pump slot and says so o
     });
     REQUIRE(solve.run_status == HighsStatus::kOk);
     REQUIRE(solve.objective == Catch::Approx(1120.0));
+    REQUIRE_FALSE(gpu_lines(solve.lines).empty());
     REQUIRE(count_field(slot_lines(solve.lines), "name", "scylla") == 0);
     REQUIRE(pump_setup_lines(solve.lines).empty());
     CHECK(std::ranges::count_if(solve.lines, [](const std::string& l) {
@@ -1619,6 +1646,9 @@ TEST_CASE("long-lived gpu: a solve with the race runs no pump slot and says so o
           }) == 1);
     // The chain's Scylla is untouched.
     CHECK(log_contains(solve.lines, "[Heur] name=scylla phase=presolve "));
+    if (!log_contains(solve.lines, "Model after restart has ")) {
+        SKIP("no restart the solve went on after: nothing to warn about twice");
+    }
 }
 
 // A device that failed in one phase is no producer in the next: a run whose

@@ -1,5 +1,6 @@
 #include "mode_dispatch.h"
 
+#include "contested_pdlp.h"
 #include "effort_ledger.h"
 #include "fj.h"
 #include "fj_race.h"
@@ -121,9 +122,9 @@ struct HeuristicConfig {
     // whose `run_until_stopped` takes a setup in front and so fits no
     // `UntilStopped`: its slot is the owner's pump slot (#414).
     UntilStopped until_stopped;
-    // Which member of the shared pool a slot's `RestartSource` serves: FJ
-    // and LocalMIP a mixed draw, for diversity; ruin the best, which it
-    // ruins (as cuOpt's does).  Recombine draws its parents from the sink's
+    // Which member of the shared pool a slot's `RestartSource` serves: FJ,
+    // LocalMIP and Scylla a mixed draw, for diversity; ruin the best, which
+    // it ruins (as cuOpt's does).  Recombine draws its parents from the sink's
     // pool, which is the shared one, so its source only re-offers a member.
     SolutionPool::RestartPolicy slot_policy;
 };
@@ -469,7 +470,14 @@ std::vector<LongLivedSlotSpec> long_lived_slot_specs(const HighsOptions& options
         const size_t total = heuristic_effort_budget(nnz, options.*h.effort);
         const HeuristicBudget chain =
             make_budget(total, 1, patience_threshold(nnz, options.*h.patience, total));
-        HeuristicBudget budget = make_until_stopped_budget(chain.attempt_cap, chain.worker_stale);
+        size_t attempt_cap = chain.attempt_cap;
+        if (h.until_stopped == nullptr) {
+            // Room for two capped PDLP solves: below about effort 1 the cap's
+            // floor (`until_stopped_pdlp_iter_cap`) fills an attempt by
+            // itself, and no round would reach the rounding.
+            attempt_cap = std::max(attempt_cap, 2 * static_cast<size_t>(kMinPdlpIterCap) * nnz);
+        }
+        HeuristicBudget budget = make_until_stopped_budget(attempt_cap, chain.worker_stale);
         apply_slot_options(options, h, budget);
         specs.push_back({.name = h.name,
                          .source = h.source_tag,

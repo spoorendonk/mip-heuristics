@@ -263,9 +263,9 @@ void LongLivedOwner::start_gpu() {
 #endif
 }
 
-bool LongLivedOwner::start_slots(std::span<const LongLivedSlotSpec> specs) {
+size_t LongLivedOwner::start_slots(std::span<const LongLivedSlotSpec> specs) {
     if (specs.empty() || stop_requested() || deadline_.expired() || !slots_.empty()) {
-        return false;
+        return 0;
     }
     const Deadline deadline = slot_deadline();
     slots_.reserve(specs.size());
@@ -287,7 +287,7 @@ bool LongLivedOwner::start_slots(std::span<const LongLivedSlotSpec> specs) {
             add(*spec);
         }
     }
-    return !slots_.empty();
+    return slots_.size();
 }
 
 void LongLivedOwner::launch(Slot& slot) {
@@ -675,7 +675,8 @@ void start_long_lived(HighsMipSolver& mipsolver) {
     }
     const std::vector<LongLivedSlotSpec> specs =
         long_lived_slot_specs(options, mipsolver.mipdata_->ARindex_.size());
-    if (!owner->start_slots(specs)) {
+    const size_t started = owner->start_slots(specs);
+    if (started == 0) {
         return;
     }
     // Once per solve: a resume after a restart starts the same slots again.
@@ -687,11 +688,11 @@ void start_long_lived(HighsMipSolver& mipsolver) {
                      "device for the whole solve; the pre-root chain's Scylla still runs\n");
     }
     if (mipsolver.mipdata_->numRestarts == 0 &&
-        long_lived_oversubscribes(threads, specs.size(), hardware)) {
+        long_lived_oversubscribes(threads, started, hardware)) {
         highsLogUser(options.log_options, HighsLogType::kWarning,
                      "Long-lived mode: %d scheduler threads and %zu slot thread(s) exceed the %u "
                      "hardware threads this process may use\n",
-                     threads, specs.size(), hardware);
+                     threads, started, hardware);
     }
 }
 
