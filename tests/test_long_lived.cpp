@@ -933,10 +933,12 @@ OwnerSolve solve_with_owner(const char* inst, Configure&& configure) {
 
 // #334: a slot's own point, not one a test pushes, becomes HiGHS's incumbent.
 // No clock decides it: at each poll the solving thread waits in the callback
-// until a slot has offered a point below the chain's best and below HiGHS's
-// bound (the sink queues it before it traces it), and a later poll's drain
-// must install one.  A loaded machine only waits longer; the cap is for a
-// slot that finds nothing.
+// until a slot has traced a point below the chain's best that either is one a
+// drain has installed or beats HiGHS's bound, which a later poll's drain must
+// then install.  The sink queues a point before it traces it, so a drain can
+// install one whose line comes later: the bound is kept for that line.  A
+// loaded machine only waits longer; the cap, per wait, is for a slot that
+// finds nothing.
 TEST_CASE("long-lived slots: a slot finds a point and HiGHS takes it as its incumbent",
           "[long-lived]") {
     constexpr auto kCap = std::chrono::seconds(30);
@@ -954,6 +956,8 @@ TEST_CASE("long-lived slots: a slot finds a point and HiGHS takes it as its incu
     std::vector<double> slot_offers;
     bool gave_up = false;
     size_t submitted = 0;
+    double last_bound = kHighsInf;
+    std::vector<double> drained_bounds;
     double installed = kHighsInf;
 
     std::function<void(int, const std::string&, const HighsCallbackOutput*)> on_callback =
@@ -977,21 +981,28 @@ TEST_CASE("long-lived slots: a slot finds a point and HiGHS takes it as its incu
                 return;
             }
             const double bound = out->mip_primal_bound;
-            const auto is_slots_own = [&](double obj) {
-                return obj < chain_best - 0.5 && obj == Catch::Approx(bound);
-            };
             // The drain ran before this callback.
-            if (owner->submitted() > submitted && std::ranges::any_of(slot_offers, is_slots_own)) {
-                installed = std::min(installed, bound);
+            if (owner->submitted() > submitted && bound < last_bound - 0.5) {
+                drained_bounds.push_back(bound);
             }
             submitted = owner->submitted();
+            last_bound = bound;
             if (installed < kHighsInf || gave_up) {
                 return;
             }
             gave_up = !offered.wait_for(lock, kCap, [&] {
-                return std::ranges::any_of(slot_offers, [&](double obj) {
-                    return obj < std::min(chain_best, bound) - 0.5;
-                });
+                for (const double obj : slot_offers) {
+                    const bool is_drained = std::ranges::any_of(
+                        drained_bounds,
+                        [&](double drained) { return obj == Catch::Approx(drained); });
+                    if (is_drained && obj < chain_best - 0.5) {
+                        installed = std::min(installed, obj);
+                    }
+                }
+                return installed < kHighsInf ||
+                       std::ranges::any_of(
+                           slot_offers,
+                           [&](double obj) { return obj < std::min(chain_best, bound) - 0.5; });
             });
         };
     auto trampoline = [](int callback_type, const std::string& message,
