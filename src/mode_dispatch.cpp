@@ -116,8 +116,10 @@ struct HeuristicConfig {
     bool HighsOptionsStruct::* gpu;
     DispatchOutcome (*run)(HighsMipSolver&, const ProblemView&, const HeuristicBudget&,
                            ExecutionContext&, SolutionSink&);
-    // What a long-lived slot of this heuristic runs (#356), or null for the
-    // two with no `run_until_stopped` (FPR, Scylla), which get no slot.
+    // What a long-lived slot of this heuristic runs (#356).  Null for FPR,
+    // which has no `run_until_stopped` and gets no slot, and for Scylla,
+    // whose `run_until_stopped` takes a setup in front and so fits no
+    // `UntilStopped`: its slot is the owner's pump slot (#414).
     UntilStopped until_stopped;
     // Which member of the shared pool a slot's `RestartSource` serves: FJ
     // and LocalMIP a mixed draw, for diversity; ruin the best, which it
@@ -395,6 +397,9 @@ bool run_sequential(HighsMipSolver& mipsolver) {
 
 // A chain entry a long-lived slot can run.
 bool slot_eligible(const HighsOptions& options, const HeuristicConfig& h) {
+    if (h.source_tag == kSolutionSourceScylla) {
+        return entry_enabled(options, h) && !long_lived_pump_withheld(options);
+    }
     return h.until_stopped != nullptr && entry_enabled(options, h);
 }
 
@@ -435,6 +440,12 @@ bool long_lived_gpu_requested(const HighsOptions& options) {
     static_cast<void>(options);
     return false;
 #endif
+}
+
+bool long_lived_pump_withheld(const HighsOptions& options) {
+    const auto* scylla =
+        std::ranges::find(kChain, kSolutionSourceScylla, &HeuristicConfig::source_tag);
+    return entry_enabled(options, *scylla) && long_lived_gpu_requested(options);
 }
 
 std::vector<LongLivedSlotSpec> long_lived_slot_specs(const HighsOptions& options, size_t nnz) {

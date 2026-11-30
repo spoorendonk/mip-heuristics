@@ -1,10 +1,15 @@
+#include "contested_pdlp.h"
+#include "fj_race.h"
 #include "Highs.h"
+#include "highs_context.h"
 #include "long_lived.h"
 #include "long_lived_owner.h"
 #include "lp_data/HighsCallback.h"
 #include "mip/HighsMipSolver.h"
 #include "mip/HighsMipSolverData.h"
 #include "parallel/HighsParallel.h"
+#include "pump_common.h"
+#include "scylla.h"
 #include "test_common.h"
 
 #include <algorithm>
@@ -15,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <filesystem>
 #include <functional>
 #include <latch>
 #include <limits>
@@ -730,22 +736,33 @@ TEST_CASE("long-lived slots: they start only when both options ask for them", "[
 }
 
 TEST_CASE("long-lived slots: dealt round-robin in chain order, FJ first", "[long-lived]") {
-    // All four slot heuristics on (ruin and recombine ship at 0); FPR and
-    // Scylla have no slot entry point, so they take none.
-    Highs h;
-    h.setOptionValue("output_flag", false);
-    require_option(h, "mip_heuristic_ruin_effort", 1.0);
-    require_option(h, "mip_heuristic_recombine_effort", 1.0);
-    require_option(h, "mip_heuristic_long_lived", true);
-    const std::vector<std::string> order = {"fj", "local_mip", "ruin", "recombine"};
-    for (int k = 1; k <= 5; ++k) {
-        INFO("K = " << k);
-        require_option(h, "mip_heuristic_long_lived_threads", k);
-        const auto specs = heuristics::long_lived_slot_specs(h.getOptions(), 100);
-        REQUIRE(std::cmp_equal(specs.size(), k));
-        for (size_t i = 0; i < specs.size(); ++i) {
-            CHECK(std::string(specs[i].name) == order[i % order.size()]);
-            CHECK(std::cmp_equal(specs[i].worker, i / order.size()));
+    // All five slot heuristics on (Scylla, ruin and recombine ship at 0);
+    // FPR has no slot entry point, so it takes none.  In a CUDA build the
+    // GPU race leaves the pump out (#429); elsewhere it changes nothing.
+    for (const bool gpu : {false, true}) {
+        Highs h;
+        h.setOptionValue("output_flag", false);
+        enable_scylla(h);
+        require_option(h, "mip_heuristic_ruin_effort", 1.0);
+        require_option(h, "mip_heuristic_recombine_effort", 1.0);
+        require_option(h, "mip_heuristic_long_lived", true);
+        require_option(h, "mip_heuristic_fj_gpu", gpu);
+        std::vector<std::string> order = {"fj", "local_mip", "scylla", "ruin", "recombine"};
+        if (heuristics::long_lived_gpu_requested(h.getOptions())) {
+            order.erase(order.begin() + 2);
+        }
+        CHECK(heuristics::long_lived_pump_withheld(h.getOptions()) == (order.size() == 4));
+        for (int k = 1; k <= 6; ++k) {
+            INFO("K = " << k << ", gpu = " << gpu);
+            require_option(h, "mip_heuristic_long_lived_threads", k);
+            const auto specs = heuristics::long_lived_slot_specs(h.getOptions(), 100);
+            REQUIRE(std::cmp_equal(specs.size(), k));
+            for (size_t i = 0; i < specs.size(); ++i) {
+                CHECK(std::string(specs[i].name) == order[i % order.size()]);
+                CHECK(std::cmp_equal(specs[i].worker, i / order.size()));
+                // Only the pump's has no plain entry point.
+                CHECK((specs[i].run == nullptr) == (order[i % order.size()] == "scylla"));
+            }
         }
     }
 }
@@ -1199,6 +1216,223 @@ TEST_CASE("long-lived pool: resume queues a member only when the new space made 
     }
 }
 
+namespace {
+
+// Scylla alone, at an effort small enough that the chain's dispatch of it is
+// short, with `threads` slots, which are then all pumps (#414).
+void pump_slots_on(Highs& h, int threads) {
+    slots_on(h, threads);
+    select_heuristics(h, "scylla");
+    enable_scylla(h, 0.05);
+}
+
+std::vector<std::string> pump_setup_lines(const std::vector<std::string>& lines) {
+    std::vector<std::string> out;
+    for (const std::string& line : lines) {
+        if (line.contains("[LongLivedPump] ") && !field(line, "pdlps").empty()) {
+            out.push_back(line);
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("long-lived pump: the slots run to the time limit and stop on it", "[long-lived]") {
+    // Two pumps: each steps on an LP copy of its own in a CPU PDLP build.
+    const OwnerSolve solve = solve_with_owner("issue-3166.mps", [](Highs& h) {
+        pump_slots_on(h, 2);
+        require_option(h, "time_limit", 3.0);
+    });
+    REQUIRE(solve.run_status == HighsStatus::kWarning);
+    REQUIRE(solve.status == HighsModelStatus::kTimeLimit);
+    REQUIRE_FALSE(log_contains(solve.lines, "no Scylla slot runs beside the GPU race"));
+
+    const auto slots = slot_lines(solve.lines);
+    REQUIRE(slots.size() == 2);
+    REQUIRE(count_field(slots, "name", "scylla") == 2);
+    REQUIRE(count_field(slots, "stopped_by", "deadline") == 2);
+    for (const std::string& slot : slots) {
+        REQUIRE_FALSE(field(slot, "join_ms").empty());
+    }
+
+    // The poll bound: a stop waits out one PDLP solve, capped at half an
+    // attempt's effort.
+    const auto setups = pump_setup_lines(solve.lines);
+    REQUIRE(setups.size() == 1);
+    REQUIRE(field(setups.front(), "slots") == "2");
+    Highs options;
+    options.setOptionValue("output_flag", false);
+    pump_slots_on(options, 2);
+    const size_t nnz = std::stoull(field(setups.front(), "nnz"));
+    const auto specs = heuristics::long_lived_slot_specs(options.getOptions(), nnz);
+    REQUIRE(specs.size() == 2);
+    CHECK(std::stoll(field(setups.front(), "pdlp_iter_cap")) ==
+          scylla::until_stopped_pdlp_iter_cap(specs.front().budget.attempt_cap, nnz));
+}
+
+TEST_CASE("long-lived pump: a restart rebuilds the setup over the new model", "[long-lived]") {
+    const OwnerSolve solve = solve_with_owner("lseu.mps", [](Highs& h) { pump_slots_on(h, 1); });
+    REQUIRE(solve.run_status == HighsStatus::kOk);
+    REQUIRE(solve.status == HighsModelStatus::kOptimal);
+    REQUIRE(solve.objective == Catch::Approx(1120.0));
+    const auto resumes = static_cast<size_t>(std::ranges::count_if(
+        solve.lines, [](const std::string& l) { return l.contains("Model after restart has "); }));
+    const auto slots = slot_lines(solve.lines);
+    REQUIRE(slots.size() == resumes + 1);
+    REQUIRE(count_field(slots, "name", "scylla") == slots.size());
+    // A setup per phase, each in its own epoch.
+    const auto setups = pump_setup_lines(solve.lines);
+    REQUIRE(setups.size() == resumes + 1);
+    for (size_t i = 0; i < setups.size(); ++i) {
+        REQUIRE(field(setups[i], "epoch") == std::to_string(i));
+    }
+    if (resumes == 0) {
+        SKIP("no restart the solve went on after: nothing was rebuilt");
+    }
+}
+
+// The pump's cut is taken from the owner's pool, which the drain feeds: a
+// solution B&B found moves it (#338 scope 3).  On this thread throughout, as
+// the stop and the incumbent both come from `restart_now`, so there is no
+// clock in it.
+TEST_CASE("long-lived pump: a B&B incumbent moves the cut at the next drain",
+          "[long-lived][scylla][cut]") {
+    const char* inst = "bell5.mps";
+    const Optimum optimum = solve_for_optimum(inst);
+    BareOwner bare(inst, false);
+    HighsMipSolver& mipsolver = *bare.mipsolver;
+    require_option(bare.highs, "mip_heuristic_scylla_objective_cut", true);
+    CscMatrix csc;
+    const ProblemView problem = make_problem(mipsolver, csc);
+    std::atomic<bool> stop{false};
+    ExecutionContext exec = make_exec(mipsolver);
+    exec.stop = &stop;
+    exec.deadline.stop = &stop;
+    exec.terminator = {};
+    constexpr size_t kAttemptCap = size_t{1} << 14;
+    const auto setup = scylla::build_setup(
+        mipsolver, problem, exec, scylla::until_stopped_pdlp_iter_cap(kAttemptCap, problem.nnz), 1);
+    REQUIRE(setup.has_value());
+    const ContestedPdlp& pdlp = *setup->pdlps.front();
+    REQUIRE(pdlp.has_objective_cut());
+
+    const double cost = optimum.objective - problem.offset;
+    const double level = cost - std::max(std::abs(pump::cuopt::kCutRelativeMargin * cost),
+                                         pump::cuopt::kCutAbsoluteMargin);
+    const auto at_level = [&](double v) { return v == Catch::Approx(level).epsilon(1e-9); };
+    int calls = 0;
+    size_t moves_before = 0;
+    bool level_before = false;
+    exec.restart_now = [&] {
+        ++calls;
+        if (calls == 2) {
+            moves_before = pdlp.cut_moves().size();
+            level_before = std::ranges::any_of(pdlp.cut_moves(), at_level);
+            mipsolver.mipdata_->trySolution(optimum.x, kSolutionSourceBranching);
+            bare.owner->drain();
+        }
+        if (calls == 4) {
+            stop.store(true);
+        }
+        return false;
+    };
+    LongLivedSink sink(mipsolver, *bare.owner, kSolutionSourceScylla);
+    static_cast<void>(scylla::run_until_stopped(*setup, problem,
+                                                make_until_stopped_budget(kAttemptCap, 0), exec,
+                                                /*worker=*/0, RestartSource{}, sink));
+    REQUIRE(calls >= 2);
+    CHECK_FALSE(level_before);
+    CHECK(pdlp.cut_moves().size() > moves_before);
+    CHECK(std::ranges::any_of(pdlp.cut_moves(), at_level));
+    CHECK(sink.best_objective() == Catch::Approx(optimum.objective));
+}
+
+// Only pumps asked for and their setup is not built (here a model with no
+// nonzero): no slot runs, and the next phase's view must still be its own.
+TEST_CASE("long-lived pump: a setup that fails leaves no view behind", "[long-lived]") {
+    BareOwner bare("egout.mps", false);
+    require_option(bare.highs, "mip_heuristic_long_lived", true);
+    select_heuristics(bare.highs, "scylla");
+    enable_scylla(bare.highs, 0.05);
+    require_option(bare.highs, "mip_heuristic_long_lived_threads", 1);
+    const auto specs = heuristics::long_lived_slot_specs(bare.highs.getOptions(),
+                                                         bare.mipsolver->mipdata_->ARindex_.size());
+    REQUIRE(specs.size() == 1);
+    // An LP copy of a matrix without a nonzero is not built.
+    HighsMipSolverData& mipdata = *bare.mipsolver->mipdata_;
+    const auto start = mipdata.ARstart_;
+    const auto index = std::exchange(mipdata.ARindex_, {});
+    const auto value = std::exchange(mipdata.ARvalue_, {});
+    std::ranges::fill(mipdata.ARstart_, 0);
+    REQUIRE_FALSE(bare.owner->start_slots(specs));
+    REQUIRE(bare.owner->view_built());
+    bare.owner->stop();
+    bare.owner->charge_slots(heuristics::SlotStop::kRestart);
+    CHECK_FALSE(bare.owner->view_built());
+
+    mipdata.ARstart_ = start;
+    mipdata.ARindex_ = index;
+    mipdata.ARvalue_ = value;
+    bare.owner->resume();
+    REQUIRE(bare.owner->start_slots(specs));
+    bare.owner->stop();
+    bare.owner->charge_slots(heuristics::SlotStop::kEnd);
+}
+
+#ifdef __linux__
+// A pump's `Highs::run` would start a scheduler of its own per slot thread;
+// the owner starts a one-thread one instead.  Counted from the MIP interrupt
+// callback, on the solving thread, against the count when the pump's setup
+// is logged: by then the chain's Scylla has run the device's PDLP, so in a
+// CUDA build the driver's threads are in the baseline.
+TEST_CASE("long-lived pump: a slot starts no scheduler workers", "[long-lived]") {
+    const auto tasks = [] {
+        size_t n = 0;
+        for (const auto& entry : std::filesystem::directory_iterator("/proc/self/task")) {
+            n += entry.is_directory() ? 1 : 0;
+        }
+        return n;
+    };
+    constexpr int kThreads = 4;
+    const ScopedThreadPin pin;
+    size_t most = 0;
+    size_t base = 0;
+    std::atomic<bool> started{false};
+    std::function<void(int, const std::string&)> on_callback = [&](int callback_type,
+                                                                   const std::string& message) {
+        // Only while the pump runs: the callback fires before it, too.
+        if (callback_type == kCallbackMipInterrupt && started.load()) {
+            most = std::max(most, tasks());
+        } else if (callback_type == kCallbackLogging && message.contains("[LongLivedPump] ") &&
+                   !started.load()) {
+            base = tasks();
+            started.store(true);
+        }
+    };
+    auto trampoline = [](int callback_type, const std::string& message,
+                         const HighsCallbackOutput* /*out*/, HighsCallbackInput* /*in*/,
+                         void* data) {
+        (*static_cast<decltype(on_callback)*>(data))(callback_type, message);
+    };
+    Highs h;
+    h.setOptionValue("output_flag", true);
+    h.setOptionValue("log_to_console", false);
+    pump_slots_on(h, 1);
+    require_option(h, "threads", kThreads);
+    require_option(h, "time_limit", 3.0);
+    REQUIRE(h.setCallback(HighsCallbackFunctionType(trampoline), &on_callback) == HighsStatus::kOk);
+    REQUIRE(h.startCallback(kCallbackMipInterrupt) == HighsStatus::kOk);
+    REQUIRE(h.startCallback(kCallbackLogging) == HighsStatus::kOk);
+    REQUIRE(h.readModel(instances_dir() + "/issue-3166.mps") == HighsStatus::kOk);
+    REQUIRE(h.run() != HighsStatus::kError);
+    // The pump's own thread on top.  One sided: at most that, whatever else
+    // has come and gone.
+    REQUIRE(most > 0);
+    CHECK(most <= base + 1);
+}
+#endif
+
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
 
 namespace {
@@ -1330,6 +1564,111 @@ TEST_CASE("long-lived gpu: a restart pauses the race and it resumes in the new s
     if (setups == 0) {
         SKIP("the only restart's presolve finished the solve: no resume to observe");
     }
+}
+
+// The pump slot's device (#429): left out on the options alone, so the deal
+// stays the same across restarts, and Scylla is back as soon as no race is
+// requested.
+TEST_CASE("long-lived gpu: the race leaves the pump slot out of the deal", "[gpu][long-lived]") {
+    struct Case {
+        const char* option;
+        bool value;
+        bool withheld;
+    };
+    for (const Case c :
+         {Case{.option = "mip_heuristic_fj_gpu", .value = true, .withheld = true},
+          Case{.option = "mip_heuristic_fj_gpu", .value = false, .withheld = false},
+          Case{.option = "mip_heuristic_run_feasibility_jump", .value = false, .withheld = false},
+          Case{.option = "mip_heuristic_presolve_only", .value = true, .withheld = false}}) {
+        INFO(c.option << " = " << c.value);
+        Highs h;
+        h.setOptionValue("output_flag", false);
+        enable_scylla(h);
+        require_option(h, "mip_heuristic_long_lived", true);
+        require_option(h, "mip_heuristic_long_lived_threads", 6);
+        require_option(h, "mip_heuristic_fj_gpu", true);
+        require_option(h, c.option, c.value);
+        CHECK(heuristics::long_lived_pump_withheld(h.getOptions()) == c.withheld);
+        const auto specs = heuristics::long_lived_slot_specs(h.getOptions(), 100);
+        REQUIRE(specs.size() == 6);
+        CHECK(std::ranges::any_of(specs, [](const heuristics::LongLivedSlotSpec& spec) {
+                  return spec.run == nullptr;
+              }) == !c.withheld);
+    }
+    // FJ's effort at zero leaves no race either.
+    Highs h;
+    h.setOptionValue("output_flag", false);
+    enable_scylla(h);
+    require_option(h, "mip_heuristic_fj_gpu", true);
+    require_option(h, "mip_heuristic_fj_effort", 0.0);
+    CHECK_FALSE(heuristics::long_lived_pump_withheld(h.getOptions()));
+}
+
+TEST_CASE("long-lived gpu: a solve with the race runs no pump slot and says so once",
+          "[gpu][long-lived]") {
+    const OwnerSolve solve = solve_with_owner("lseu.mps", [](Highs& h) {
+        gpu_on(h, 3);
+        enable_scylla(h, 0.05);
+    });
+    REQUIRE(solve.run_status == HighsStatus::kOk);
+    REQUIRE(solve.objective == Catch::Approx(1120.0));
+    REQUIRE(count_field(slot_lines(solve.lines), "name", "scylla") == 0);
+    REQUIRE(pump_setup_lines(solve.lines).empty());
+    CHECK(std::ranges::count_if(solve.lines, [](const std::string& l) {
+              return l.contains("no Scylla slot runs beside the GPU race");
+          }) == 1);
+    // The chain's Scylla is untouched.
+    CHECK(log_contains(solve.lines, "[Heur] name=scylla phase=presolve "));
+}
+
+// A device that failed in one phase is no producer in the next: a run whose
+// race cannot start restarts from no pool (#362's review).  `[no-device]`:
+// ctest runs the case with `CUDA_VISIBLE_DEVICES` empty (CMakeLists.txt).
+TEST_CASE("long-lived gpu: a failed race is no producer when the pool resumes",
+          "[gpu][no-device][long-lived]") {
+    fj::warm_gpu();
+    fj::wait_gpu_warmup();
+    std::string reason;
+    if (fj::gpu_context(reason) != fj::GpuContext::kFailed) {
+        SKIP("a device is visible: run it through ctest");
+    }
+    const char* inst = "bell5.mps";
+    const Optimum optimum = solve_for_optimum(inst);
+    BareOwner bare(inst, false);
+    HighsMipSolver& mipsolver = *bare.mipsolver;
+    require_option(bare.highs, "mip_heuristic_long_lived", true);
+    require_option(bare.highs, "mip_heuristic_fj_gpu", true);
+    for (int i = 0; i < 100 && !bare.owner->gpu_failed(); ++i) {
+        bare.owner->start_gpu();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        bare.owner->stop();
+        bare.owner->charge_slots(heuristics::SlotStop::kRestart);
+        bare.owner->resume();
+    }
+    REQUIRE(bare.owner->gpu_failed());
+
+    // As "resume queues a member only when the new space made it better",
+    // whose cheaper member at K = 2 is queued: no CPU slot here, so the
+    // failed device is the only producer asked for.
+    {
+        IncumbentSink chain(mipsolver, kSolutionSourceFPR);
+        REQUIRE(
+            chain
+                .offer(pool_objective(mipsolver, optimum.x), optimum.x, WorkerTrace{.worker = 0}, 0)
+                .accepted);
+        bare.owner->seed(chain);
+    }
+    bare.owner->stop();
+    bare.owner->carry_pool();
+    const auto used = std::ranges::find_if(optimum.x, [](double v) { return v >= 1.0; });
+    REQUIRE(used != optimum.x.end());
+    mipsolver.mipdata_->presolvedModel.col_cost_[static_cast<size_t>(used - optimum.x.begin())] -=
+        1000.0;
+    mipsolver.mipdata_->upper_bound = kHighsInf;
+    bare.owner->resume();
+    std::vector<heuristics::SolutionQueue::Entry> queued;
+    bare.owner->queue().take(queued);
+    CHECK(queued.empty());
 }
 
 #endif  // MIP_HEURISTICS_HAS_GPU_FJ

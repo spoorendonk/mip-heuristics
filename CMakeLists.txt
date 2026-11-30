@@ -466,9 +466,15 @@ catch_discover_tests(mip_heuristics_tests
     TEST_LIST mip_heuristics_tests_SERIAL
     PROPERTIES RUN_SERIAL TRUE)
 catch_discover_tests(mip_heuristics_tests
-    TEST_SPEC "[gpu]~[serial]${_stream_spec}"
+    TEST_SPEC "[gpu]~[serial]~[no-device]${_stream_spec}"
     TEST_LIST mip_heuristics_tests_GPU
     PROPERTIES RUN_SERIAL TRUE)
+# `[no-device]`: a `[gpu]` case run where CUDA sees no device.  The process's
+# first CUDA call reads the variable, so ctest sets it.
+catch_discover_tests(mip_heuristics_tests
+    TEST_SPEC "[gpu][no-device]~[serial]${_stream_spec}"
+    TEST_LIST mip_heuristics_tests_NO_DEVICE
+    PROPERTIES RUN_SERIAL TRUE ENVIRONMENT "CUDA_VISIBLE_DEVICES=")
 catch_discover_tests(mip_heuristics_tests
     TEST_SPEC "~[serial]~[gpu]${_stream_spec}"
     TEST_LIST mip_heuristics_tests_PARALLEL)

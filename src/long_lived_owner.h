@@ -39,6 +39,10 @@
 class HighsMipSolver;
 class HighsOptions;
 
+namespace scylla {
+struct Setup;
+}
+
 namespace heuristics {
 
 // One long-lived slot (#356): heuristic `name` running `run` as slot `worker`
@@ -47,6 +51,8 @@ namespace heuristics {
 struct LongLivedSlotSpec {
     const char* name = nullptr;
     int source = 0;
+    // Null for the pump slot (#414): `scylla::run_until_stopped` takes a
+    // `scylla::Setup` in front, which the owner builds (`start_slots`).
     UntilStopped run = nullptr;
     HeuristicBudget budget;
     SolutionPool::RestartPolicy policy = SolutionPool::RestartPolicy::kMixed;
@@ -55,12 +61,14 @@ struct LongLivedSlotSpec {
 
 // The slots `options` asks for, on a model of `nnz` nonzeros:
 // `mip_heuristic_long_lived_threads` of them, dealt round-robin in chain
-// order to FJ, LocalMIP, ruin and recombine, those whose effort option is
-// above zero (FJ also needs `mip_heuristic_run_feasibility_jump`).  Slot `i`
-// of a heuristic is its worker `i`, for its seed.  Each gets one chain
-// worker's attempt cap and patience at one worker, and no other ceiling.
-// Empty when `mip_heuristic_long_lived` is off, the thread count is 0 or none
-// of the four runs.  Defined beside the chain table (mode_dispatch.cpp).
+// order to FJ, LocalMIP, Scylla (the pump, #414), ruin and recombine, those
+// whose effort option is above zero (FJ also needs
+// `mip_heuristic_run_feasibility_jump`, and the pump is left out under
+// `long_lived_pump_withheld`).  Slot `i` of a heuristic is its worker `i`,
+// for its seed.  Each gets one chain worker's attempt cap and patience at one
+// worker, and no other ceiling.  Empty when `mip_heuristic_long_lived` is
+// off, the thread count is 0 or none of the five runs.  Defined beside the
+// chain table (mode_dispatch.cpp).
 [[nodiscard]] std::vector<LongLivedSlotSpec> long_lived_slot_specs(const HighsOptions& options,
                                                                    size_t nnz);
 
@@ -87,6 +95,16 @@ struct LongLivedSlotSpec {
 // `MIP_HEURISTICS_HAS_GPU_FJ`.  Defined beside the chain table
 // (mode_dispatch.cpp).
 [[nodiscard]] bool long_lived_gpu_requested(const HighsOptions& options);
+
+// Whether Scylla is enabled and its slot is withheld all the same: the GPU
+// race is requested (#429).  A CUDA build has no CPU PDLP at run time, and
+// the race has the device for the whole solve, so no slot takes it; the race
+// needs FJ, so a deal without the pump is never empty.  On the options alone,
+// not on whether the race still runs: the deal must survive a restart, and a
+// device the race failed on is not PDLP's either.  Always false in a tree
+// without `MIP_HEURISTICS_HAS_GPU_FJ`, whose PDLP runs on the CPU.  Defined
+// beside the chain table (mode_dispatch.cpp).
+[[nodiscard]] bool long_lived_pump_withheld(const HighsOptions& options);
 
 // Why the slots were stopped, for their `[Heur] stopped_by`.
 enum class SlotStop : uint8_t { kRestart, kEnd };
@@ -229,10 +247,16 @@ public:
     // of its own.  Each slot's `exec` carries the owner's stop flag (on its
     // deadline too, for recombine's bound-prop arm and its FPR DFS), the
     // solve's deadline, no terminator and one worker.  Each sink and source
-    // belongs to the epoch it is built in.  Does nothing when `specs` is
-    // empty, the owner is stopped (until `resume`), the slots already run,
-    // or the deadline has passed.  Solving thread, once the presolve chain
-    // has returned or after a restart's `resume`.  Whether it started them.
+    // belongs to the epoch it is built in.  The pump slots (#414) start
+    // last, once their `scylla::Setup` is built here (the LP copies and the
+    // variable orders, which only the solving thread may build); it goes
+    // with the slots, so a restart builds it again over the new model.  A
+    // setup that is not built (the deadline, or a model with no column, row
+    // or nonzero) leaves them out, with a dev-verbose `[LongLivedPump]`
+    // line.  Does nothing when `specs` is empty, the owner is stopped (until
+    // `resume`), the slots already run, or the deadline has passed.  Solving
+    // thread, once the presolve chain has returned or after a restart's
+    // `resume`.  Whether it started any.
     [[nodiscard]] bool start_slots(std::span<const LongLivedSlotSpec> specs);
 
     // Start the whole-solve GPU race (#340) on a thread of its own when
@@ -326,6 +350,11 @@ public:
     // so a test need not start one slot per hardware thread of its machine.
     void set_hardware_threads(unsigned n) { hardware_threads_ = n; }
 
+    // Test-only: whether the slots' view stands, over whichever model it was
+    // built on, and whether a device has failed this solve.
+    [[nodiscard]] bool view_built() const { return view_.has_value(); }
+    [[nodiscard]] bool gpu_failed() const { return gpu_failed_; }
+
 private:
     // A running slot; long_lived.cpp.
     struct Slot;
@@ -339,6 +368,13 @@ private:
     // Set the stop flag and join every owner thread.  `stop` without the
     // clock read, for the destructor, which must not throw.
     void join_threads();
+    // Start the thread of the slot just appended to `slots_`.
+    void launch(Slot& slot);
+    // Build `pump_setup_` for `pumps`, all of one budget.  False, with the
+    // reason logged, when there is none to run on.
+    [[nodiscard]] bool build_pump_setup(const std::vector<const LongLivedSlotSpec*>& pumps);
+    // The pump slots' objective-cut record, dev-verbose.  Slots joined.
+    void log_pump() const;
     // The slots' view, built over the current model if it is not yet.
     const ProblemView& view();
     // A slot's `exec` and the deadline it carries: the owner's stop flag on
@@ -384,6 +420,8 @@ private:
     CscMatrix csc_;
     std::optional<ProblemView> view_;
     std::vector<std::unique_ptr<Slot>> slots_;
+    // What the pump slots step on, over `view_`; null while none runs.
+    std::unique_ptr<scylla::Setup> pump_setup_;
     // The GPU race's slot, null while it does not run.
     std::unique_ptr<Slot> gpu_slot_;
     // Across restarts, for the solve's one warning: some phase's race had

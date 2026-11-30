@@ -98,8 +98,8 @@ linked from each entry.
   HiGHS's bound, is also queued for HiGHS.
 - **`mip_heuristic_long_lived_threads`** (int, default `0`; #356, part of
   #334): with `mip_heuristic_long_lived` on, that many threads run
-  FeasibilityJump, LocalMIP, ruin-and-repair and recombine (dealt
-  round-robin over those whose effort is above zero) beside B&B, from the
+  FeasibilityJump, LocalMIP, Scylla (#414), ruin-and-repair and recombine
+  (dealt round-robin over those whose effort is above zero) beside B&B, from the
   end of the presolve heuristics to the time limit or the end of the
   solve, each seeded from the owner's pool and queueing what it finds. A
   restart pauses them and they resume over the new presolved model once
@@ -110,7 +110,12 @@ linked from each entry.
   `mip_heuristic_skip_submip_chain` would make them (#337). The slots run
   on top of `threads`, not out of it, and a solve whose `threads` plus
   slots exceed the hardware threads the process may use (its CPU affinity
-  set on Linux) warns once (#335). A default run
+  set on Linux) warns once (#335). Scylla's slot runs the pump on PDLP
+  copies of its own, with `mip_heuristic_scylla_objective_cut` following
+  B&B's incumbents (#414); in a `MIP_HEURISTICS_CUDA` build it is left out,
+  with one warning, while the whole-solve GPU race is on (#429). With only
+  Scylla's effort above zero a slot now runs, and sub-MIPs then skip their
+  chain. A default run
   is unchanged: `0` starts none.
 - **`mip_heuristic_fj_gpu`** (bool, default `false`; #265, #282, #283): in a
   `MIP_HEURISTICS_CUDA` build, an option-on run races a batch of GPU

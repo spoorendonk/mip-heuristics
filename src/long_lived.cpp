@@ -1,7 +1,9 @@
 #include "long_lived.h"
 
+#include "contested_pdlp.h"
 #include "effort_ledger.h"
 #include "fj_race.h"
+#include "HConfig.h"  // CUPDLP_GPU
 #include "heuristic_common.h"
 #include "highs_context.h"
 #include "io/HighsIO.h"
@@ -12,6 +14,7 @@
 #include "mip/HighsMipSolverData.h"
 #include "parallel/HighsParallel.h"
 #include "presolve/HighsPostsolveStack.h"
+#include "scylla.h"
 
 #include <algorithm>
 #include <cassert>
@@ -264,32 +267,105 @@ bool LongLivedOwner::start_slots(std::span<const LongLivedSlotSpec> specs) {
     if (specs.empty() || stop_requested() || deadline_.expired() || !slots_.empty()) {
         return false;
     }
-    const ProblemView& view = this->view();
     const Deadline deadline = slot_deadline();
-    const HighsTimer* timer = &mipsolver_.timer_;
     slots_.reserve(specs.size());
+    const auto add = [&](const LongLivedSlotSpec& spec) {
+        launch(*slots_.emplace_back(std::make_unique<Slot>(mipsolver_, *this, spec, deadline)));
+    };
+    // The pumps last: their setup is this thread's and unbounded in wall
+    // time, and the others need not wait for it.
+    std::vector<const LongLivedSlotSpec*> pumps;
     for (const LongLivedSlotSpec& spec : specs) {
-        Slot* slot =
-            slots_.emplace_back(std::make_unique<Slot>(mipsolver_, *this, spec, deadline)).get();
-        slot->start_s = timer->read();
-        start([slot, timer, &problem = view](LongLivedOwner& /*owner*/) {
-            try {
-                slot->effort = slot->spec.run(problem, slot->spec.budget, slot->exec,
-                                              slot->spec.worker, slot->source, slot->sink);
-            } catch (...) {
-                slot->end_s = timer->read();
-                throw;
-            }
-            slot->end_s = timer->read();
-        });
+        if (spec.run != nullptr) {
+            add(spec);
+        } else {
+            pumps.push_back(&spec);
+        }
     }
+    if (!pumps.empty() && build_pump_setup(pumps)) {
+        for (const LongLivedSlotSpec* spec : pumps) {
+            add(*spec);
+        }
+    }
+    return !slots_.empty();
+}
+
+void LongLivedOwner::launch(Slot& slot) {
+    const HighsTimer* timer = &mipsolver_.timer_;
+    const ProblemView& problem = view();
+    slot.start_s = timer->read();
+    start([&slot, timer, &problem, setup = pump_setup_.get()](LongLivedOwner& /*owner*/) {
+        try {
+            if (slot.spec.run != nullptr) {
+                slot.effort = slot.spec.run(problem, slot.spec.budget, slot.exec, slot.spec.worker,
+                                            slot.source, slot.sink);
+            } else {
+                // `Highs::run` starts a scheduler on a thread that has none,
+                // of one worker per physical core: one of this thread alone
+                // instead, gone with the thread.
+                highs::parallel::initialize_scheduler(1);
+                slot.effort =
+                    scylla::run_until_stopped(*setup, problem, slot.spec.budget, slot.exec,
+                                              slot.spec.worker, slot.source, slot.sink);
+            }
+        } catch (...) {
+            slot.end_s = timer->read();
+            throw;
+        }
+        slot.end_s = timer->read();
+    });
+}
+
+bool LongLivedOwner::build_pump_setup(const std::vector<const LongLivedSlotSpec*>& pumps) {
+    const ProblemView& problem = view();
+    // One LP copy a slot, as `mip_heuristic_scylla_pdlp_per_worker` (#410);
+    // a GPU PDLP build shares one, as there, to keep one solve on the device.
+#ifdef CUPDLP_GPU
+    const int num_pdlps = 1;
+#else
+    const int num_pdlps = static_cast<int>(pumps.size());
+#endif
+    const ExecutionContext exec{
+        .num_workers = 1,
+        .base_seed = heuristic_base_seed(mipsolver_.options_mip_->random_seed),
+        .deadline = slot_deadline(),
+        .log_options = mipsolver_.options_mip_->log_options,
+        .terminator = {},
+        .stop = &stop_};
+    const HighsInt pdlp_iter_cap =
+        scylla::until_stopped_pdlp_iter_cap(pumps.front()->budget.attempt_cap, problem.nnz);
+    auto built = scylla::build_setup(mipsolver_, problem, exec, pdlp_iter_cap, num_pdlps);
+    if (!built) {
+        highsLogDev(mipsolver_.options_mip_->log_options, HighsLogType::kVerbose,
+                    "[LongLivedPump] epoch=%d slots=0 reason=%s\n", pool_epoch_,
+                    exec.deadline.expired() ? "deadline" : "setup");
+        return false;
+    }
+    pump_setup_ = std::make_unique<scylla::Setup>(std::move(*built));
+    highsLogDev(mipsolver_.options_mip_->log_options, HighsLogType::kVerbose,
+                "[LongLivedPump] epoch=%d slots=%zu pdlps=%d pdlp_iter_cap=%d nnz=%zu\n",
+                pool_epoch_, pumps.size(), num_pdlps, static_cast<int>(pdlp_iter_cap), problem.nnz);
     return true;
 }
 
-void LongLivedOwner::charge_slots(SlotStop why) {
-    if (slots_.empty() && !gpu_slot_) {
+void LongLivedOwner::log_pump() const {
+    if (!pump_setup_) {
         return;
     }
+    size_t moves = 0;
+    double infeasible_at = -kHighsInf;
+    for (const std::unique_ptr<ContestedPdlp>& pdlp : pump_setup_->pdlps) {
+        moves += pdlp->cut_moves().size();
+        infeasible_at = std::max(infeasible_at, pdlp->cut_infeasible_at());
+    }
+    highsLogDev(mipsolver_.options_mip_->log_options, HighsLogType::kVerbose,
+                "[LongLivedPump] epoch=%d cut_moves=%zu infeasible_at=%.10g\n", pool_epoch_, moves,
+                infeasible_at);
+}
+
+void LongLivedOwner::charge_slots(SlotStop why) {
+    // Also with no slot to book: a pump whose setup failed leaves the view
+    // over the model this phase ran on, and the next phase's is another.
     const double limit = deadline_.timer != nullptr ? deadline_.limit : kHighsInf;
     // What a slot that was still running had to stop for: the first of the
     // time limit and the owner's stop.
@@ -316,6 +392,7 @@ void LongLivedOwner::charge_slots(SlotStop why) {
     for (const std::unique_ptr<Slot>& slot : slots_) {
         book(*slot);
     }
+    log_pump();
     if (gpu_slot_) {
         book(*gpu_slot_);
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
@@ -334,6 +411,7 @@ void LongLivedOwner::charge_slots(SlotStop why) {
     }
     slots_.clear();
     gpu_slot_.reset();
+    pump_setup_.reset();
     view_.reset();
     csc_ = CscMatrix{};
 }
@@ -603,6 +681,11 @@ void start_long_lived(HighsMipSolver& mipsolver) {
     // Once per solve: a resume after a restart starts the same slots again.
     const int threads = highs::parallel::num_threads();
     const unsigned hardware = owner->hardware_threads();
+    if (mipsolver.mipdata_->numRestarts == 0 && long_lived_pump_withheld(options)) {
+        highsLogUser(options.log_options, HighsLogType::kWarning,
+                     "Long-lived mode: no Scylla slot runs beside the GPU race, which has the "
+                     "device for the whole solve; the pre-root chain's Scylla still runs\n");
+    }
     if (mipsolver.mipdata_->numRestarts == 0 &&
         long_lived_oversubscribes(threads, specs.size(), hardware)) {
         highsLogUser(options.log_options, HighsLogType::kWarning,

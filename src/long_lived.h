@@ -9,9 +9,9 @@
 // of `cleanupSolve`: heuristic threads of its own push solutions to its
 // queue, and the solving thread drains that queue into `trySolution` at
 // HiGHS's existing poll points.  `mip_heuristic_long_lived_threads` slots of
-// FJ, LocalMIP, ruin and recombine are such threads (#356).  With the option
-// off, or in a sub-MIP, nothing is allocated and every call here is a null
-// test.
+// FJ, LocalMIP, Scylla (#414), ruin and recombine are such threads (#356).
+// With the option off, or in a sub-MIP, nothing is allocated and every call
+// here is a null test.
 
 #include <memory>
 
