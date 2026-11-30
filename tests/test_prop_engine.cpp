@@ -3,9 +3,14 @@
 #include "prop_engine.h"
 #include "repair_walk.h"
 
+#include <algorithm>
 #include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
+#include <functional>
+#include <numeric>
+#include <random>
 #include <vector>
 
 // ===================================================================
@@ -694,6 +699,234 @@ TEST_CASE("PropEngine: a zero coefficient on an unbounded column leaves activity
     REQUIRE(eng.fix(1, 3.0));
     REQUIRE(eng.row_min_activity(0) == 3.0);
     REQUIRE(eng.row_max_activity(0) == 3.0);
+}
+
+// ===================================================================
+// The sorted row (#415): an upper-bounded row read as a prefix against its
+// maintained activity.  The reference is an engine on the same rows that
+// scans it in full.
+// ===================================================================
+namespace {
+// Random integer data: row 0 the sorted row (a cost row, negative entries
+// included), two more rows over a few columns each.  With `unbounded`, column
+// 1 has an infinite upper bound and column 2 an infinite lower one; the last
+// three are continuous.
+struct SortedRowModel {
+    static constexpr HighsInt kNcol = 9;
+    static constexpr HighsInt kNrow = 3;
+    std::vector<HighsInt> ar_start, ar_index;
+    std::vector<double> ar_value, col_lb, col_ub, row_lo, row_hi;
+    std::vector<HighsVarType> integrality;
+    CscMatrix csc;
+
+    SortedRowModel(std::mt19937& rng, double cut, bool unbounded) {
+        const auto draw = [&](int lo, int hi) {
+            return static_cast<double>(std::uniform_int_distribution<int>(lo, hi)(rng));
+        };
+        std::vector<double> cost(kNcol);
+        for (HighsInt j = 0; j < kNcol; ++j) {
+            cost[j] = draw(1, 6) * (draw(0, 1) == 0 ? -1.0 : 1.0);
+            col_lb.push_back(unbounded && j == 2 ? -kHighsInf : draw(-2, 0));
+            col_ub.push_back(unbounded && j == 1 ? kHighsInf : draw(1, 4));
+            integrality.push_back(j < kNcol - 3 ? HighsVarType::kInteger
+                                                : HighsVarType::kContinuous);
+        }
+        std::vector<HighsInt> order(kNcol);
+        std::iota(order.begin(), order.end(), 0);
+        std::ranges::stable_sort(order, std::greater<>{}, [&](HighsInt j) {
+            return std::abs(cost[j]) * (col_ub[j] - col_lb[j]);
+        });
+        ar_start = {0};
+        for (const HighsInt j : order) {
+            ar_index.push_back(j);
+            ar_value.push_back(cost[j]);
+        }
+        ar_start.push_back(static_cast<HighsInt>(ar_index.size()));
+        for (HighsInt i = 1; i < kNrow; ++i) {
+            for (HighsInt j = 0; j < kNcol; ++j) {
+                if (draw(0, 2) == 0) {
+                    ar_index.push_back(j);
+                    ar_value.push_back(draw(0, 1) == 0 ? -1.0 : 2.0);
+                }
+            }
+            ar_start.push_back(static_cast<HighsInt>(ar_index.size()));
+        }
+        row_lo = {-kHighsInf, -kHighsInf, -kHighsInf};
+        row_hi = {cut, draw(2, 12), draw(2, 12)};
+        csc = build_csc(kNcol, kNrow, ar_start, ar_index, ar_value);
+    }
+
+    PropEngine engine(bool sorted) {
+        PropEngine e(kNcol, kNrow, ar_start.data(), ar_index.data(), ar_value.data(), csc,
+                     col_lb.data(), col_ub.data(), row_lo.data(), row_hi.data(), integrality.data(),
+                     1e-6);
+        e.set_sorted_row(sorted ? 0 : -1);
+        e.init_activities();
+        return e;
+    }
+
+    // Row 0's minimum activity from the domains, as the full scan adds it up.
+    [[nodiscard]] double min_activity(const PropEngine& e) const {
+        double sum = 0.0;
+        for (HighsInt k = ar_start[0]; k < ar_start[1]; ++k) {
+            const VarState& v = e.var(ar_index[k]);
+            const double a = ar_value[k];
+            if (v.fixed) {
+                sum += a * v.val;
+            } else {
+                sum += a > 0 ? a * v.lb : a * v.ub;
+            }
+        }
+        return sum;
+    }
+};
+
+struct Marks {
+    HighsInt vs, sol, act;
+};
+Marks marks_of(const PropEngine& e) {
+    return {e.vs_mark(), e.sol_mark(), e.act_mark()};
+}
+}  // namespace
+
+TEST_CASE("PropEngine: a sorted row deduces what the full scan deduces", "[prop-engine][sorted]") {
+    std::mt19937 rng(415);
+    int fixpoints = 0;
+    int refuted = 0;
+    int only_sorted_refutes = 0;
+    int tightened = 0;
+    for (int round = 0; round < 400; ++round) {
+        const auto draw = [&](int lo, int hi) {
+            return std::uniform_int_distribution<int>(lo, hi)(rng);
+        };
+        // Odd rounds have infinite bounds, so the row's minimum is mostly
+        // infinite there; even ones are where the prefix does its work.
+        const bool unbounded = round % 2 == 1;
+        SortedRowModel m(rng, /*cut=*/draw(-20, 30), unbounded);
+        // A finite minimum puts the cut just above it, where it binds.
+        const double root_min = m.min_activity(m.engine(false));
+        if (std::isfinite(root_min)) {
+            m.row_hi[0] = root_min + draw(0, 40);
+        }
+        PropEngine sorted = m.engine(true);
+        PropEngine full = m.engine(false);
+        INFO("round " << round);
+        for (int step = 0; step < 12; ++step) {
+            const Marks ms = marks_of(sorted);
+            const Marks mf = marks_of(full);
+            const HighsInt j = draw(0, SortedRowModel::kNcol - 1);
+            const VarState v = sorted.var(j);
+            bool applied = false;
+            if (draw(0, 3) == 0) {
+                const double delta = draw(0, 1) == 0 ? -1.0 : 1.0;
+                applied = sorted.shift_domain(j, delta);
+                REQUIRE(full.shift_domain(j, delta) == applied);
+            } else if (!v.fixed) {
+                const double lo = std::max(v.lb, -3.0);
+                const double hi = std::min(v.ub, 5.0);
+                if (lo > hi) {
+                    continue;
+                }
+                const double value = std::floor(lo) + draw(0, static_cast<int>(hi - lo));
+                applied = sorted.fix(j, value);
+                REQUIRE(full.fix(j, value) == applied);
+            }
+            if (!applied) {
+                continue;
+            }
+            const PropResult rs = sorted.propagate(j);
+            const PropResult rf = full.propagate(j);
+            REQUIRE(rs != PropResult::kBudgetExhausted);
+            REQUIRE(rf != PropResult::kBudgetExhausted);
+            if (rf == PropResult::kInfeasible) {
+                REQUIRE(rs == PropResult::kInfeasible);
+            }
+            if (rs == PropResult::kInfeasible) {
+                ++refuted;
+                if (rf != PropResult::kInfeasible) {
+                    ++only_sorted_refutes;
+                    CHECK(m.min_activity(sorted) > m.row_hi[0] + sorted.feastol());
+                }
+                sorted.backtrack_to(ms.vs, ms.sol, ms.act);
+                full.backtrack_to(mf.vs, mf.sol, mf.act);
+            } else {
+                ++fixpoints;
+            }
+            // The domains agree, fixpoint or restored, and the maintained
+            // minimum is the domains' own.
+            for (HighsInt k = 0; k < SortedRowModel::kNcol; ++k) {
+                INFO("column " << k << " after step " << step);
+                const VarState& a = sorted.var(k);
+                const VarState& b = full.var(k);
+                CHECK(a.fixed == b.fixed);
+                CHECK((a.lb == b.lb || a.lb == Catch::Approx(b.lb).margin(1e-5)));
+                CHECK((a.ub == b.ub || a.ub == Catch::Approx(b.ub).margin(1e-5)));
+                if (a.fixed) {
+                    CHECK(a.val == Catch::Approx(b.val).margin(1e-5));
+                }
+                tightened += a.lb > m.col_lb[k] || a.ub < m.col_ub[k] ? 1 : 0;
+            }
+            const double fresh = m.min_activity(sorted);
+            if (std::isfinite(fresh)) {
+                CHECK(sorted.row_min_activity(0) == Catch::Approx(fresh).margin(1e-5));
+            }
+        }
+    }
+    // The sequences reached every outcome, and tightened something.
+    CHECK(fixpoints > 100);
+    CHECK(refuted > 50);
+    CHECK(tightened > 1000);
+    CHECK(only_sorted_refutes < refuted);
+}
+
+TEST_CASE("PropEngine: a fixing on a long sorted row reads a short prefix",
+          "[prop-engine][sorted]") {
+    // 2000 binaries at cost 1, the first three at 50: only those can matter
+    // while the slack is 99 or less.  Slack 60 at the start.
+    constexpr HighsInt kNcol = 2000;
+    std::vector<HighsInt> ar_start = {0, kNcol};
+    std::vector<HighsInt> ar_index(kNcol);
+    std::iota(ar_index.begin(), ar_index.end(), 0);
+    std::vector<double> ar_value(kNcol, 1.0);
+    std::fill_n(ar_value.begin(), 3, 50.0);
+    const std::vector<double> col_lb(kNcol, 0.0);
+    const std::vector<double> col_ub(kNcol, 1.0);
+    const std::vector<HighsVarType> integrality(kNcol, HighsVarType::kInteger);
+    const std::array<double, 1> row_lo = {-kHighsInf};
+    const std::array<double, 1> row_hi = {60.0};
+    const CscMatrix csc = build_csc(kNcol, 1, ar_start, ar_index, ar_value);
+    const auto run = [&](bool sorted) {
+        PropEngine e(kNcol, 1, ar_start.data(), ar_index.data(), ar_value.data(), csc,
+                     col_lb.data(), col_ub.data(), row_lo.data(), row_hi.data(), integrality.data(),
+                     1e-6);
+        e.set_sorted_row(sorted ? 0 : -1);
+        e.init_activities();
+        // Costs 1: slack 59, so a 50 stays free and the prefix is its three
+        // entries plus the one that ends it.
+        REQUIRE(e.fix(5, 1.0));
+        REQUIRE(e.propagate(5) == PropResult::kFixpoint);
+        return e.effort();
+    };
+    CHECK(run(false) >= static_cast<size_t>(kNcol));
+    CHECK(run(true) == 2);
+
+    // Slack 49 after a 1 and a 50 would leave them too dear: the row then
+    // reads its prefix and fixes the two others at zero.
+    const auto tight = [&] {
+        PropEngine e(kNcol, 1, ar_start.data(), ar_index.data(), ar_value.data(), csc,
+                     col_lb.data(), col_ub.data(), row_lo.data(), row_hi.data(), integrality.data(),
+                     1e-6);
+        e.set_sorted_row(0);
+        e.init_activities();
+        REQUIRE(e.fix(0, 1.0));
+        REQUIRE(e.propagate(0) == PropResult::kFixpoint);
+        CHECK(e.var(1).fixed);
+        CHECK(e.var(2).fixed);
+        CHECK(e.var(1).val == 0.0);
+        CHECK_FALSE(e.var(3).fixed);
+        return e.effort();
+    };
+    CHECK(tight() <= 20);
 }
 
 // ===================================================================

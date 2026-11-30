@@ -444,8 +444,11 @@ PropResult PropEngine::propagate(HighsInt fixed_var) {
     size_t next_deadline_poll = deadline_.timer != nullptr ? kPropagateDeadlinePollWork
                                                            : std::numeric_limits<size_t>::max();
 
-    // Abandon the fixpoint where it stands, booking what it spent.  Shared
-    // by the two truncating exits -- #127's work budget and #151's
+    const HighsInt sorted_row = activities_initialized() ? sorted_row_ : -1;
+
+    // Abandon the fixpoint where it stands, booking what it spent.  The
+    // sorted row's refutation below takes the same steps.  Shared by the two
+    // truncating exits -- #127's work budget and #151's
     // deadline -- because the soundness argument is identical for both:
     // row `i` was only *counted*, never processed (Pass 1/2 below never ran
     // for it), so no bound was tightened, no undo entry pushed, and no
@@ -471,7 +474,8 @@ PropResult PropEngine::propagate(HighsInt fixed_var) {
         in_wl[i] = 0;
         const HighsInt kbeg = ar_start[i];
         const HighsInt kend = ar_start[i + 1];
-        prop_work += static_cast<size_t>(kend - kbeg);
+        const bool sorted = i == sorted_row;
+        prop_work += sorted ? size_t{1} : static_cast<size_t>(kend - kbeg);
         if (prop_work > prop_budget) {
             return truncate(PropResult::kBudgetExhausted);
         }
@@ -498,27 +502,42 @@ PropResult PropEngine::propagate(HighsInt fixed_var) {
         double min_act = 0.0;
         double max_act = 0.0;
         HighsInt num_unfixed = 0;
+        double sorted_slack = 0.0;
 
-        for (HighsInt k = kbeg; k < kend; ++k) {
-            const HighsInt j = ar_index[k];
-            const double a = ar_value[k];
-            const VarState& vj = vs_data[j];
-            if (vj.fixed) {
-                fixed_sum += a * vj.val;
-            } else {
-                ++num_unfixed;
-                if (a > 0) {
-                    min_act += a * vj.lb;
-                    max_act += a * vj.ub;
+        if (sorted) {
+            // The maintained minimum, fixed columns included, stands in for
+            // Pass 1's `fixed_sum + min_act`; an infinite one tightens
+            // nothing, as in the full scan.
+            if (min_ninf_[i] > 0) {
+                continue;
+            }
+            min_act = min_activity_[i];
+            sorted_slack = row_hi_[i] - min_act;
+            if (sorted_slack < -feastol) {
+                return truncate(PropResult::kInfeasible);
+            }
+        } else {
+            for (HighsInt k = kbeg; k < kend; ++k) {
+                const HighsInt j = ar_index[k];
+                const double a = ar_value[k];
+                const VarState& vj = vs_data[j];
+                if (vj.fixed) {
+                    fixed_sum += a * vj.val;
                 } else {
-                    min_act += a * vj.ub;
-                    max_act += a * vj.lb;
+                    ++num_unfixed;
+                    if (a > 0) {
+                        min_act += a * vj.lb;
+                        max_act += a * vj.ub;
+                    } else {
+                        min_act += a * vj.ub;
+                        max_act += a * vj.lb;
+                    }
                 }
             }
-        }
 
-        if (num_unfixed == 0) {
-            continue;
+            if (num_unfixed == 0) {
+                continue;
+            }
         }
 
         const bool has_upper = row_hi_[i] < kHighsInf;
@@ -532,6 +551,12 @@ PropResult PropEngine::propagate(HighsInt fixed_var) {
         for (HighsInt k = kbeg; k < kend; ++k) {
             const HighsInt j = ar_index[k];
             VarState& vj = vs_data[j];
+            if (sorted) {
+                ++prop_work;
+                if (std::abs(ar_value[k]) * (col_ub[j] - col_lb[j]) <= sorted_slack) {
+                    break;
+                }
+            }
             if (vj.fixed) {
                 continue;
             }

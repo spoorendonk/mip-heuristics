@@ -208,6 +208,12 @@ struct FprConfig {
     // Track best total violation during walk and restore at end (paper: yes).
     bool repair_track_best = true;
 
+    // The row the propagation reads as a sorted prefix, or -1 (#415): an
+    // upper-bounded row of the view, sorted as `PropEngine::set_sorted_row`
+    // asks.  Ignored under `kRepairSearch`, whose backtracks restore no
+    // activities.
+    HighsInt sorted_row = -1;
+
     // Optional per-worker scratch buffers.  When non-null, fpr_attempt reuses
     // these vectors instead of allocating locals — the intended hot-path use
     // (FPR/FPR_LP/Scylla workers).  When null, local vectors are

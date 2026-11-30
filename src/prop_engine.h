@@ -276,6 +276,17 @@ public:
     void set_deadline(const Deadline& d) { deadline_ = d; }
     [[nodiscard]] const Deadline& deadline() const { return deadline_; }
 
+    // Name the one row `propagate()` reads as a sorted prefix (#415; -1: none).
+    // It has only an upper bound, and its entries are in descending
+    // `|a_j| * (col_ub_j - col_lb_j)`.  With activities initialized, the row's
+    // slack comes from `row_min_activity`, and the entries are read in order
+    // until that weight is within the slack, past which no domain inside the
+    // structural bounds can be tightened; the charge is 1 plus the entries
+    // read.  It deduces what the full scan does, and also refutes a row whose
+    // columns are all fixed.  The caller's backtracks must pass an activity
+    // mark, and the row stays set across `reset()`.
+    void set_sorted_row(HighsInt row) { sorted_row_ = row; }
+
     // Accumulated propagation effort (coefficient accesses).
     [[nodiscard]] size_t effort() const { return prop_work_; }
     void add_effort(size_t e) { prop_work_ += e; }
@@ -335,6 +346,9 @@ private:
 
     // Null (no finite limit) until `set_deadline` arms it.
     Deadline deadline_;
+
+    // `set_sorted_row`'s row, or -1.
+    HighsInt sorted_row_ = -1;
 
     // Per-row min/max activities (empty until init_activities() is called).
     // Each is kept as a finite sum plus a count of infinite contributions

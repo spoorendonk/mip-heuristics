@@ -86,7 +86,8 @@ inline constexpr int kNumFprConfigs = static_cast<int>(std::size(kFprConfigs));
 // rows plus `col_cost . x <= level` over the columns with a cost, the row
 // `ContestedPdlp` appends to its LP, row-wise and column-wise, with the row's
 // locks counted (a cost above zero is an uplock, one below a downlock, as for
-// any row with only an upper bound).  The row is free here; a worker rounds on
+// any row with only an upper bound) and its row-wise entries in the order
+// `PropEngine::set_sorted_row` asks for.  The row is free here; a worker rounds on
 // a copy of `view` whose `row_upper` is its own, the last entry at the round's
 // level (`ScyllaWorker::round_x_bar`).  Built once per setup on the dispatching
 // thread and read-only after.  `view` is for the rounding only: it names no

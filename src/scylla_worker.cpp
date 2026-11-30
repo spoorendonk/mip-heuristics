@@ -15,6 +15,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -53,10 +55,16 @@ ObjectiveCutRows::ObjectiveCutRows(const ProblemView& problem) : view(problem) {
     for (HighsInt j = 0; j < ncol; ++j) {
         if (cost[j] != 0.0) {
             s.ar_index.push_back(j);
-            s.ar_value.push_back(cost[j]);
             ++(cost[j] > 0.0 ? s.uplocks : s.downlocks)[j];
         }
     }
+    // The order `PropEngine::set_sorted_row` asks for.
+    const auto weight = [&](HighsInt j) {
+        return std::abs(cost[j]) * ((*problem.col_upper)[j] - (*problem.col_lower)[j]);
+    };
+    std::ranges::stable_sort(s.ar_index.begin() + nnz, s.ar_index.end(), std::greater<>{}, weight);
+    std::ranges::transform(s.ar_index.begin() + nnz, s.ar_index.end(),
+                           std::back_inserter(s.ar_value), [&](HighsInt j) { return cost[j]; });
     s.ar_start.push_back(static_cast<HighsInt>(s.ar_index.size()));
     s.csc = build_csc(ncol, nrow + 1, s.ar_start, s.ar_index, s.ar_value);
     s.row_lower.assign(problem.row_lower->begin(), problem.row_lower->begin() + nrow);
@@ -529,6 +537,7 @@ HeuristicResult ScyllaWorker::round_x_bar(const std::vector<double>& x_bar, size
     if (cut_level_ < kHighsInf && !cut_row_upper_.empty()) {
         cut_row_upper_.back() = cut_level_ - problem_.feastol;
         view = &cut_view_;
+        cfg.sorted_row = cut_view_.nrow - 1;
     }
     return fpr_attempt(*view, exec_.deadline, cfg, rng_, 0);
 }

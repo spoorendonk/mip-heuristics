@@ -260,6 +260,8 @@ void fpr_attempt_begin(FprAttemptState& state, const ProblemView& problem, const
     // back to the paper, which the standards rank above naming.
     // NOLINTNEXTLINE(readability-identifier-naming)
     PropEngine& E = acquire_engine(scratch, c, csc, deadline);
+    const HighsInt sorted_row = cfg.mode == FrameworkMode::kRepairSearch ? -1 : cfg.sorted_row;
+    E.set_sorted_row(sorted_row);
 
     // No E.sol(j) seeding here (issue #122): a prior block wrote a
     // deterministic-or-random starting solution into every column before
@@ -282,8 +284,9 @@ void fpr_attempt_begin(FprAttemptState& state, const ProblemView& problem, const
         std::shuffle(var_order.begin(), var_order.begin() + shuffle_len, rng);
     }
 
-    // Row activities are needed by two independent consumers, and either
-    // one alone arms them: `val_loosedyn`'s dynamic lock counts, and --
+    // Row activities are needed by three independent consumers, and any
+    // one alone arms them: the sorted row (#415), `val_loosedyn`'s dynamic
+    // lock counts, and --
     // since #124 -- `repair_walk`, whose whole violation measure *is* the
     // activity range (paper Sect. 5: "the very same quantities are needed
     // for constraint propagation as well, a fact that is exploited by our
@@ -293,7 +296,8 @@ void fpr_attempt_begin(FprAttemptState& state, const ProblemView& problem, const
     // exactly the values it did before -- it only pays for the O(nnz)
     // initialization and the incremental `update_activities` on each
     // fix/tighten.
-    if (cfg.strategy->val_strategy == ValStrategy::kLoosedyn || mode_repairs(cfg.mode)) {
+    if (sorted_row >= 0 || cfg.strategy->val_strategy == ValStrategy::kLoosedyn ||
+        mode_repairs(cfg.mode)) {
         E.init_activities();
     }
 
