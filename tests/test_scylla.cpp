@@ -432,6 +432,8 @@ public:
     // Set, `*stop_on` is raised as solve number `stop_after` begins.
     std::atomic<bool>* stop_on = nullptr;
     size_t stop_after = 0;
+    // Nonzero, the iterations every solve reports, and so is charged for.
+    HighsInt report_iters = 0;
 
 protected:
     SolveResult solve_locked(const std::vector<double>& modified_cost,
@@ -442,8 +444,13 @@ protected:
         if (stop_on != nullptr && calls.size() == stop_after) {
             stop_on->store(true);
         }
-        return ContestedPdlp::solve_locked(modified_cost, warm_start_col_value, warm_start_row_dual,
-                                           warm_start_valid, epsilon, time_limit, rows);
+        SolveResult result =
+            ContestedPdlp::solve_locked(modified_cost, warm_start_col_value, warm_start_row_dual,
+                                        warm_start_valid, epsilon, time_limit, rows);
+        if (report_iters > 0) {
+            result.pdlp_iters = report_iters;
+        }
+        return result;
     }
 };
 
@@ -708,6 +715,48 @@ TEST_CASE("Scylla run_until_stopped: the source's point is the first projection'
                                  *problem.col_upper, pump::kAlpha, /*cost_scale=*/1.0, 2, expected);
     CAPTURE(point, pdlp.calls[1].modified_cost);
     CHECK(pdlp.calls[1].modified_cost == expected);
+}
+
+// At the smallest budget, every solve at its cap and a source that always
+// has a point, a worker still lives to round (#414): were its patience
+// shorter, each would be rebuilt from the source before it rounds, and only
+// the plain cost and the one pulled toward that point would ever be solved.
+TEST_CASE("Scylla run_until_stopped: a worker rounds before its patience retires it (#414)",
+          "[heuristic][scylla][until_stopped]") {
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    auto mipsolver = bare_mipsolver_on_parity(highs, cb);
+
+    CscMatrix csc;
+    const ProblemView problem = make_problem(*mipsolver, csc);
+    scylla::Setup setup;
+    RecordingPdlp& pdlp = recording_parity_setup(*mipsolver, setup);
+    pdlp.report_iters = kMinPdlpIterCap;
+    std::atomic<bool> stop{false};
+    pdlp.stop_on = &stop;
+    pdlp.stop_after = 8;
+    const ExecutionContext exec = stoppable_exec(*mipsolver, stop);
+    const RestartSource source = [](Rng& /*rng*/, std::vector<double>& out) {
+        out = {1.0, 0.0};
+        return true;
+    };
+
+    core_test::BestSink sink(*problem.integrality, 0);
+    const HeuristicBudget budget = scylla::until_stopped_rounding_budget(
+        make_until_stopped_budget(/*attempt_cap=*/1, /*patience=*/1), pdlp.nnz_lp());
+    static_cast<void>(
+        scylla::run_until_stopped(setup, problem, budget, exec, /*worker=*/0, source, sink));
+
+    REQUIRE(pdlp.calls.size() == 8);
+    std::vector<std::vector<double>> costs;
+    for (const RecordingPdlp::Call& call : pdlp.calls) {
+        if (!std::ranges::contains(costs, call.modified_cost)) {
+            costs.push_back(call.modified_cost);
+        }
+    }
+    CHECK(costs.size() > 2);
 }
 
 TEST_CASE("Scylla run_until_stopped: a stop inside an attempt ends it at the next round (#411)",

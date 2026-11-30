@@ -768,23 +768,33 @@ TEST_CASE("long-lived slots: dealt round-robin in chain order, FJ first", "[long
 }
 
 // A PDLP solve at its cap leaves an attempt room for the rounding, at any
-// effort: the cap's floor alone would fill an attempt below about effort 1.
+// effort, and a worker's patience outlasts the attempt its start point takes.
+// The LP is larger than the model, as with aux columns or the cut row.
 TEST_CASE("long-lived pump: a capped solve leaves the attempt room to round", "[long-lived]") {
     constexpr size_t kNnz = 100;
+    constexpr size_t kNnzLp = 260;
     for (const double effort : {1e-3, 0.05, 0.5, 1.0, kScyllaMeasuredEffort}) {
-        INFO("effort = " << effort);
-        Highs h;
-        h.setOptionValue("output_flag", false);
-        select_heuristics(h, "scylla");
-        enable_scylla(h, effort);
-        require_option(h, "mip_heuristic_long_lived", true);
-        require_option(h, "mip_heuristic_long_lived_threads", 1);
-        const auto specs = heuristics::long_lived_slot_specs(h.getOptions(), kNnz);
-        REQUIRE(specs.size() == 1);
-        const size_t attempt = specs.front().budget.attempt_cap;
-        const auto solve =
-            static_cast<size_t>(scylla::until_stopped_pdlp_iter_cap(attempt, kNnz)) * kNnz;
-        CHECK(2 * solve <= attempt);
+        for (const double patience : {0.0, 0.01, 1.0}) {
+            INFO("effort = " << effort << ", patience = " << patience);
+            Highs h;
+            h.setOptionValue("output_flag", false);
+            select_heuristics(h, "scylla");
+            enable_scylla(h, effort);
+            require_option(h, "mip_heuristic_scylla_patience", patience);
+            require_option(h, "mip_heuristic_long_lived", true);
+            require_option(h, "mip_heuristic_long_lived_threads", 1);
+            const auto specs = heuristics::long_lived_slot_specs(h.getOptions(), kNnz);
+            REQUIRE(specs.size() == 1);
+            const HeuristicBudget& spec = specs.front().budget;
+            const HeuristicBudget budget = scylla::until_stopped_rounding_budget(spec, kNnzLp);
+            // `ContestedPdlp` scales the cap to the LP and floors it again.
+            const auto cap = scylla::until_stopped_pdlp_iter_cap(spec.attempt_cap, kNnz);
+            const size_t iters = std::max(static_cast<size_t>(cap) * kNnz / kNnzLp,
+                                          static_cast<size_t>(kMinPdlpIterCap));
+            CHECK(2 * iters * kNnzLp <= budget.attempt_cap);
+            CHECK(budget.worker_stale >= 2 * budget.attempt_cap);
+            CHECK((budget.worker_stale == std::numeric_limits<size_t>::max()) == (patience == 0.0));
+        }
     }
 }
 
@@ -1295,6 +1305,24 @@ TEST_CASE("long-lived pump: the slots run to the time limit and stop on it", "[l
     REQUIRE(specs.size() == 2);
     CHECK(std::stoll(field(setups.front(), "pdlp_iter_cap")) ==
           scylla::until_stopped_pdlp_iter_cap(specs.front().budget.attempt_cap, nnz));
+}
+
+// The owner sizes a pump's attempt from its LP, aux columns and rows
+// included: flugpl has general integers.
+TEST_CASE("long-lived pump: the aux LP's nonzeros size the attempt", "[long-lived]") {
+    const OwnerSolve solve = solve_with_owner("flugpl.mps", [](Highs& h) {
+        pump_slots_on(h, 1);
+        enable_scylla(h, 1e-3);
+        require_option(h, "mip_heuristic_scylla_cuopt_pump", true);
+    });
+    REQUIRE(solve.run_status == HighsStatus::kOk);
+    const auto setups = pump_setup_lines(solve.lines);
+    REQUIRE_FALSE(setups.empty());
+    const size_t nnz = std::stoull(field(setups.front(), "nnz"));
+    const size_t nnz_lp = std::stoull(field(setups.front(), "nnz_lp"));
+    CHECK(nnz_lp > nnz);
+    CHECK(std::stoull(field(setups.front(), "attempt_cap")) ==
+          2 * static_cast<size_t>(kMinPdlpIterCap) * nnz_lp);
 }
 
 TEST_CASE("long-lived pump: a restart rebuilds the setup over the new model", "[long-lived]") {

@@ -66,7 +66,8 @@ struct LongLivedSlotSpec {
 // `mip_heuristic_run_feasibility_jump`, and the pump is left out under
 // `long_lived_pump_withheld`).  Slot `i` of a heuristic is its worker `i`,
 // for its seed.  Each gets one chain worker's attempt cap and patience at one
-// worker, and no other ceiling.  Empty when `mip_heuristic_long_lived` is
+// worker, and no other ceiling; `start_slots` raises a pump's to what its
+// PDLP needs to reach a rounding.  Empty when `mip_heuristic_long_lived` is
 // off, the thread count is 0 or none of the five runs.  Defined beside the
 // chain table (mode_dispatch.cpp).
 [[nodiscard]] std::vector<LongLivedSlotSpec> long_lived_slot_specs(const HighsOptions& options,
@@ -250,8 +251,9 @@ public:
     // belongs to the epoch it is built in.  The pump slots (#414) start
     // last, once their `scylla::Setup` is built here (the LP copies and the
     // variable orders, which only the solving thread may build); it goes
-    // with the slots, so a restart builds it again over the new model.  A
-    // setup that is not built (the deadline, or a model with no column, row
+    // with the slots, so a restart builds it again over the new model, and
+    // its LP sizes their budgets (`scylla::until_stopped_rounding_budget`).
+    // A setup that is not built (the deadline, or a model with no column, row
     // or nonzero) leaves them out, with a dev-verbose `[LongLivedPump]`
     // line.  Does nothing when `specs` is empty, the owner is stopped (until
     // `resume`), the slots already run, or the deadline has passed.  Solving
@@ -370,9 +372,10 @@ private:
     void join_threads();
     // Start the thread of the slot just appended to `slots_`.
     void launch(Slot& slot);
-    // Build `pump_setup_` for `pumps`, all of one budget.  False, with the
-    // reason logged, when there is none to run on.
-    [[nodiscard]] bool build_pump_setup(const std::vector<const LongLivedSlotSpec*>& pumps);
+    // Build `pump_setup_` for `pumps`, all of one budget, and raise their
+    // budgets to it.  False, with the reason logged, when there is none to
+    // run on.
+    [[nodiscard]] bool build_pump_setup(std::span<LongLivedSlotSpec> pumps);
     // The pump slots' objective-cut record, dev-verbose.  Slots joined.
     void log_pump() const;
     // The slots' view, built over the current model if it is not yet.

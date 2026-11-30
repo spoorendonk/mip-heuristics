@@ -1,6 +1,5 @@
 #include "mode_dispatch.h"
 
-#include "contested_pdlp.h"
 #include "effort_ledger.h"
 #include "fj.h"
 #include "fj_race.h"
@@ -470,14 +469,7 @@ std::vector<LongLivedSlotSpec> long_lived_slot_specs(const HighsOptions& options
         const size_t total = heuristic_effort_budget(nnz, options.*h.effort);
         const HeuristicBudget chain =
             make_budget(total, 1, patience_threshold(nnz, options.*h.patience, total));
-        size_t attempt_cap = chain.attempt_cap;
-        if (h.until_stopped == nullptr) {
-            // Room for two capped PDLP solves: below about effort 1 the cap's
-            // floor (`until_stopped_pdlp_iter_cap`) fills an attempt by
-            // itself, and no round would reach the rounding.
-            attempt_cap = std::max(attempt_cap, 2 * static_cast<size_t>(kMinPdlpIterCap) * nnz);
-        }
-        HeuristicBudget budget = make_until_stopped_budget(attempt_cap, chain.worker_stale);
+        HeuristicBudget budget = make_until_stopped_budget(chain.attempt_cap, chain.worker_stale);
         apply_slot_options(options, h, budget);
         specs.push_back({.name = h.name,
                          .source = h.source_tag,

@@ -59,6 +59,15 @@ struct Setup {
 // limit; nothing caps the run.
 [[nodiscard]] HighsInt until_stopped_pdlp_iter_cap(size_t attempt_cap, size_t nnz);
 
+// `budget` with the room a slot needs to round (#414), on a setup whose LP
+// has `nnz_lp` nonzeros, aux and cut rows included, as each iteration is
+// charged: an attempt of at least two PDLP solves at `kMinPdlpIterCap`,
+// one of which alone would fill an attempt below about effort 1, and a
+// worker patience of at least two attempts, since a start point stands in for a worker's first
+// rounding and its second solve fills that attempt, so it first rounds in
+// the next.  An unbounded patience stays unbounded.
+[[nodiscard]] HeuristicBudget until_stopped_rounding_budget(HeuristicBudget budget, size_t nnz_lp);
+
 // The runner contract's `run_until_stopped` (heuristic_context.h), with the
 // solving thread's `setup` in front.  `UntilStopped` is a plain function
 // pointer, so a caller holding a `Setup` calls this in its place, and

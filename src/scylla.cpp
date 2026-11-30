@@ -217,6 +217,13 @@ HighsInt until_stopped_pdlp_iter_cap(size_t attempt_cap, size_t nnz) {
     return iter_cap_for(attempt_cap / 2, nnz);
 }
 
+HeuristicBudget until_stopped_rounding_budget(HeuristicBudget budget, size_t nnz_lp) {
+    budget.attempt_cap =
+        std::max(budget.attempt_cap, 2 * static_cast<size_t>(kMinPdlpIterCap) * nnz_lp);
+    budget.worker_stale = std::max(budget.worker_stale, 2 * budget.attempt_cap);
+    return budget;
+}
+
 size_t run_until_stopped(const Setup& setup, const ProblemView& problem,
                          const HeuristicBudget& budget, const ExecutionContext& exec, int worker,
                          const RestartSource& source, SolutionSink& sink) {

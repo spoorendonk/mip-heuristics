@@ -274,17 +274,17 @@ size_t LongLivedOwner::start_slots(std::span<const LongLivedSlotSpec> specs) {
     };
     // The pumps last: their setup is this thread's and unbounded in wall
     // time, and the others need not wait for it.
-    std::vector<const LongLivedSlotSpec*> pumps;
+    std::vector<LongLivedSlotSpec> pumps;
     for (const LongLivedSlotSpec& spec : specs) {
         if (spec.run != nullptr) {
             add(spec);
         } else {
-            pumps.push_back(&spec);
+            pumps.push_back(spec);
         }
     }
     if (!pumps.empty() && build_pump_setup(pumps)) {
-        for (const LongLivedSlotSpec* spec : pumps) {
-            add(*spec);
+        for (const LongLivedSlotSpec& spec : pumps) {
+            add(spec);
         }
     }
     return slots_.size();
@@ -316,7 +316,7 @@ void LongLivedOwner::launch(Slot& slot) {
     });
 }
 
-bool LongLivedOwner::build_pump_setup(const std::vector<const LongLivedSlotSpec*>& pumps) {
+bool LongLivedOwner::build_pump_setup(std::span<LongLivedSlotSpec> pumps) {
     const ProblemView& problem = view();
     // One LP copy a slot, as `mip_heuristic_scylla_pdlp_per_worker` (#410);
     // a GPU PDLP build shares one, as there, to keep one solve on the device.
@@ -333,7 +333,7 @@ bool LongLivedOwner::build_pump_setup(const std::vector<const LongLivedSlotSpec*
         .terminator = {},
         .stop = &stop_};
     const HighsInt pdlp_iter_cap =
-        scylla::until_stopped_pdlp_iter_cap(pumps.front()->budget.attempt_cap, problem.nnz);
+        scylla::until_stopped_pdlp_iter_cap(pumps.front().budget.attempt_cap, problem.nnz);
     auto built = scylla::build_setup(mipsolver_, problem, exec, pdlp_iter_cap, num_pdlps);
     if (!built) {
         highsLogDev(mipsolver_.options_mip_->log_options, HighsLogType::kVerbose,
@@ -342,9 +342,15 @@ bool LongLivedOwner::build_pump_setup(const std::vector<const LongLivedSlotSpec*
         return false;
     }
     pump_setup_ = std::make_unique<scylla::Setup>(std::move(*built));
+    const size_t nnz_lp = pump_setup_->pdlps.front()->nnz_lp();
+    for (LongLivedSlotSpec& spec : pumps) {
+        spec.budget = scylla::until_stopped_rounding_budget(spec.budget, nnz_lp);
+    }
     highsLogDev(mipsolver_.options_mip_->log_options, HighsLogType::kVerbose,
-                "[LongLivedPump] epoch=%d slots=%zu pdlps=%d pdlp_iter_cap=%d nnz=%zu\n",
-                pool_epoch_, pumps.size(), num_pdlps, static_cast<int>(pdlp_iter_cap), problem.nnz);
+                "[LongLivedPump] epoch=%d slots=%zu pdlps=%d pdlp_iter_cap=%d nnz=%zu nnz_lp=%zu "
+                "attempt_cap=%zu\n",
+                pool_epoch_, pumps.size(), num_pdlps, static_cast<int>(pdlp_iter_cap), problem.nnz,
+                nnz_lp, pumps.front().budget.attempt_cap);
     return true;
 }
 

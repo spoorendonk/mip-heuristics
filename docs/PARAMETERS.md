@@ -1238,7 +1238,9 @@ Three things to carry forward.
   caller-derived cap can never starve a solve into returning nothing
   useful. Scylla's two cap derivations floor at it too:
   `compute_pdlp_iter_cap` (the chain's) and `until_stopped_pdlp_iter_cap`
-  (a `run_until_stopped` slot's, half an attempt's worth of iterations, #411). It interacts with `kMaxPdlpStalls`: a solve that returns zero
+  (a `run_until_stopped` slot's, half an attempt's worth of iterations, #411).
+  A pump slot's attempt holds at least two solves at this floor, charged at
+  the LP's nonzeros, and its patience two such attempts (`until_stopped_rounding_budget`, #414). It interacts with `kMaxPdlpStalls`: a solve that returns zero
   PDLP iterations three times in a row retires the chain, and this floor is
   what keeps a small derived cap from manufacturing that retirement.
 - **Suggested range**: 50–500. Raising it makes a contended pump round
