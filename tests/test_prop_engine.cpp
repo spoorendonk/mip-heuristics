@@ -2,6 +2,7 @@
 #include "Highs.h"
 #include "prop_engine.h"
 #include "repair_walk.h"
+#include "rng.h"
 
 #include <algorithm>
 #include <array>
@@ -719,7 +720,7 @@ struct SortedRowModel {
     std::vector<HighsVarType> integrality;
     CscMatrix csc;
 
-    SortedRowModel(std::mt19937& rng, double cut, bool unbounded) {
+    SortedRowModel(Rng& rng, double cut, bool unbounded) {
         const auto draw = [&](int lo, int hi) {
             return static_cast<double>(std::uniform_int_distribution<int>(lo, hi)(rng));
         };
@@ -732,7 +733,7 @@ struct SortedRowModel {
                                                 : HighsVarType::kContinuous);
         }
         std::vector<HighsInt> order(kNcol);
-        std::iota(order.begin(), order.end(), 0);
+        std::ranges::iota(order, 0);
         std::ranges::stable_sort(order, std::greater<>{}, [&](HighsInt j) {
             return std::abs(cost[j]) * (col_ub[j] - col_lb[j]);
         });
@@ -790,7 +791,7 @@ Marks marks_of(const PropEngine& e) {
 }  // namespace
 
 TEST_CASE("PropEngine: a sorted row deduces what the full scan deduces", "[prop-engine][sorted]") {
-    std::mt19937 rng(415);
+    Rng rng(415);
     int fixpoints = 0;
     int refuted = 0;
     int only_sorted_refutes = 0;
@@ -881,12 +882,11 @@ TEST_CASE("PropEngine: a sorted row deduces what the full scan deduces", "[prop-
 
 TEST_CASE("PropEngine: a fixing on a long sorted row reads a short prefix",
           "[prop-engine][sorted]") {
-    // 2000 binaries at cost 1, the first three at 50: only those can matter
-    // while the slack is 99 or less.  Slack 60 at the start.
+    // 2000 binaries at cost 1, the first three at 50.  Slack 60 at the start.
     constexpr HighsInt kNcol = 2000;
     std::vector<HighsInt> ar_start = {0, kNcol};
     std::vector<HighsInt> ar_index(kNcol);
-    std::iota(ar_index.begin(), ar_index.end(), 0);
+    std::ranges::iota(ar_index, 0);
     std::vector<double> ar_value(kNcol, 1.0);
     std::fill_n(ar_value.begin(), 3, 50.0);
     const std::vector<double> col_lb(kNcol, 0.0);
@@ -901,8 +901,7 @@ TEST_CASE("PropEngine: a fixing on a long sorted row reads a short prefix",
                      1e-6);
         e.set_sorted_row(sorted ? 0 : -1);
         e.init_activities();
-        // Costs 1: slack 59, so a 50 stays free and the prefix is its three
-        // entries plus the one that ends it.
+        // Slack 59, so the first 50 ends the prefix: the pop and one entry.
         REQUIRE(e.fix(5, 1.0));
         REQUIRE(e.propagate(5) == PropResult::kFixpoint);
         return e.effort();
@@ -910,8 +909,8 @@ TEST_CASE("PropEngine: a fixing on a long sorted row reads a short prefix",
     CHECK(run(false) >= static_cast<size_t>(kNcol));
     CHECK(run(true) == 2);
 
-    // Slack 49 after a 1 and a 50 would leave them too dear: the row then
-    // reads its prefix and fixes the two others at zero.
+    // Slack 10 after a 50: the prefix is the three 50s and the entry that
+    // ends it, and the two others are fixed at zero.
     const auto tight = [&] {
         PropEngine e(kNcol, 1, ar_start.data(), ar_index.data(), ar_value.data(), csc,
                      col_lb.data(), col_ub.data(), row_lo.data(), row_hi.data(), integrality.data(),
@@ -927,6 +926,30 @@ TEST_CASE("PropEngine: a fixing on a long sorted row reads a short prefix",
         return e.effort();
     };
     CHECK(tight() <= 20);
+}
+
+TEST_CASE("PropEngine: a sorted row refutes itself once all its columns are fixed",
+          "[prop-engine][sorted]") {
+    // Two binaries at cost 1 under an upper bound of 1, both fixed at one.
+    const std::vector<HighsInt> ar_start = {0, 2};
+    const std::vector<HighsInt> ar_index = {0, 1};
+    const std::vector<double> ar_value = {1.0, 1.0};
+    const std::vector<double> col_lb = {0.0, 0.0};
+    const std::vector<double> col_ub = {1.0, 1.0};
+    const std::vector<HighsVarType> integrality(2, HighsVarType::kInteger);
+    const std::array<double, 1> row_lo = {-kHighsInf};
+    const std::array<double, 1> row_hi = {1.0};
+    const CscMatrix csc = build_csc(2, 1, ar_start, ar_index, ar_value);
+    for (const bool sorted : {false, true}) {
+        INFO("sorted " << sorted);
+        PropEngine e(2, 1, ar_start.data(), ar_index.data(), ar_value.data(), csc, col_lb.data(),
+                     col_ub.data(), row_lo.data(), row_hi.data(), integrality.data(), 1e-6);
+        e.set_sorted_row(sorted ? 0 : -1);
+        e.init_activities();
+        REQUIRE(e.fix(0, 1.0));
+        REQUIRE(e.fix(1, 1.0));
+        CHECK(e.propagate(1) == (sorted ? PropResult::kInfeasible : PropResult::kFixpoint));
+    }
 }
 
 // ===================================================================

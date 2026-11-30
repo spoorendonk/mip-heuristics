@@ -528,11 +528,11 @@ FprStepResult fpr_attempt_step(FprAttemptState& state, const ProblemView& proble
         //
         // Gated on `do_repair` rather than run unconditionally: in a
         // non-repairing mode `infeas` feeds only the backtrack decision,
-        // where propagation already supplies it, and the activity arrays
-        // this reads are armed for exactly the repairing modes.  Arming
-        // them in `dfs`/`repairsearch` too, to prune a fully-fixed
-        // violated row marginally sooner, is a cost with no repair to pay
-        // for it and is not this issue's business.
+        // where propagation already supplies it.  The activity arrays this
+        // reads are armed for the repairing modes, `kLoosedyn` and a sorted
+        // row (#415); arming them in every `dfs`/`repairsearch` too, to
+        // prune a fully-fixed violated row marginally sooner, is a cost with
+        // no repair to pay for it and is not this issue's business.
         if (!infeas && state.do_repair) {
             size_t apply_effort = 0;
             infeas = any_violated_row_in_column(E, node.var, apply_effort);
@@ -655,7 +655,8 @@ FprStepResult fpr_attempt_step(FprAttemptState& state, const ProblemView& proble
             // #124 and that the same re-check also covers: Phase 1's
             // batch fixings bypass `Apply` entirely, so a row they both
             // complete and violate is invisible to it and to propagation
-            // (which skips a row with no unfixed columns); and a repair's
+            // (which skips a row with no unfixed columns, the sorted row
+            // apart); and a repair's
             // collateral damage on rows no later column touches is never
             // re-reported.
             state.found_complete = true;

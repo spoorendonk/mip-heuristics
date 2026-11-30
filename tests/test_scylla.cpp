@@ -378,12 +378,9 @@ void build_parity_pump_mip(Highs& highs, double rhs, double cost) {
     highs.addRow(rhs, rhs, 2, idx.data(), val.data());
 }
 
-// Mirrors `build_bare_mipsolver` (test_common.h) minus the `readModel`:
-// no bundled instance is guaranteed to be integer-infeasible, and this
-// case needs one.
-std::unique_ptr<HighsMipSolver> bare_mipsolver_on_parity(Highs& highs, HighsCallback& cb,
-                                                         double rhs = 1.0, double cost = 0.0) {
-    build_parity_pump_mip(highs, rhs, cost);
+// Mirrors `build_bare_mipsolver` (test_common.h) minus the `readModel`, for
+// a model built in `highs`.
+std::unique_ptr<HighsMipSolver> bare_mipsolver_of(Highs& highs, HighsCallback& cb) {
     // `Highs::addRow` leaves the matrix row-wise; round-trip through
     // `passModel`, whose master overload calls `ensureColwise()`.
     REQUIRE(highs.passModel(highs.getLp()) == HighsStatus::kOk);
@@ -402,6 +399,14 @@ std::unique_ptr<HighsMipSolver> bare_mipsolver_on_parity(Highs& highs, HighsCall
         &mipsolver->mipdata_->getCutPool(), &mipsolver->mipdata_->getConflictPool(),
         &mipsolver->mipdata_->getPseudoCost());
     return mipsolver;
+}
+
+// No bundled instance is guaranteed to be integer-infeasible, and this case
+// needs one.
+std::unique_ptr<HighsMipSolver> bare_mipsolver_on_parity(Highs& highs, HighsCallback& cb,
+                                                         double rhs = 1.0, double cost = 0.0) {
+    build_parity_pump_mip(highs, rhs, cost);
+    return bare_mipsolver_of(highs, cb);
 }
 
 // Records what each PDLP solve was asked to solve, then delegates to the
@@ -1877,6 +1882,82 @@ TEST_CASE("Objective cut: the rounding's view carries the cut row", "[scylla][cu
             CHECK((*view.downlocks)[j] == (*problem.downlocks)[j] + (cost < 0 ? 1 : 0));
         }
     }
+}
+
+// The order `PropEngine::set_sorted_row` asks for, on unequal costs of both
+// signs: descending `|cost| * range`, each entry with its own column's cost.
+TEST_CASE("Objective cut: the cut row's entries are sorted by weight", "[scylla][cut]") {
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    auto mipsolver = build_bare_mipsolver(highs, cb, "flugpl.mps");
+    CscMatrix csc;
+    ProblemView problem = make_problem(*mipsolver, csc);
+    // Costs that rise with the column, so column order is not the sorted one.
+    std::vector<double> cost(static_cast<size_t>(problem.ncol));
+    for (HighsInt j = 0; j < problem.ncol; ++j) {
+        cost[j] = (j % 2 == 0 ? 1.0 : -1.0) * (1.0 + j);
+    }
+    cost[0] = 0.0;
+    problem.col_cost = &cost;
+    const ObjectiveCutRows rows(problem);
+    const HighsInt begin = (*rows.view.ar_start)[problem.nrow];
+    const HighsInt end = (*rows.view.ar_start)[problem.nrow + 1];
+    REQUIRE(end - begin == problem.ncol - 1);
+    const auto weight = [&](HighsInt k) {
+        const HighsInt j = (*rows.view.ar_index)[k];
+        return std::abs(cost[j]) * ((*problem.col_upper)[j] - (*problem.col_lower)[j]);
+    };
+    bool in_column_order = true;
+    for (HighsInt k = begin; k < end; ++k) {
+        CHECK((*rows.view.ar_value)[k] == cost[(*rows.view.ar_index)[k]]);
+        if (k > begin) {
+            CHECK(weight(k) <= weight(k - 1));
+            in_column_order =
+                in_column_order && (*rows.view.ar_index)[k] > (*rows.view.ar_index)[k - 1];
+        }
+    }
+    CHECK_FALSE(in_column_order);
+}
+
+// A rounding under a slack cut reads the cut row as a prefix.  Equality rows
+// lock every column on both sides, so Phase 1 batch-fixes none and each pair
+// is fixed by a propagation that pops the cut row; a full scan of it at each
+// costs its length times the pairs, twice the bound.
+TEST_CASE("Objective cut: a rounding reads the cut row as a prefix", "[scylla][cut]") {
+    highs::parallel::initialize_scheduler();
+    constexpr HighsInt kNcol = 600;
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    for (HighsInt j = 0; j < kNcol; ++j) {
+        highs.addCol(1.0, 0.0, 1.0, 0, nullptr, nullptr);
+        highs.changeColIntegrality(j, HighsVarType::kInteger);
+    }
+    for (HighsInt j = 0; j < kNcol; j += 2) {
+        const auto idx = std::to_array<HighsInt>({j, j + 1});
+        const auto val = std::to_array<double>({1.0, 1.0});
+        highs.addRow(1.0, 1.0, 2, idx.data(), val.data());
+    }
+    auto mipsolver = bare_mipsolver_of(highs, cb);
+    CscMatrix csc;
+    const ProblemView problem = make_problem(*mipsolver, csc);
+    REQUIRE(problem.ncol == kNcol);
+    ExecutionContext exec = make_exec(*mipsolver);
+    const auto var_orders = dispatch_var_orders(*mipsolver);
+    ContestedPdlp pdlp(*mipsolver, /*pdlp_iter_cap=*/1000, /*aux_distance=*/false,
+                       /*objective_cut=*/true);
+    const ObjectiveCutRows rows(problem);
+    SolutionSink sink(mipsolver->model_->integrality_, kSolutionSourceHeuristic);
+    constexpr size_t kBudget = size_t{1} << 24;
+    ScyllaWorker worker(/*cuopt=*/false, problem, exec, pdlp, sink, var_orders, kBudget,
+                        std::numeric_limits<size_t>::max(), /*seed=*/7, /*worker_idx=*/0,
+                        /*pdlp_sharers=*/1, WorkerTrace{0, 0}, /*improvement_gen=*/nullptr, &rows);
+    worker.set_cut_level_for_test(kNcol + 1.0);
+    const HeuristicResult r = worker.round_for_test(std::vector<double>(kNcol, 0.0), kBudget);
+    REQUIRE(r.found_feasible);
+    CHECK(r.effort < static_cast<size_t>(kNcol) * kNcol / 4);
 }
 
 // The rounding under the cut (#415), on each FPR config: at `+inf` a worker

@@ -282,9 +282,17 @@ public:
     // slack comes from `row_min_activity`, and the entries are read in order
     // until that weight is within the slack, past which no domain inside the
     // structural bounds can be tightened; the charge is 1 plus the entries
-    // read.  It deduces what the full scan does, and also refutes a row whose
-    // columns are all fixed.  The caller's backtracks must pass an activity
-    // mark, and the row stays set across `reset()`.
+    // read.  Up to rounding it deduces what the full scan does, with three
+    // differences, none of which lets a violating point through the caller's
+    // own row check: it refutes whenever the slack is below `-feastol`, so
+    // also a row whose columns are all fixed, and one the full scan's
+    // per-column tolerance (`|a_j| * feastol`) would still accept; it leaves
+    // the entries past the prefix unread, so a column there with equal bounds
+    // is not fixed and fractional integer bounds are not rounded; and the
+    // maintained minimum carries the rounding error of its first sum and of
+    // the updates along the path, which a large cancelled term can make
+    // larger than the slack.  Backtracks must pass an activity mark, and the
+    // row stays set across `reset()`.
     void set_sorted_row(HighsInt row) { sorted_row_ = row; }
 
     // Accumulated propagation effort (coefficient accesses).
