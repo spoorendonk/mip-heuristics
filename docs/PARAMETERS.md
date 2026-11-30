@@ -1462,6 +1462,35 @@ they differ free for FPR to complete.
 
 ---
 
+### `kRadiusPoolCapacity` — pool size with a similarity radius
+
+- **File**: `src/solution_pool.h`
+- **Default**: `32`
+- **Meaning**: Members a pool holds with `mip_heuristic_pool_radius` above
+  0 (#313): cuOpt's `population_size`. Each member costs `8 B * ncol`, plus
+  a distance table of `capacity^2` ints.
+
+---
+
+### `kRadiusStep`, `kRadiusWidenFill`, `kRadiusKeepMin` — adapting the radius
+
+- **File**: `src/solution_pool.h`
+- **Defaults**: `2`, `0.75`, `4`
+- **Meaning**: With `mip_heuristic_pool_radius` at 2 (#313), after an
+  admission that leaves more than `kRadiusWidenFill` of the capacity the
+  radius is multiplied by `kRadiusStep` (at most half the integer columns),
+  and members the wider radius calls similar to a better one are dropped,
+  the just-admitted incumbent kept; unless fewer than
+  `max(kRadiusKeepMin, capacity / 4)` would survive, when nothing changes.
+  When an admission's evictions leave fewer than that, the radius is divided
+  by `kRadiusStep`, down to its start value: 1 below 50 integer columns, 2
+  below 80, 4 below 200, 8 below 1000, else 10, cuOpt's. The update rule is
+  ours: cuOpt (f3fe1a5) runs its start value throughout, as mode 1 does, and
+  calls its own update functions from nowhere. No clock and no draw, so at
+  `threads=1` the radius is a function of the offers.
+
+---
+
 ### `kLongLivedQueueCapacity` — long-lived mode's solution queue size
 
 - **File**: `src/long_lived_owner.h`
@@ -4552,6 +4581,7 @@ The custom patch-added options, all registered in `apply_patch.cmake`:
   `mip_heuristic_fj_gpu_grid` (not yet functional);
 - `mip_heuristic_scylla_cuopt_pump`, `mip_heuristic_scylla_pdlp_per_worker`
   and `mip_heuristic_scylla_objective_cut`;
+- `mip_heuristic_pool_radius`, the solution pool's similarity radius;
 - `mip_heuristic_presolve_only` and `mip_heuristic_skip_submip_chain`.
 
 Every one defaults to what a default run did before it existed, except the

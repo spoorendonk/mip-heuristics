@@ -59,6 +59,14 @@ struct HighsObjective {
 [[nodiscard]] bool crush_feasible(HighsMipSolver& mipsolver, const std::vector<double>& point,
                                   std::vector<double>& crushed, double& objective);
 
+// `mip_heuristic_pool_radius`.
+[[nodiscard]] RadiusMode radius_mode(const HighsMipSolver& mipsolver);
+
+// The fields of the `[Pool]` and `[LongLivedPool]` log lines (docs/RUNTIME.md):
+// the members, their origins best first as HiGHS's display-line source codes,
+// and their spread.  Measures every pair of members.
+[[nodiscard]] std::string pool_fields(const HighsMipSolver& mipsolver, SolutionPool& pool);
+
 // Whether the MIP solution callback sees every `trySolution` that is
 // feasible, improving or not, so that no call may be skipped.
 [[nodiscard]] bool callback_sees_all(const HighsMipSolver& mipsolver);
@@ -77,6 +85,10 @@ public:
     // a per-sink counter could not manage: `fpr_lp` builds a new sink per
     // dive, and a per-sink counter would hand every dive the same id.
     [[nodiscard]] uint64_t dispatch_id() const { return dispatch_id_; }
+
+    // One `[Pool] at=<at>` dev-verbose line of this sink's pool
+    // (`pool_fields`).  On the solving thread, every parallel region joined.
+    void log_pool(const char* at);
 
 protected:
     // Constructs the pool, seeds it from the current incumbent, and opens

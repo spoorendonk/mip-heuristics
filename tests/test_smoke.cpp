@@ -256,6 +256,42 @@ TEST_CASE("Options: presolve-only defaults to false", "[options][presolve-only]"
     REQUIRE(highs.setOptionValue("mip_heuristic_presolve_only", true) == HighsStatus::kOk);
 }
 
+// #313: the pool's radius is off by default and takes the three modes only,
+// and a solve with it on logs the radius the mode gives it.
+TEST_CASE("Options: pool_radius is off by default and reaches the chain's pool",
+          "[options][radius]") {
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsInt mode = -1;
+    REQUIRE(highs.getOptionValue("mip_heuristic_pool_radius", mode) == HighsStatus::kOk);
+    REQUIRE(mode == 0);
+    for (const HighsInt ok : {0, 1, 2}) {
+        REQUIRE(highs.setOptionValue("mip_heuristic_pool_radius", ok) == HighsStatus::kOk);
+    }
+    for (const HighsInt bad : {-1, 3}) {
+        REQUIRE(highs.setOptionValue("mip_heuristic_pool_radius", bad) != HighsStatus::kOk);
+    }
+
+    for (const HighsInt radius_mode : {0, 1, 2}) {
+        CAPTURE(radius_mode);
+        const auto lines = solve_capturing_log("flugpl.mps", [radius_mode](Highs& h) {
+            require_option(h, "threads", 1);
+            require_option(h, "log_dev_level", 3);
+            require_option(h, "mip_heuristic_recombine_effort", 1.0);
+            require_option(h, "mip_heuristic_pool_radius", radius_mode);
+        });
+        // flugpl has fewer than 50 integer columns, so its radius is 1.
+        for (const char* at : {"recombine", "end"}) {
+            CAPTURE(at);
+            const auto pool = std::ranges::find_if(lines, [at](const std::string& line) {
+                return line.contains(std::string("[Pool] at=") + at + " submip=0 ");
+            });
+            REQUIRE(pool != lines.end());
+            REQUIRE(pool->contains(radius_mode == 0 ? " radius=0 " : " radius=1 "));
+        }
+    }
+}
+
 // #265: off by default, and in a build without the GPU FJ an option-on
 // solve warns once (a bench-contract warning, `CONFIG_IGNORED_WARNINGS`)
 // and FJ still runs on the CPU.  Not a byte comparison against an

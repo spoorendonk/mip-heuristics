@@ -377,11 +377,15 @@ bool run_sequential(HighsMipSolver& mipsolver) {
                            (mipsolver.long_lived_ == nullptr || !long_lived_gpu_requested(options));
         }
         sink.set_source(h.source_tag);
+        if (h.source_tag == kSolutionSourceRecombine) {
+            sink.log_pool("recombine");  // the parents it starts from
+        }
         run_and_charge(h.name, [&]() -> DispatchOutcome {
             return h.run(mipsolver, problem, slice, exec, sink);
         });
     }
 
+    sink.log_pool("end");
     // Long-lived mode keeps the chain's pool beyond this dispatch (#333).
     if (mipsolver.long_lived_ != nullptr) {
         mipsolver.long_lived_->seed(sink);

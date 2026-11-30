@@ -151,7 +151,7 @@ struct LongLivedOwner::Slot {
 
 LongLivedOwner::LongLivedOwner(HighsMipSolver& mipsolver)
     : mipsolver_(mipsolver),
-      pool_(make_solution_pool(mipsolver.model_->integrality_)),
+      pool_(make_solution_pool(mipsolver.model_->integrality_, radius_mode(mipsolver))),
       pool_epoch_(mipsolver.mipdata_->numRestarts),
       deadline_(deadline_of(mipsolver)),
       hardware_threads_(allowed_hardware_threads()) {
@@ -418,7 +418,7 @@ void LongLivedOwner::sync_epoch() {
 }
 
 void LongLivedOwner::swap_pool() {
-    pool_ = make_solution_pool(mipsolver_.model_->integrality_);
+    pool_ = make_solution_pool(mipsolver_.model_->integrality_, radius_mode(mipsolver_));
     pool_epoch_ = mipsolver_.mipdata_->numRestarts;
     fed_bound_ = std::numeric_limits<double>::infinity();
 }
@@ -466,17 +466,8 @@ void LongLivedOwner::log_pool() {
         return;
     }
     sync_epoch();
-    pool_->entry_refs(refs_);
-    std::string origins;
-    for (const SolutionPool::EntryRef& ref : refs_) {
-        origins += mipsolver_.mipdata_->solutionSourceToString(ref.source);
-    }
-    const size_t members = refs_.size();
-    const double best = refs_.empty() ? kHighsInf : refs_.front().objective;
-    refs_.clear();
-    highsLogDev(log_options, HighsLogType::kVerbose,
-                "[LongLivedPool] epoch=%d members=%zu best=%.17g origins=%s\n", pool_epoch_,
-                members, best, origins.c_str());
+    highsLogDev(log_options, HighsLogType::kVerbose, "[LongLivedPool] epoch=%d %s\n", pool_epoch_,
+                pool_fields(mipsolver_, *pool_).c_str());
 }
 
 void LongLivedOwner::drain() {

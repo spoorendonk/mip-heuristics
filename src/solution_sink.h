@@ -10,11 +10,11 @@
 #include <memory>
 #include <vector>
 
-// A `kPoolCapacity` pool over columns of `integrality`
-// (`*ProblemView::integrality`), the mask diversity-aware admission measures
-// Hamming distance on.
+// A pool over columns of `integrality` (`*ProblemView::integrality`), the mask
+// diversity-aware admission measures Hamming distance on: `kPoolCapacity`
+// members, or with a radius (#313) `kRadiusPoolCapacity`.
 [[nodiscard]] std::shared_ptr<SolutionPool> make_solution_pool(
-    const std::vector<HighsVarType>& integrality);
+    const std::vector<HighsVarType>& integrality, RadiusMode mode = RadiusMode::kOff);
 
 // The one place a heuristic worker hands a solution back.
 //

@@ -7,6 +7,18 @@ linked from each entry.
 
 ### Added
 
+- **`mip_heuristic_pool_radius`** (int, default `0`; #313): a similarity
+  radius for the heuristics' shared solution pool, counted in integer
+  columns that differ. `1` is cuOpt's, fixed at 1 to 10 columns by model
+  size; `2` starts there, doubles when the pool fills and halves when
+  evictions empty it. A solution within the radius of pool members
+  replaces all of them when it is better and is refused otherwise. A new
+  incumbent always enters, and the best member leaves only for a better
+  one. The pool then holds up to 32 solutions instead of 10.
+  `log_dev_level=3` logs the pool's spread as `[Pool]` lines, and as more
+  fields of `[LongLivedPool]`. A default run is unchanged; a refused pool
+  offer no longer copies or allocates (#328).
+
 - **`mip_heuristic_scylla_objective_cut`** (bool, default `false`; #412,
   part of #338): Scylla's pump keeps going after the first incumbent, as
   cuOpt's does. Its projection LP carries the row

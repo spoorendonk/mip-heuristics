@@ -8,7 +8,9 @@
 
 #include <atomic>
 #include <cmath>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -103,13 +105,34 @@ bool crush_feasible(HighsMipSolver& mipsolver, const std::vector<double>& point,
     return true;
 }
 
+RadiusMode radius_mode(const HighsMipSolver& mipsolver) {
+    return static_cast<RadiusMode>(mipsolver.options_mip_->mip_heuristic_pool_radius);
+}
+
+std::string pool_fields(const HighsMipSolver& mipsolver, SolutionPool& pool) {
+    std::vector<SolutionPool::EntryRef> refs;
+    pool.entry_refs(refs);
+    std::string origins;
+    for (const SolutionPool::EntryRef& ref : refs) {
+        origins += mipsolver.mipdata_->solutionSourceToString(ref.source);
+    }
+    const SolutionPool::Diversity spread = pool.diversity();
+    return highsFormatToString(
+        "members=%d best=%.17g origins=%s ints=%d radius=%d widened=%d narrowed=%d mean_dist=%.6g",
+        static_cast<int>(refs.size()), refs.empty() ? kHighsInf : refs.front().objective,
+        origins.c_str(), spread.num_integers, spread.radius, spread.widened, spread.narrowed,
+        spread.mean_distance);
+}
+
 bool callback_sees_all(const HighsMipSolver& mipsolver) {
     return !mipsolver.submip && mipsolver.callback_->user_callback &&
            mipsolver.callback_->active[kCallbackMipSolution] != 0;
 }
 
 HighsSink::HighsSink(HighsMipSolver& mipsolver, int source)
-    : SolutionSink(mipsolver.model_->integrality_, source), mipsolver_(mipsolver) {
+    : SolutionSink(make_solution_pool(mipsolver.model_->integrality_, radius_mode(mipsolver)),
+                   source),
+      mipsolver_(mipsolver) {
     // Seed the pool with the current incumbent, straight into the pool
     // rather than through `offer`: it came from HiGHS, so re-submitting it
     // would be pointless work, and it is the pool's initial state, not an
@@ -135,6 +158,14 @@ HighsSink::HighsSink(HighsMipSolver& mipsolver, int source)
 HighsSink::HighsSink(HighsMipSolver& mipsolver, std::shared_ptr<SolutionPool> pool, int source)
     : SolutionSink(std::move(pool), source), mipsolver_(mipsolver) {
     begin_dispatch(source);
+}
+
+void HighsSink::log_pool(const char* at) {
+    const HighsLogOptions& log_options = mipsolver_.options_mip_->log_options;
+    if (*log_options.log_dev_level >= kHighsLogDevLevelVerbose) {
+        highsLogDev(log_options, HighsLogType::kVerbose, "[Pool] at=%s submip=%d %s\n", at,
+                    static_cast<int>(mipsolver_.submip), pool_fields(mipsolver_, *pool_).c_str());
+    }
 }
 
 void HighsSink::begin_dispatch(int source) {

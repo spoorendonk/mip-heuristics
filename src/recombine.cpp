@@ -258,7 +258,7 @@ RecombineOperator::RecombineOperator(const ProblemView& problem, const Execution
             integer_cols_.push_back(j);
         }
     }
-    entries_.reserve(kPoolCapacity);
+    entries_.reserve(kRadiusPoolCapacity);
     offspring_.reserve(static_cast<size_t>(problem.ncol));
 }
 

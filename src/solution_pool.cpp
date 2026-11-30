@@ -1,6 +1,8 @@
 #include "solution_pool.h"
 
 #include <algorithm>
+#include <bit>
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -8,10 +10,46 @@
 #include <random>
 #include <utility>
 
-SolutionPool::SolutionPool(int capacity)
-    : capacity_(capacity), integer_mask_(std::make_shared<const IntegerColumns>()) {
+SolutionPool::SolutionPool(int capacity, RadiusMode mode)
+    : capacity_(capacity),
+      integer_mask_(std::make_shared<const IntegerColumns>()),
+      mode_(capacity > 0 ? mode : RadiusMode::kOff) {
     entries_.reserve(capacity_ > 0 ? capacity_ : 0);
+    if (mode_ != RadiusMode::kOff) {
+        const auto cap = static_cast<size_t>(capacity_);
+        hashes_.resize(cap);
+        distances_.resize(cap * cap);
+        kept_.reserve(cap);
+        free_slots_.reserve(cap);
+        for (int slot = capacity_ - 1; slot >= 0; --slot) {
+            free_slots_.push_back(slot);
+        }
+    }
 }
+
+namespace {
+
+// Where the radius starts, and the floor it narrows back to: cuOpt's
+// `get_max_var_threshold` as a distance.  At least one, so that a twin is
+// always similar: at one integer column cuOpt's threshold of 1 would call
+// nothing similar.
+int start_radius(int num_integers) {
+    if (num_integers < 50) {
+        return 1;
+    }
+    if (num_integers < 80) {
+        return 2;
+    }
+    if (num_integers < 200) {
+        return 4;
+    }
+    if (num_integers < 1000) {
+        return 8;
+    }
+    return 10;
+}
+
+}  // namespace
 
 void SolutionPool::set_integer_mask(std::vector<bool> mask) {
     std::vector<int> index;
@@ -24,7 +62,10 @@ void SolutionPool::set_integer_mask(std::vector<bool> mask) {
     auto next = std::make_shared<const IntegerColumns>(
         IntegerColumns{.mask = std::move(mask), .index = std::move(index)});
     std::scoped_lock lock(mtx_);
+    // Hashes and distances were measured under the old mask.
+    assert(mode_ == RadiusMode::kOff || entries_.empty());
     integer_mask_.swap(next);  // the old mask is released after the lock
+    radius_ = start_radius(static_cast<int>(integer_mask_->index.size()));
     ++generation_;
 }
 
@@ -86,6 +127,13 @@ bool same_integer_part(const std::vector<int>& index, const std::vector<double>&
     return true;
 }
 
+// Whether `obj` is close enough to `best` for the diversity path: a fraction
+// of |best|, floored to avoid a discontinuous jump near zero.
+bool in_diversity_band(double obj, double best) {
+    return std::abs(obj - best) <=
+           std::max(kDiversityObjTolerance * std::abs(best), kDiversityObjTolerance * 1e-6);
+}
+
 // A twin scan's stand-in for a distance it did not count: the offer
 // differs from the entry somewhere, by how much nobody measured.
 constexpr int kNonzeroUnmeasured = -1;
@@ -138,11 +186,233 @@ int diversity_victim(const std::vector<int>& dists, int num_integers) {
     return -1;
 }
 
+bool all_finite(const std::vector<double>& x) {
+    return std::ranges::all_of(x, [](double v) { return std::isfinite(v); });
+}
+
+// A 64-bit hash of the rounded integer columns.  Two points whose integer
+// parts differ hash alike with probability about 2^-64, when the second is
+// refused as if it were a twin.
+std::uint64_t hash_integers(const std::vector<int>& index, const std::vector<double>& x) {
+    std::uint64_t h = 0;
+    for (const int j : index) {
+        if (std::cmp_greater_equal(j, x.size())) {
+            break;  // ascending, as in `hamming_distance`
+        }
+        // `+ 0.0` takes a negative zero to a positive one.
+        h = (h ^ std::bit_cast<std::uint64_t>(round_half_away(x[j]) + 0.0)) * 0x9e3779b97f4a7c15ULL;
+        h ^= h >> 32;
+    }
+    return h;
+}
+
 }  // namespace
+
+// An offer's scan across its attempts, outside the lock: the entries it was
+// taken over, and their distances.  `seen` keeps every entry measured alive
+// alongside its distance, so its address cannot be reused by a new entry, and
+// a rescan after the pool moved measures only entries it has not seen.
+struct SolutionPool::Scan {
+    // What the decision needs: only whether the offer has a twin, the diversity
+    // rule's distances, or the radius rule's.
+    enum class Kind { kTwin, kDiversity, kRadius };
+
+    std::vector<EntryRef> entries;
+    std::vector<std::pair<SolutionPtr, int>> seen;
+    std::vector<int> dists;
+    MaskPtr mask;
+    MaskPtr stale_mask;  // a replaced mask, released after the unlock
+    bool mask_changed = false;
+    std::uint64_t generation = 0;
+    bool scanned = false;
+    Kind kind = Kind::kTwin;
+    int radius = 0;              // kRadius
+    bool unconditional = false;  // kRadius: no entry refuses the offer
+
+    // Whether the entry just measured ends the scan: it decides the offer
+    // whatever the rest measure.
+    [[nodiscard]] bool ends_at(double obj, const EntryRef& ref, int num_integers) const {
+        switch (kind) {
+            case Kind::kTwin:
+                return dists.back() == 0;
+            case Kind::kDiversity:
+                return !far_enough(dists.back(), num_integers);
+            case Kind::kRadius:
+                return dists.back() < radius && !unconditional &&
+                       !clears_margin(obj, ref.objective);
+        }
+        return false;
+    }
+
+    // Entries are immutable, so a pointer seen before is the same vector and
+    // its distance stands, under the same mask: a mask change empties `seen`.
+    //
+    // A twin scan asks only whether a distance is zero, so it stops counting
+    // an entry at the first differing column (`kNonzeroUnmeasured`); a cached
+    // unmeasured distance is counted if a later scan needs it.  A diversity
+    // scan stops at the first entry the offer is too close to, and a radius
+    // scan at the first similar entry it does not beat, so `dists` ends with
+    // the entry that refuses the offer.
+    void measure(double obj, const std::vector<double>& sol) {
+        if (mask_changed) {
+            seen.clear();
+            stale_mask.reset();
+            mask_changed = false;
+        }
+        const bool counted = kind != Kind::kTwin;
+        const int num_integers = static_cast<int>(mask->index.size());
+        dists.clear();
+        for (const EntryRef& ref : entries) {
+            auto hit = std::ranges::find(seen, ref.solution, &std::pair<SolutionPtr, int>::first);
+            if (hit == seen.end() || (counted && hit->second == kNonzeroUnmeasured)) {
+                int dist = 0;
+                if (counted) {
+                    dist = hamming_distance(mask->index, sol, *ref.solution);
+                } else if (!same_integer_part(mask->index, sol, *ref.solution)) {
+                    dist = kNonzeroUnmeasured;
+                }
+                if (hit == seen.end()) {
+                    seen.emplace_back(ref.solution, dist);
+                } else {
+                    hit->second = dist;
+                }
+                dists.push_back(dist);
+            } else {
+                dists.push_back(hit->second);
+            }
+            if (ends_at(obj, ref, num_integers)) {
+                break;
+            }
+        }
+        scanned = true;
+    }
+};
 
 SolutionPool::AddResult SolutionPool::try_add(double obj, const std::vector<double>& sol,
                                               int source) {
-    return try_add(obj, std::make_shared<const std::vector<double>>(sol), source);
+    MaskPtr mask;
+    if (refused_outright(obj, Admission::kPolicy, mask) || !all_finite(sol)) {
+        return {};
+    }
+    return decide(obj, std::make_shared<const std::vector<double>>(sol), source, Admission::kPolicy,
+                  mask);
+}
+
+SolutionPool::AddResult SolutionPool::try_add(double obj, SolutionPtr sol, int source,
+                                              Admission admission) {
+    MaskPtr mask;
+    if (refused_outright(obj, admission, mask) || !all_finite(*sol)) {
+        return {};
+    }
+    return decide(obj, std::move(sol), source, admission, mask);
+}
+
+// The refusals that need nothing of the point (#328): a non-finite objective
+// (#174), and a full pool's dominated offer that no path below can admit.
+// Everything else is decided under one later hold of the lock, so a pool that
+// moves in between changes no verdict that matters: a refusal here is the one
+// the pool would have given at this moment.
+bool SolutionPool::refused_outright(double obj, Admission admission, MaskPtr& mask) {
+    if (!std::isfinite(obj)) {
+        return true;
+    }
+    std::scoped_lock lock(mtx_);
+    mask = integer_mask_;
+    if (admission == Admission::kAlways || entries_.empty() ||
+        std::cmp_less(entries_.size(), capacity_) || obj < entries_.back().objective) {
+        return false;
+    }
+    if (mode_ != RadiusMode::kOff) {
+        return true;
+    }
+    // Without a mask a dominated offer has no diversity path to take.
+    const double best = entries_.front().objective;
+    return integer_mask_->index.empty() || !in_diversity_band(obj, best);
+}
+
+int SolutionPool::take_slot(std::uint64_t hash, const Scan& scan) {
+    const int slot = free_slots_.back();
+    free_slots_.pop_back();
+    const auto s = static_cast<size_t>(slot);
+    const auto cap = static_cast<size_t>(capacity_);
+    hashes_[s] = hash;
+    // The scan's entries as they were before any eviction: a freed slot's row
+    // is overwritten when it is next taken.
+    for (size_t i = 0; i < scan.dists.size(); ++i) {
+        const auto other = static_cast<size_t>(scan.entries[i].slot);
+        distances_[(s * cap) + other] = scan.dists[i];
+        distances_[(other * cap) + s] = scan.dists[i];
+    }
+    return slot;
+}
+
+bool SolutionPool::make_room(const std::vector<int>& dists, double obj, bool unconditional,
+                             std::vector<SolutionPtr>& evicted) {
+    const auto first = std::ranges::find_if(dists, [this](int d) { return d < radius_; });
+    if (first != dists.end() && !unconditional &&
+        !clears_margin(obj, entries_[first - dists.begin()].objective)) {
+        return false;
+    }
+    // The best entry goes only to an offer that beats it.
+    const std::ptrdiff_t keep = obj < entries_.front().objective ? 0 : 1;
+    for (std::ptrdiff_t idx = std::ssize(entries_) - 1; idx >= keep; --idx) {
+        if (dists[idx] < radius_) {
+            drop(idx, evicted);
+        }
+    }
+    if (!std::cmp_less(entries_.size(), capacity_)) {
+        drop(std::ssize(entries_) - 1, evicted);
+    }
+    return true;
+}
+
+void SolutionPool::adapt_radius(int keep_slot, std::vector<SolutionPtr>& evicted) {
+    const auto cap = static_cast<size_t>(capacity_);
+    const int num_integers = static_cast<int>(integer_mask_->index.size());
+    const int keep = std::max(kRadiusKeepMin, capacity_ / 4);
+    if (!evicted.empty() && std::cmp_less(entries_.size(), keep)) {
+        const int narrower = std::max(start_radius(num_integers), radius_ / kRadiusStep);
+        narrowed_ += static_cast<int>(narrower < radius_);
+        radius_ = narrower;
+        return;
+    }
+    const int wider = std::min(radius_ * kRadiusStep, num_integers / 2);
+    if (wider <= radius_ ||
+        static_cast<double>(entries_.size()) <= kRadiusWidenFill * static_cast<double>(cap)) {
+        return;
+    }
+    // The members `wider` leaves, by slot: best first, the kept incumbent
+    // right after the best.
+    kept_.assign(1, entries_.front().slot);
+    if (keep_slot >= 0 && keep_slot != kept_.front()) {
+        kept_.push_back(keep_slot);
+    }
+    for (const EntryRef& entry : entries_) {
+        const auto row = static_cast<size_t>(entry.slot) * cap;
+        if (std::ranges::none_of(kept_, [&](int k) {
+                return k == entry.slot || distances_[row + static_cast<size_t>(k)] < wider;
+            })) {
+            kept_.push_back(entry.slot);
+        }
+    }
+    if (std::cmp_less(kept_.size(), keep)) {
+        return;
+    }
+    radius_ = wider;
+    ++widened_;
+    for (std::ptrdiff_t idx = std::ssize(entries_) - 1; idx >= 0; --idx) {
+        if (!std::ranges::contains(kept_, entries_[idx].slot)) {
+            drop(idx, evicted);
+        }
+    }
+}
+
+void SolutionPool::drop(std::ptrdiff_t idx, std::vector<SolutionPtr>& evicted) {
+    if (mode_ != RadiusMode::kOff) {
+        free_slots_.push_back(entries_[idx].slot);
+    }
+    evicted.push_back(std::move(entries_[idx].solution));
+    entries_.erase(entries_.begin() + idx);
 }
 
 // Cognitive complexity over the threshold.  Kept whole because capacity, dominance, twin
@@ -152,37 +422,20 @@ SolutionPool::AddResult SolutionPool::try_add(double obj, const std::vector<doub
 // lock and the scan's state through helpers.  Not a hot path for the lock's sake: the
 // argument is lock scope, not throughput.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
-SolutionPool::AddResult SolutionPool::try_add(double obj, SolutionPtr sol, int source,
-                                              Admission admission) {
+SolutionPool::AddResult SolutionPool::decide(double obj, SolutionPtr sol, int source,
+                                             Admission admission, const MaskPtr& mask) {
     const bool always = admission == Admission::kAlways;
-    // A non-finite objective or point is refused outright (#174): every
-    // decision below orders by objective, and a NaN one would be admitted,
-    // ranked and handed to crossover and every later comparison.  Checked
-    // before the lock; a finite offer is decided exactly as before.
-    if (!std::isfinite(obj) ||
-        !std::ranges::all_of(*sol, [](double v) { return std::isfinite(v); })) {
-        return {};
-    }
-    // Pointers whose last reference this call drops — an evicted entry, the
-    // scan's snapshot — are destroyed at return, after the lock: freeing a
-    // large vector is not work to do while peers spin.
-    SolutionPtr evicted;
-    // The scan's state across attempts.  `seen` keeps every entry a scan
-    // has measured alive alongside its distance, so its address cannot be
-    // reused by a new entry, and a rescan after the pool moved measures only
-    // entries it has not seen.
-    std::vector<EntryRef> scan;
-    std::vector<std::pair<SolutionPtr, int>> seen;
-    std::vector<int> dists;
-    MaskPtr mask;
-    MaskPtr stale_mask;  // a replaced mask, released after the unlock
-    bool mask_changed = false;
-    std::uint64_t scanned_generation = 0;
-    bool scanned = false;
-    bool diversity_scan = false;
-    // Sized here so the snapshot taken under the lock never allocates.
-    scan.reserve(capacity_ > 0 ? capacity_ : 0);
-    dists.reserve(capacity_ > 0 ? capacity_ : 0);
+    const std::uint64_t hash = mode_ != RadiusMode::kOff ? hash_integers(mask->index, *sol) : 0;
+    // Pointers whose last reference this call drops (evicted entries, the
+    // scan's snapshot) are destroyed at return, after the lock: freeing a
+    // large vector is not work to do while peers spin.  Sized here so nothing
+    // under the lock allocates.
+    const auto cap = static_cast<size_t>(std::max(capacity_, 0));
+    std::vector<SolutionPtr> evicted;
+    evicted.reserve(mode_ != RadiusMode::kOff ? cap + 1 : 1);
+    Scan scan;
+    scan.entries.reserve(cap);
+    scan.dists.reserve(cap);
 
     for (;;) {
         AddResult result;
@@ -199,11 +452,11 @@ SolutionPool::AddResult SolutionPool::try_add(double obj, SolutionPtr sol, int s
             // pool from the incumbent at construction — so any offer improves
             // on it.
             //
-            // A *watermark* and not `entries_.front()`.  The diversity path
-            // below never evicts the front entry (`victim > 0`), so the front
-            // is monotone too, so `SolutionSink::best_objective` never
-            // loosens.  The watermark keeps #116's gate independent of that
-            // rule anyway, since a non-monotone best would call the next
+            // A *watermark* and not `entries_.front()`.  Neither admission
+            // rule evicts the front entry for a point that does not beat it,
+            // so the front is monotone too and `SolutionSink::best_objective`
+            // never loosens.  The watermark keeps #116's gate independent of
+            // that anyway, since a non-monotone best would call the next
             // offer to clear the degraded value an improvement, handing a
             // patience gate a free reset for a solution the incumbent
             // already dominates.  A monotone watermark is also exactly what
@@ -219,35 +472,39 @@ SolutionPool::AddResult SolutionPool::try_add(double obj, SolutionPtr sol, int s
             // indirect_strict_weak_order, so std::ranges::lower_bound does
             // not accept it — hence the NOLINTs on the call sites below.
             auto cmp = [](const EntryRef& entry, double val) { return entry.objective < val; };
+            int slot = -1;
             auto insert_sorted = [&] {
+                if (mode_ != RadiusMode::kOff) {
+                    slot = take_slot(hash, scan);
+                }
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 auto pos = std::lower_bound(entries_.begin(), entries_.end(), obj, cmp);
-                entries_.insert(pos, EntryRef{obj, source, std::move(sol)});
+                entries_.insert(pos, EntryRef{obj, source, std::move(sol), slot});
                 result.accepted = true;
             };
             // Evict entry `idx` for the offer.
             auto replace = [&](std::ptrdiff_t idx) {
-                evicted = std::move(entries_[idx].solution);
-                entries_.erase(entries_.begin() + idx);
+                drop(idx, evicted);
                 insert_sorted();
             };
 
             const bool full = !std::cmp_less(entries_.size(), capacity_);
             // Full and not beating the worst entry: only the diversity path
             // can admit it.
-            const bool dominated = full && !(obj < entries_.back().objective);
+            const bool dominated = full && !entries_.empty() && !(obj < entries_.back().objective);
             // Without a mask there are no integer columns to compare, so
             // neither the twin rule nor the diversity path applies.
             const bool masked = !integer_mask_->index.empty() && !entries_.empty();
-            bool in_band = true;
-            if (dominated) {
-                // Diversity band around the best: a fraction of |best_obj|,
-                // floored to avoid a discontinuous jump near zero.
-                const double best_obj = entries_.front().objective;
-                const double threshold = std::max(kDiversityObjTolerance * std::abs(best_obj),
-                                                  kDiversityObjTolerance * 1e-6);
-                in_band = std::abs(obj - best_obj) <= threshold;
-            }
+            const bool in_band = !dominated || (mode_ == RadiusMode::kOff &&
+                                                in_diversity_band(obj, entries_.front().objective));
+
+            // A twin by hash (#313), refused without measuring anything.
+            const auto twin_by_hash = [&] {
+                return std::ranges::any_of(entries_, [&](const EntryRef& e) {
+                    return hashes_[e.slot] == hash && !result.improved_best &&
+                           !clears_margin(obj, e.objective);
+                });
+            };
 
             if (!masked) {
                 if (!full) {
@@ -256,25 +513,30 @@ SolutionPool::AddResult SolutionPool::try_add(double obj, SolutionPtr sol, int s
                     // Standard path: improves on worst — replace worst.
                     replace(std::ssize(entries_) - 1);
                 }
-            } else if (dominated && !in_band && !always) {
+            } else if ((dominated && !in_band && !always) ||
+                       (mode_ != RadiusMode::kOff && twin_by_hash())) {
                 // Refused without a scan: no path below can admit it.
-            } else if (scanned && scanned_generation == generation_) {
+            } else if (scan.scanned && scan.generation == generation_) {
                 // The scan describes these very entries: decide.
-                //
-                // The twin rule first (#204), on every path: an offer whose
-                // integer part matches an entry's replaces that entry if it
-                // is better by more than `kImprovementObjMargin`, and is
-                // refused otherwise, so copies of one integer assignment
-                // cannot fill the slots.  It only ever replaces an entry
-                // with a better one, so the front stays monotone (see the
-                // watermark).  A diversity scan's `dists` may be
-                // a prefix ending at the first entry too close to the offer;
-                // a twin past it cannot matter, since a dominated offer
-                // never clears the margin against an entry it does not beat
-                // and the diversity verdict refuses it anyway.
-                const auto twin = std::ranges::find(dists, 0);
-                if (twin != dists.end()) {
-                    const auto idx = twin - dists.begin();
+                if (mode_ != RadiusMode::kOff) {
+                    if (make_room(scan.dists, obj, always || result.improved_best, evicted)) {
+                        insert_sorted();
+                    }
+                } else if (const auto twin = std::ranges::find(scan.dists, 0);
+                           twin != scan.dists.end()) {
+                    // The twin rule (#204), on every path: an offer whose
+                    // integer part matches an entry's replaces that entry if
+                    // it is better by more than `kImprovementObjMargin`, and
+                    // is refused otherwise, so copies of one integer
+                    // assignment cannot fill the slots.  It only ever
+                    // replaces an entry with a better one, so the front stays
+                    // monotone (see the watermark).  A diversity scan's
+                    // `dists` may be a prefix ending at the first entry too
+                    // close to the offer; a twin past it cannot matter, since
+                    // a dominated offer never clears the margin against an
+                    // entry it does not beat and the diversity verdict
+                    // refuses it anyway.
+                    const auto idx = twin - scan.dists.begin();
                     // An offer that moves the watermark replaces its twin
                     // too: an entry may sit below the watermark by less
                     // than the margin, so clearing the margin against the
@@ -293,7 +555,7 @@ SolutionPool::AddResult SolutionPool::try_add(double obj, SolutionPtr sol, int s
                     // Diversity-aware path: accept if the offer is
                     // sufficiently diverse from every entry.
                     const int victim =
-                        diversity_victim(dists, static_cast<int>(integer_mask_->index.size()));
+                        diversity_victim(scan.dists, static_cast<int>(integer_mask_->index.size()));
                     if (victim > 0) {
                         // Replace the most similar entry other than the best:
                         // the front must stay monotone (see the watermark).
@@ -301,20 +563,26 @@ SolutionPool::AddResult SolutionPool::try_add(double obj, SolutionPtr sol, int s
                     }
                 }
             } else {
-                // Measure outside the lock, then decide again.  A dominated
-                // offer needs the diversity scan's distances; any other one
-                // only whether it has a twin.
-                scan.assign(entries_.begin(), entries_.end());
-                if (mask != integer_mask_) {
+                // Measure outside the lock, then decide again.  The radius
+                // rule and a dominated offer's diversity rule need distances;
+                // any other offer only whether it has a twin.
+                scan.entries.assign(entries_.begin(), entries_.end());
+                if (scan.mask != integer_mask_) {
                     // Distances measured under another mask do not
                     // stand: `seen` is emptied after the unlock.
-                    stale_mask = std::exchange(mask, integer_mask_);
-                    mask_changed = true;
+                    scan.stale_mask = std::exchange(scan.mask, integer_mask_);
+                    scan.mask_changed = true;
                 }
                 // An incumbent is never judged on diversity: only its twin
-                // matters.
-                diversity_scan = dominated && !always;
-                scanned_generation = generation_;
+                // matters there.
+                if (mode_ != RadiusMode::kOff) {
+                    scan.kind = Scan::Kind::kRadius;
+                } else {
+                    scan.kind = dominated && !always ? Scan::Kind::kDiversity : Scan::Kind::kTwin;
+                }
+                scan.radius = radius_;
+                scan.unconditional = always || result.improved_best;
+                scan.generation = generation_;
                 need_scan = true;
             }
 
@@ -327,6 +595,10 @@ SolutionPool::AddResult SolutionPool::try_add(double obj, SolutionPtr sol, int s
                 if (result.improved_best) {
                     best_seen_ = obj;
                     has_best_seen_ = true;
+                }
+                if (mode_ == RadiusMode::kAdaptive && masked) {
+                    // An incumbent survives the radius it triggers.
+                    adapt_radius(always || result.improved_best ? slot : -1, evicted);
                 }
             }
         }
@@ -341,53 +613,10 @@ SolutionPool::AddResult SolutionPool::try_add(double obj, SolutionPtr sol, int s
             return result;
         }
 
-        // The scan, outside the lock.  Entries are immutable, so a pointer
-        // seen before is the same vector and its distance stands — under the
-        // same mask, which is why a mask change empties the cache.
-        if (seen.capacity() == 0) {
-            seen.reserve(capacity_);  // here, so an offer that never scans never allocates it
+        if (scan.seen.capacity() == 0) {
+            scan.seen.reserve(cap);  // here, so an offer that never scans never allocates it
         }
-        if (mask_changed) {
-            seen.clear();
-            stale_mask.reset();
-            mask_changed = false;
-        }
-        //
-        // Two scans, by what the decision needs.  The diversity scan
-        // counts every distance, and stops at the first entry the offer is
-        // too close to: that entry refuses it whatever the others measure,
-        // so `dists` ends with it and the verdict over that prefix is the
-        // verdict over all of them.  The twin scan asks only whether a
-        // distance is zero, so it stops counting an entry at the first
-        // differing column (`kNonzeroUnmeasured`), and stops at the first
-        // twin.  A cached unmeasured distance is counted if a later
-        // diversity scan needs it.
-        const int num_integers = static_cast<int>(mask->index.size());
-        dists.clear();
-        for (const EntryRef& ref : scan) {
-            const auto& entry = ref.solution;
-            auto hit = std::ranges::find(seen, entry, &std::pair<SolutionPtr, int>::first);
-            if (hit == seen.end() || (diversity_scan && hit->second == kNonzeroUnmeasured)) {
-                int dist = 0;
-                if (diversity_scan) {
-                    dist = hamming_distance(mask->index, *sol, *entry);
-                } else if (!same_integer_part(mask->index, *sol, *entry)) {
-                    dist = kNonzeroUnmeasured;
-                }
-                if (hit == seen.end()) {
-                    seen.emplace_back(entry, dist);
-                } else {
-                    hit->second = dist;
-                }
-                dists.push_back(dist);
-            } else {
-                dists.push_back(hit->second);
-            }
-            if (diversity_scan ? !far_enough(dists.back(), num_integers) : dists.back() == 0) {
-                break;
-            }
-        }
-        scanned = true;
+        scan.measure(obj, *sol);
         if (scan_hook_) {
             scan_hook_();
         }
@@ -543,6 +772,37 @@ bool SolutionPool::copy_best(std::vector<double>& out) {
     }
     out = *best;
     return true;
+}
+
+SolutionPool::Diversity SolutionPool::diversity() {
+    std::vector<EntryRef> refs;
+    refs.reserve(static_cast<size_t>(std::max(capacity_, 0)));
+    MaskPtr mask;
+    Diversity spread;
+    {
+        std::scoped_lock lock(mtx_);
+        refs.assign(entries_.begin(), entries_.end());
+        mask = integer_mask_;
+        spread.num_integers = static_cast<int>(mask->index.size());
+        if (mode_ != RadiusMode::kOff) {
+            spread.radius = radius_;
+            spread.widened = widened_;
+            spread.narrowed = narrowed_;
+        }
+    }
+    spread.members = static_cast<int>(refs.size());
+    long long total = 0;
+    long long pairs = 0;
+    for (size_t i = 0; i < refs.size(); ++i) {
+        for (size_t j = i + 1; j < refs.size(); ++j) {
+            total += hamming_distance(mask->index, *refs[i].solution, *refs[j].solution);
+            ++pairs;
+        }
+    }
+    if (pairs > 0) {
+        spread.mean_distance = static_cast<double>(total) / static_cast<double>(pairs);
+    }
+    return spread;
 }
 
 SolutionPool::SolutionPtr SolutionPool::best_ref() {

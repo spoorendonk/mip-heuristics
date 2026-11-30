@@ -17,6 +17,20 @@ inline constexpr double kDiversityObjTolerance = 0.10;
 // Minimum Hamming distance (as fraction of integer vars) to qualify as diverse.
 inline constexpr double kDiversityMinHammingFrac = 0.05;
 
+// The diversity radius (#313): cuOpt's start value and `population_size`, and
+// an update rule of our own, since cuOpt's is called from nowhere.  The radius
+// widens by `kRadiusStep` once an admission leaves more than `kRadiusWidenFill`
+// of the capacity, if enough members survive it, and narrows by the same when
+// evictions leave fewer: max(`kRadiusKeepMin`, capacity / 4) of them.
+inline constexpr int kRadiusPoolCapacity = 32;
+inline constexpr int kRadiusStep = 2;
+inline constexpr double kRadiusWidenFill = 0.75;
+inline constexpr int kRadiusKeepMin = 4;
+
+// `mip_heuristic_pool_radius`: no radius, cuOpt's start value throughout (what
+// cuOpt runs), or the adapted one.
+enum class RadiusMode : std::uint8_t { kOff = 0, kFixed = 1, kAdaptive = 2 };
+
 // Relative margin an offer must clear to count as having moved the pool's
 // best objective, with an absolute floor of the same size (issue #116).
 //
@@ -74,11 +88,31 @@ public:
         double objective;
         int source;
         SolutionPtr solution;
+        // The pool's own index of the entry, for its distances and hash.
+        int slot = -1;
+    };
+
+    // How spread out the members are (`diversity`).
+    struct Diversity {
+        int members = 0;
+        int num_integers = 0;
+        // The similarity radius, 0 without one: two points are similar when
+        // they differ in fewer integer columns.  Then how often it widened
+        // and narrowed.
+        int radius = 0;
+        int widened = 0;
+        int narrowed = 0;
+        // Over all pairs, in integer columns; 0 below two members.
+        double mean_distance = 0.0;
     };
 
     // Lower objectives are better: every objective offered is in the
     // `ProblemView`'s minimisation form (#170).
-    explicit SolutionPool(int capacity);
+    //
+    // A `mode` other than `kOff` replaces admission rules 0 to 2 below by
+    // cuOpt's (#313).  The radius comes from the integer mask, so without one
+    // it changes nothing.
+    explicit SolutionPool(int capacity, RadiusMode mode = RadiusMode::kOff);
 
     // Set the integer variable mask.  Must be called before diversity-aware
     // insertion can take effect.  is_integer[j] == true iff variable j is
@@ -150,18 +184,37 @@ public:
     // holds its integer assignment, and a second copy would only crowd the
     // pool.
     //
-    // The scan for twins, or for rule 2 the full Hamming scan, runs outside
-    // the lock, on a pointer snapshot of the entries, and its verdict is applied only if the pool
-    // has not changed since (`generation_`); otherwise the decision is taken
-    // again against the new entries, rescanning only the ones the earlier
-    // scan has not seen.  So each offer is decided exactly as one hold of
-    // the lock over the whole decision would decide it.
+    // With a radius (#313), after cuOpt's `add_solution`: distance is Hamming
+    // on the rounded integer columns, and two points are similar when fewer
+    // than `radius` of them differ.
+    //   - A full pool refuses an offer that does not beat its worst entry.
+    //   - An offer whose integer columns hash as an entry's, and that does
+    //     not beat that entry by the margin, is refused without a scan.
+    //   - The first similar entry, best first, decides: the offer must beat
+    //     it by the margin, then evicts every similar entry, else it is
+    //     refused.  With none similar it is inserted, evicting the worst
+    //     entry when full.
+    //   - An incumbent (`kAlways`, or an offer that moves the watermark) is
+    //     admitted whatever is similar to it, unless it is a twin it does
+    //     not beat.  The best entry is evicted only by an offer that beats
+    //     it.
+    //   - With `kAdaptive` every admission may widen or narrow the radius
+    //     (`adapt_radius`), from the offers alone: no clock and no draw.
+    //
+    // Either way, an offer no path can admit is refused under the lock
+    // before its point is read, copied or anything is allocated (#328).
+    //
+    // The scan for twins, or for rule 2 and the radius the full Hamming scan,
+    // runs outside the lock, on a pointer snapshot of the entries, and its verdict is applied only
+    // if the pool has not changed since (`generation_`); otherwise the decision is taken again
+    // against the new entries, rescanning only the ones the earlier scan has not seen.  So each
+    // offer is decided exactly as one hold of the lock over the whole decision would decide it.
     enum class Admission { kPolicy, kAlways };
     [[nodiscard]] AddResult try_add(double obj, SolutionPtr sol, int source,
                                     Admission admission = Admission::kPolicy);
 
     // The same, for a caller holding the vector: it is copied into a
-    // `shared_ptr` before the lock is taken, offered or not.
+    // `shared_ptr` only when the offer is not refused outright.
     [[nodiscard]] AddResult try_add(double obj, const std::vector<double>& sol, int source);
 
     // Atomically snapshot feasibility and current best objective.
@@ -220,6 +273,10 @@ public:
 
     int size();
 
+    // The members' spread, measured on pointers taken under the lock:
+    // O(members^2 * integer columns), for a log line at a dispatch's end.
+    [[nodiscard]] Diversity diversity();
+
     // Test seam: called by `try_add` between a scan and the hold
     // of the lock that applies it, on the offering thread with no lock
     // held, so a test can move the pool mid-scan deterministically and
@@ -249,6 +306,35 @@ private:
     };
     using MaskPtr = std::shared_ptr<const IntegerColumns>;
 
+    // One offer's scan across its attempts, outside the lock.
+    struct Scan;
+
+    // Whether the offer can be refused without reading its point; takes the
+    // lock.  `mask` gets the current mask, for the hash.
+    [[nodiscard]] bool refused_outright(double obj, Admission admission, MaskPtr& mask);
+
+    // The rest of `try_add`, for a point that is finite.
+    [[nodiscard]] AddResult decide(double obj, SolutionPtr sol, int source, Admission admission,
+                                   const MaskPtr& mask);
+
+    // Lock held, with `dists` to every entry up to the first refusal: make
+    // room for an offer at `obj`, or refuse it.
+    [[nodiscard]] bool make_room(const std::vector<int>& dists, double obj, bool unconditional,
+                                 std::vector<SolutionPtr>& evicted);
+
+    // Lock held, after an admission, with what it evicted: widen or narrow
+    // the radius, dropping the members a wider one calls similar to a better
+    // one.  The entry in slot `keep_slot`, when not negative, stays whatever
+    // the radius says.
+    void adapt_radius(int keep_slot, std::vector<SolutionPtr>& evicted);
+
+    // Lock held: a slot for a new entry hashing to `hash`, its distances
+    // taken from `scan`.
+    int take_slot(std::uint64_t hash, const Scan& scan);
+
+    // Lock held: remove entry `idx`, parking its vector in `evicted`.
+    void drop(std::ptrdiff_t idx, std::vector<SolutionPtr>& evicted);
+
     // Hamming distance on the integer columns `index` lists, over the
     // columns both vectors have.
     static int hamming_distance(const std::vector<int>& index, const std::vector<double>& a,
@@ -273,6 +359,15 @@ private:
     // describes the pool (see `try_add`).
     std::uint64_t generation_ = 0;
     std::function<void()> scan_hook_;
+    // The radius (#313), under mtx_ but for the mode.
+    RadiusMode mode_;
+    int radius_ = 1;
+    int widened_ = 0;
+    int narrowed_ = 0;
+    std::vector<std::uint64_t> hashes_;  // by slot
+    std::vector<int> distances_;         // by slot pair, capacity^2
+    std::vector<int> free_slots_;
+    std::vector<int> kept_;  // `adapt_radius`'s scratch
     // Best objective ever accepted, and whether anything has been.  The
     // predicate `improved_best` is decided against, under mtx_; monotone
     // by construction, unlike `entries_.front()` — see `try_add`.

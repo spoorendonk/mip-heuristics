@@ -7,8 +7,10 @@
 #include <utility>
 #include <vector>
 
-std::shared_ptr<SolutionPool> make_solution_pool(const std::vector<HighsVarType>& integrality) {
-    auto pool = std::make_shared<SolutionPool>(kPoolCapacity);
+std::shared_ptr<SolutionPool> make_solution_pool(const std::vector<HighsVarType>& integrality,
+                                                 RadiusMode mode) {
+    auto pool = std::make_shared<SolutionPool>(
+        mode == RadiusMode::kOff ? kPoolCapacity : kRadiusPoolCapacity, mode);
     std::vector<bool> int_mask(integrality.size());
     for (size_t j = 0; j < integrality.size(); ++j) {
         int_mask[j] = (integrality[j] != HighsVarType::kContinuous);

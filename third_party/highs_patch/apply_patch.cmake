@@ -318,7 +318,10 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # Version 70 adds `mip_heuristic_scylla_objective_cut` (#412): a bool
 # record, default false, adding cuOpt's objective cut row to Scylla's
 # projection LP once an incumbent exists.
-set(PATCH_VERSION "70")
+#
+# Version 71 adds `mip_heuristic_pool_radius` (#313): an int record, default
+# 0, 0 to 2, giving the solution pool a diversity radius.
+set(PATCH_VERSION "71")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -690,6 +693,7 @@ set(_patch_options
     "mip_heuristic_scylla_objective_cut:bool:false:-:Keep the Scylla presolve heuristic's pump going after the first incumbent, as cuOpt does: its projection LP takes the row objective <= best - max(0.1% of |best|, 1e-7), moved down as the incumbent improves, and a pump whose LP is infeasible under the cut stops. Needs mip_heuristic_scylla_effort above 0"
     "mip_heuristic_fj_gpu:bool:false:-:Race GPU FeasibilityJump climbers against the CPU FeasibilityJump presolve workers. Needs a MIP_HEURISTICS_CUDA build. Any other build warns and runs FeasibilityJump on the CPU only"
     "mip_heuristic_fj_gpu_grid:bool:false:-:Not yet functional and read by nothing: setting it changes no run. Reserved to make mip_heuristic_fj_gpu race one cuOpt-style grid climber, which scores many candidate moves in parallel per step, in place of today's batch of GPU climbers"
+    "mip_heuristic_pool_radius:int:0:2:Similarity radius of the heuristics' shared solution pool. 0 none. 1 cuOpt's, 1 to 10 integer columns by model size. 2 starting there, widened as the pool fills and narrowed as it empties. With a radius, a solution within it of pool members replaces all of them when it is better and is refused otherwise, a new incumbent always enters, and the pool holds up to 32 solutions instead of 10"
     "mip_heuristic_early_fj_effort:double:0.0:${kEffortMax}:Effort budget multiplier for FeasibilityJump on the original model while presolve runs, one worker on a thread of its own, as a multiple of the original model's nnz<<10. It stops when presolve returns, and its best solution becomes the MIP start, kept in original space as the answer unless the solve finds better. The default 0 disables it"
     "mip_heuristic_long_lived:bool:false:-:Keep an owner for heuristics that run on threads of their own beside branch and bound for the main MIP's whole solve, whose solutions the solving thread installs at HiGHS's external-solution poll points and once more at the end. mip_heuristic_long_lived_threads sets how many such threads run. The default false allocates nothing and starts no thread"
     "mip_heuristic_long_lived_threads:int:0:kHighsIInf:Number of long-lived heuristic threads beside branch and bound, dealt round-robin to FeasibilityJump, LocalMIP, ruin-and-repair and recombine, those whose effort option is above zero, from the end of the presolve heuristics to the end of the solve, paused across each restart. Needs mip_heuristic_long_lived. The default 0 starts none")
