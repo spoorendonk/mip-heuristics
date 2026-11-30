@@ -1725,7 +1725,8 @@ TEST_CASE("long-lived gpu: a failed race is no producer when the pool resumes",
     mipsolver.mipdata_->upper_bound = kHighsInf;
     bare.owner->resume();
     std::vector<heuristics::SolutionQueue::Entry> queued;
-    bare.owner->queue().take(queued);
+    heuristics::SolutionQueue::Entry crowded;
+    REQUIRE_FALSE(bare.owner->queue().take(queued, crowded));
     CHECK(queued.empty());
 }
 
