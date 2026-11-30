@@ -866,6 +866,60 @@ TEST_CASE("SolutionPool radius: it widens, narrows and returns to its start", "[
     REQUIRE(spread.members == 1);
 }
 
+// #432: what `crowded` says, and what it does not.
+TEST_CASE("SolutionPool radius: crowded marks the radius's refusals alone", "[pool][radius]") {
+    const auto unlimited = [] {
+        auto pool = std::make_unique<SolutionPool>(/*capacity=*/8, RadiusMode::kFixed);
+        pool->set_integer_mask(std::vector<bool>(kRadiusNcol, true));
+        add_bases(*pool);
+        return pool;
+    };
+    SECTION("a similar member it does not beat") {
+        auto pool = unlimited();
+        const auto added = pool->try_add(105.0, near_base(0, 2), kSourceA);
+        REQUIRE_FALSE(added.accepted);
+        REQUIRE(added.crowded);
+    }
+    SECTION("the widening it triggered") {
+        SolutionPool pool(/*capacity=*/8, RadiusMode::kAdaptive);
+        pool.set_integer_mask(std::vector<bool>(kRadiusNcol, true));
+        add_bases(pool);
+        REQUIRE(pool.try_add(104.0, near_base(0, 5), kSourceA).accepted);
+        REQUIRE(pool.try_add(105.0, near_base(1, 5), kSourceA).accepted);
+        const auto added = pool.try_add(106.0, near_base(2, 5), kSourceA);
+        REQUIRE(pool.diversity().radius == 8);
+        REQUIRE_FALSE(added.accepted);
+        REQUIRE(added.crowded);
+    }
+    SECTION("not a twin, not a non-finite point, not an admission") {
+        auto pool = unlimited();
+        REQUIRE_FALSE(pool->try_add(100.0, ones({{0, 10}}), kSourceA).crowded);
+        auto x = near_base(0, 1);
+        x[0] = std::numeric_limits<double>::quiet_NaN();
+        REQUIRE_FALSE(pool->try_add(105.0, x, kSourceA).crowded);
+        const auto added = pool->try_add(105.0, near_base(0, 5), kSourceA);
+        REQUIRE(added.accepted);
+        REQUIRE_FALSE(added.crowded);
+    }
+    SECTION("not a full pool's refusal on the objective") {
+        auto pool = unlimited();
+        for (int c = 0; c < 4; ++c) {
+            REQUIRE(pool->try_add(200.0 + c, near_base(c, 5), kSourceA).accepted);
+        }
+        REQUIRE(pool->size() == 8);
+        const auto added = pool->try_add(300.0, near_base(0, 2), kSourceA);
+        REQUIRE_FALSE(added.accepted);
+        REQUIRE_FALSE(added.crowded);
+    }
+    SECTION("not without a radius") {
+        SolutionPool pool(/*capacity=*/8);
+        pool.set_integer_mask(std::vector<bool>(kRadiusNcol, true));
+        REQUIRE(pool.try_add(100.0, ones({{0, 10}}), kSourceA).accepted);
+        REQUIRE_FALSE(pool.try_add(110.0, ones({{0, 10}}), kSourceA).crowded);
+        REQUIRE_FALSE(pool.try_add(105.0, near_base(0, 2), kSourceA).crowded);
+    }
+}
+
 TEST_CASE("SolutionPool radius: a widening that would leave too few members is refused",
           "[pool][radius]") {
     const RadiusMode mode = GENERATE(RadiusMode::kFixed, RadiusMode::kAdaptive);

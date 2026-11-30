@@ -45,7 +45,8 @@ public:
 
     // What one offer did, in the two senses that matter (#116).
     //
-    // `accepted` is the pool's admission verdict, unchanged since #111.
+    // `accepted` is the pool's admission verdict, unchanged since #111, also
+    // when a crowded offer (#432) got in through the solver's verdict.
     // `improved_incumbent` is whether the offer moved the best objective
     // the solve knows — decided by `SolutionPool` against the best it held
     // before the insertion, which is the same thing while a presolve
@@ -113,28 +114,36 @@ public:
     [[nodiscard]] OfferResult offer(double objective, const std::vector<double>& solution,
                                     const WorkerTrace& trace, size_t effort_at);
 
-    // An accepted offer whose `on_accept` has not run (`offer_held`).
+    // An offer `offer_held` held: one the pool accepted, whose `on_accept`
+    // has not run, or a crowded one, whose retry has not.
     struct Held {
         double objective = 0.0;
         std::vector<double> solution;
         int source = 0;
         WorkerTrace trace;
         size_t effort_at = 0;
+        bool crowded = false;
     };
 
     // `offer`, with the same verdicts and count, except that an accepted
-    // offer's `on_accept` does not run: the offer is appended to `held`, for
-    // `release` on a thread `on_accept` may run on.  For an offering thread
-    // that must not submit to HiGHS itself: the first dispatch's GPU
-    // climbers, whose plain thread has no HiGHS executor for `trySolution`'s
-    // repair LP (#409).  Thread-safe as `offer` is; `held` is the caller's.
+    // offer's `on_accept`, or a crowded offer's retry, does not run: the
+    // offer is appended to `held`, for `release` on a thread `on_accept` may
+    // run on.  For an offering thread that must not submit to HiGHS itself:
+    // the first dispatch's GPU climbers, whose plain thread has no HiGHS
+    // executor for `trySolution`'s repair LP (#409).  Thread-safe as `offer`
+    // is; `held` is the caller's.
     [[nodiscard]] OfferResult offer_held(double objective, const std::vector<double>& solution,
                                          const WorkerTrace& trace, size_t effort_at,
                                          std::vector<Held>& held);
 
-    // Runs `on_accept` for an offer `offer_held` held.
+    // Runs `on_accept`, or the crowded retry, for an offer `offer_held` held.
     void release(const Held& held) {
-        on_accept(held.objective, held.solution, held.source, held.trace, held.effort_at);
+        if (held.crowded) {
+            static_cast<void>(
+                retry(held.objective, held.solution, held.source, held.trace, held.effort_at));
+        } else {
+            on_accept(held.objective, held.solution, held.source, held.trace, held.effort_at);
+        }
     }
 
     // Number of offers the pool has accepted since construction.  The
@@ -177,6 +186,23 @@ protected:
     virtual void on_accept(double objective, const std::vector<double>& solution, int source,
                            const WorkerTrace& trace, size_t effort_at);
 
+    // The two below are for an offer the pool refused as crowded
+    // (`SolutionPool::AddResult`, #432): the pool judges "incumbent" on its
+    // own best, the solver on its bound, and they part when the solver
+    // refused a point the pool took.
+    //
+    // Whether the solver might take `solution`: lock-free, on the offering
+    // worker's thread, and wrong at worst by asking `on_crowded` in vain.
+    [[nodiscard]] virtual bool beats_solver(const std::vector<double>& /*solution*/) const {
+        return false;
+    }
+    // Try the solver with it; true when the solver's bound fell, whereupon the
+    // pool admits it.  Under `on_accept`'s threading.
+    virtual bool on_crowded(double /*objective*/, const std::vector<double>& /*solution*/,
+                            int /*source*/, const WorkerTrace& /*trace*/, size_t /*effort_at*/) {
+        return false;
+    }
+
     // Never null.
     std::shared_ptr<SolutionPool> pool_;
     // Tag for everything offered.  Written only between parallel regions
@@ -185,7 +211,19 @@ protected:
 
 private:
     // The pool's verdicts on one offer, counted in `accepted_`.
-    [[nodiscard]] OfferResult admit(double objective, const std::vector<double>& solution);
+    [[nodiscard]] SolutionPool::AddResult admit(double objective,
+                                                const std::vector<double>& solution);
+
+    // Whether a refused offer is worth a retry.
+    [[nodiscard]] bool worth_retry(const SolutionPool::AddResult& added,
+                                   const std::vector<double>& solution) const {
+        return added.crowded && beats_solver(solution);
+    }
+
+    // `on_crowded`, and on its word the pool's unconditional admission,
+    // counted in `accepted_`.  Returns its word.
+    bool retry(double objective, const std::vector<double>& solution, int source,
+               const WorkerTrace& trace, size_t effort_at);
 
     std::atomic<size_t> accepted_{0};
 };

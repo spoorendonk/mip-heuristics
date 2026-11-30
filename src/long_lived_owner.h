@@ -128,20 +128,34 @@ public:
     [[nodiscard]] bool push(int epoch, int source, const HighsObjective& objective,
                             const std::vector<double>& x);
 
-    // Solving thread: move every entry into `out` (cleared first).
-    void take(std::vector<Entry>& out);
+    // Producer side, any thread: a point the pool refused as crowded (#432).
+    // Holds the best one that clears the published bound by the pool's margin,
+    // apart from the entries `push` keeps and displacing none of them; refuses
+    // it when its epoch is not the published one or no tries are left.
+    // Returns whether it was taken.
+    [[nodiscard]] bool push_crowded(int epoch, int source, const HighsObjective& objective,
+                                    const std::vector<double>& x);
 
-    // Solving thread: the bound, epoch and callback state producers filter
-    // against from now on.  Entries of an older epoch still queued are
-    // dropped and counted in the return value.
-    size_t publish(int epoch, double bound, bool callback_sees_all);
+    // Solving thread: move every entry into `out` (cleared first), and the
+    // crowded one, if any, into `crowded`, whose buffer is reused.  Returns
+    // whether there was one.
+    [[nodiscard]] bool take(std::vector<Entry>& out, Entry& crowded);
+
+    // Solving thread: the bound, epoch, callback state and whether crowded
+    // points may still be tried, which producers filter against from now on.
+    // Entries of an older epoch still queued are dropped and counted in the
+    // return value.
+    size_t publish(int epoch, double bound, bool callback_sees_all, bool tries_left);
 
 private:
     std::mutex mtx_;
     std::vector<Entry> entries_;
+    Entry crowded_;
+    bool has_crowded_ = false;
     int epoch_ = 0;
     double bound_ = std::numeric_limits<double>::infinity();
     bool callback_sees_all_ = true;
+    bool tries_left_ = true;
 };
 
 // What `LongLived` (long_lived.h) allocates when the option is on: the
@@ -253,7 +267,8 @@ public:
     // (dropping older entries), take the queue and hand HiGHS, best first,
     // every entry that may still improve its bound (all of them while the
     // MIP solution callback sees every `trySolution`), each under its own
-    // source tag.  Then admit the incumbent again if an entry moved it,
+    // source tag, and last the best crowded point, if it may improve the
+    // bound and tries are left.  Then admit the incumbent again if an entry moved it,
     // under that entry's tag: it is in the pool already unless evicted
     // since, and the twin rule keeps a second copy out.  Last, republish the
     // bound.  Solving thread.
@@ -347,6 +362,9 @@ private:
     int pool_epoch_;
     // `highs_bound` when the incumbent was last fed, +inf in a new epoch.
     double fed_bound_ = std::numeric_limits<double>::infinity();
+    // Crowded points HiGHS may still refuse before its bound falls or an
+    // epoch ends (#432).
+    int tries_ = kMaxCrowdedTries;
     // Between `carry_pool` and `resume`: the old epoch's members, in the
     // original space.
     std::vector<CarriedMember> carried_;
@@ -377,6 +395,7 @@ private:
     std::exception_ptr error_;
     // `drain`'s scratch, kept for its capacity.
     std::vector<SolutionQueue::Entry> drained_;
+    SolutionQueue::Entry crowded_;
     std::atomic<size_t> submitted_{0};
     std::atomic<size_t> dropped_{0};
 };
@@ -405,6 +424,14 @@ public:
 private:
     void on_accept(double objective, const std::vector<double>& solution, int source,
                    const WorkerTrace& trace, size_t effort_at) override;
+    // The width only: the queue asks the rest, under its lock.
+    [[nodiscard]] bool beats_solver(const std::vector<double>& solution) const override {
+        return solution.size() == cost_.size();
+    }
+    // Queues it and answers false: the solving thread decides, and admits it
+    // to the pool itself (`LongLivedOwner::drain`).
+    bool on_crowded(double objective, const std::vector<double>& solution, int source,
+                    const WorkerTrace& trace, size_t effort_at) override;
 
     SolutionQueue& queue_;
     // `model_->col_cost_` at construction: the producer may not read

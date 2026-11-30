@@ -14,7 +14,9 @@ linked from each entry.
   evictions empty it. A solution within the radius of pool members
   replaces all of them when it is better and is refused otherwise. A new
   incumbent always enters, and the best member leaves only for a better
-  one. The pool then holds up to 32 solutions instead of 10.
+  one. A point the radius refuses that improves on HiGHS's bound is still
+  tried there, at most four times in a row without success (#432). The
+  pool then holds up to 32 solutions instead of 10.
   `log_dev_level=3` logs the pool's spread as `[Pool]` lines, and as more
   fields of `[LongLivedPool]`. A default run is unchanged; a refused pool
   offer no longer copies or allocates (#328).

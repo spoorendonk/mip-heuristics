@@ -22,6 +22,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -207,7 +208,11 @@ public:
         if (!fresh_.empty()) {
             const std::scoped_lock lock(held_mutex_);
             for (SolutionSink::Held& find : fresh_) {
-                held_.push_back(std::move(find));
+                if (!find.crowded) {
+                    held_.push_back(std::move(find));
+                } else if (!crowded_ || find.objective < crowded_->objective) {
+                    crowded_ = std::move(find);
+                }
             }
         }
         fresh_.clear();
@@ -215,11 +220,10 @@ public:
     }
 
     // Hands every held find to `on_accept`, in the order the pool took
-    // them; returns at once while another call releases.  On a thread with
-    // a HiGHS executor.  A flag, not a mutex: a worker that picked up
-    // another slot's attempt inside `trySolution` would otherwise try to
-    // lock a mutex it holds.  A throw drops the rest of its batch, already
-    // counted in `accepted()`; it ends the dispatch anyway.
+    // them, then the crowded one to its retry; returns at once while another call releases.  On a
+    // thread with a HiGHS executor.  A flag, not a mutex: a worker that picked up another slot's
+    // attempt inside `trySolution` would otherwise try to lock a mutex it holds.  A throw drops the
+    // rest of its batch, already counted in `accepted()`; it ends the dispatch anyway.
     void release() {
         if (releasing_flag_.exchange(true, std::memory_order_acquire)) {
             return;
@@ -227,12 +231,17 @@ public:
         try {
             // Cleared first, so a batch a throw cut short is not swapped back.
             releasing_.clear();
+            std::optional<SolutionSink::Held> crowded;
             {
                 const std::scoped_lock lock(held_mutex_);
                 releasing_.swap(held_);
+                crowded.swap(crowded_);
             }
             for (const SolutionSink::Held& find : releasing_) {
                 sink_.release(find);
+            }
+            if (crowded) {
+                sink_.release(*crowded);
             }
         } catch (...) {
             releasing_flag_.store(false, std::memory_order_release);
@@ -246,8 +255,11 @@ private:
     // Set while a call releases, so finds go out in order.
     std::atomic<bool> releasing_flag_{false};
     std::mutex held_mutex_;
-    std::vector<SolutionSink::Held> fresh_;      // the GPU thread's own
-    std::vector<SolutionSink::Held> held_;       // guarded by `held_mutex_`
+    std::vector<SolutionSink::Held> fresh_;  // the GPU thread's own
+    std::vector<SolutionSink::Held> held_;   // guarded by `held_mutex_`
+    // The best crowded find pending (#432), after the batch: whatever crowded
+    // it out goes to the solver first.  Guarded by `held_mutex_`.
+    std::optional<SolutionSink::Held> crowded_;
     std::vector<SolutionSink::Held> releasing_;  // guarded by `releasing_flag_`
 };
 

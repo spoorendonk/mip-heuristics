@@ -143,9 +143,15 @@ public:
     // `improved_best` implies `accepted`: an offer that beats the best
     // beats the worst too, so it takes the standard replacement path, and
     // an offer that moves the watermark replaces its twin, if it has one.
+    //
+    // `crowded` says the radius alone refused the offer (#432): a similar
+    // member it does not beat, or the widening its own admission triggered.
+    // Never set without a radius, for a twin by hash, or for a full pool's
+    // refusal on the objective.
     struct AddResult {
         bool accepted = false;
         bool improved_best = false;
+        bool crowded = false;
     };
 
     // Try to add a solution.  What happens to an accepted one beyond the
@@ -203,7 +209,8 @@ public:
     //     not beat.  The best entry is evicted only by an offer that beats
     //     it.
     //   - With `kAdaptive` every admission may widen or narrow the radius
-    //     (`adapt_radius`), from the offers alone: no clock and no draw.
+    //     (`adapt_radius`), from the offers and what HiGHS made of the crowded
+    //     ones (`kAlways`, #432): no clock and no draw.
     //
     // Either way, an offer no path can admit on its objective alone is
     // refused under the lock before its point is read, copied or anything is

@@ -194,7 +194,38 @@ void IncumbentSink::sync_highs_bound() {
     // No `IncumbentSink` outlives a restart (one per `run_sequential`, one
     // per `fpr_lp` dive), so between a dispatch boundary and the last
     // `on_accept` only `trySolution`, under `highs_mtx_`, moves the bound.
-    highs_bound_.store(highs_bound(mipsolver_), std::memory_order_relaxed);
+    const double bound = highs_bound(mipsolver_);
+    if (bound < highs_bound_.exchange(bound, std::memory_order_relaxed)) {
+        tries_.store(kMaxCrowdedTries, std::memory_order_relaxed);
+    }
+}
+
+bool IncumbentSink::beats_solver(const std::vector<double>& solution) const {
+    return tries_.load(std::memory_order_relaxed) > 0 &&
+           std::cmp_equal(solution.size(), mipsolver_.numCol()) &&
+           clears_margin(highs_objective(mipsolver_.model_->col_cost_, solution).value,
+                         highs_bound_.load(std::memory_order_relaxed));
+}
+
+bool IncumbentSink::on_crowded(double objective, const std::vector<double>& solution, int source,
+                               const WorkerTrace& trace, size_t effort_at) {
+    {
+        std::scoped_lock guard(highs_mtx_);
+        // Again, under the lock: a peer may have spent the tries or lowered
+        // the bound.
+        if (!beats_solver(solution)) {
+            return false;
+        }
+        const double before = highs_bound_.load(std::memory_order_relaxed);
+        mipsolver_.mipdata_->trySolution(solution, source);
+        sync_highs_bound();
+        if (!(highs_bound_.load(std::memory_order_relaxed) < before)) {
+            tries_.fetch_sub(1, std::memory_order_relaxed);
+            return false;
+        }
+    }
+    trace_offer(trace, effort_at, objective);
+    return true;
 }
 
 bool IncumbentSink::reaches_highs(const std::vector<double>& solution) const {

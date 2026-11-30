@@ -388,12 +388,13 @@ TEST_CASE("long-lived: publishing a later epoch drops the older epoch's entries"
 
     REQUIRE(push_from_producer(0));
     REQUIRE(push_from_producer(0));
-    REQUIRE(queue.publish(1, inf, false) == 2);
+    REQUIRE(queue.publish(1, inf, false, true) == 2);
     REQUIRE_FALSE(push_from_producer(0));
     REQUIRE(push_from_producer(1));
 
     std::vector<heuristics::SolutionQueue::Entry> taken;
-    queue.take(taken);
+    heuristics::SolutionQueue::Entry crowded;
+    REQUIRE_FALSE(queue.take(taken, crowded));
     REQUIRE(taken.size() == 1);
     REQUIRE(taken.front().epoch == 1);
 }
@@ -483,7 +484,8 @@ TEST_CASE("long-lived pool: two sinks over one pool keep their own tags while of
     }
     // And each accepted point went on to the queue under the same tag.
     std::vector<heuristics::SolutionQueue::Entry> queued;
-    bare.owner->queue().take(queued);
+    heuristics::SolutionQueue::Entry crowded;
+    REQUIRE_FALSE(bare.owner->queue().take(queued, crowded));
     REQUIRE(queued.size() == static_cast<size_t>(kPoolCapacity));
     for (const heuristics::SolutionQueue::Entry& entry : queued) {
         REQUIRE(entry.source == tag_of(entry.x));
@@ -630,7 +632,8 @@ TEST_CASE("long-lived: a full queue gives an older epoch's entry up for a newer 
     REQUIRE(queue.push(1, kSolutionSourceFJ, worse, x));
 
     std::vector<heuristics::SolutionQueue::Entry> taken;
-    queue.take(taken);
+    heuristics::SolutionQueue::Entry crowded;
+    REQUIRE_FALSE(queue.take(taken, crowded));
     REQUIRE(taken.size() == heuristics::kLongLivedQueueCapacity);
     REQUIRE(std::ranges::count_if(taken, [](const auto& e) { return e.epoch == 1; }) == 1);
 }
@@ -1182,7 +1185,8 @@ TEST_CASE("long-lived pool: resume queues a member only when the new space made 
         }
         bare.owner->resume();
         std::vector<heuristics::SolutionQueue::Entry> queued;
-        bare.owner->queue().take(queued);
+        heuristics::SolutionQueue::Entry crowded;
+        REQUIRE_FALSE(bare.owner->queue().take(queued, crowded));
         CHECK(queued.size() == c.queued);
         if (!queued.empty()) {
             CHECK(queued.front().source == kSolutionSourceFPR);

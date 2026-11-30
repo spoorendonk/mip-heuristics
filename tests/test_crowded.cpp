@@ -1,0 +1,248 @@
+// #432: a point the pool's radius refuses, while HiGHS's bound says it would
+// improve, still reaches `trySolution`.
+#include "Highs.h"
+#include "incumbent_sink.h"
+#include "long_lived_owner.h"
+#include "lp_data/HighsCallback.h"
+#include "mip/HighsMipSolver.h"
+#include "mip/HighsMipSolverData.h"
+#include "parallel/HighsParallel.h"
+#include "solution_pool.h"
+#include "test_common.h"
+
+#include <algorithm>
+#include <catch2/catch_test_macros.hpp>
+#include <limits>
+#include <memory>
+#include <vector>
+
+using heuristics::LongLivedOwner;
+using heuristics::LongLivedSink;
+
+namespace {
+
+// 50 to 79 integer columns, so the radius starts at 2 and the points below,
+// one column apart, are similar without being twins.
+constexpr int kNcol = 60;
+
+// Binaries, unit cost except for `kNcol - 1`, and one row asking for ten of
+// the others.  So a point with nine of them is infeasible but may rank better
+// than a feasible one near it.
+struct Cover {
+    Highs highs;
+    HighsCallback cb{&highs};
+    std::unique_ptr<HighsMipSolver> mipsolver;
+
+    Cover() {
+        highs::parallel::initialize_scheduler(1);
+        highs.setOptionValue("output_flag", false);
+        std::vector<HighsInt> index;
+        std::vector<double> value;
+        for (HighsInt j = 0; j < kNcol; ++j) {
+            highs.addVar(0.0, 1.0);
+            highs.changeColIntegrality(j, HighsVarType::kInteger);
+            highs.changeColCost(j, j == kNcol - 1 ? 2.0 : 1.0);
+            if (j < kNcol - 1) {
+                index.push_back(j);
+                value.push_back(1.0);
+            }
+        }
+        highs.addRow(10.0, kHighsInf, static_cast<HighsInt>(index.size()), index.data(),
+                     value.data());
+        // `addRow` leaves the matrix row-wise (`build_bare_mipsolver`).
+        REQUIRE(highs.passModel(highs.getLp()) == HighsStatus::kOk);
+        require_option(highs, "mip_heuristic_pool_radius", 1);
+        highs.setOptionValue("presolve", "off");
+        mipsolver = setup_bare_mipsolver(highs, cb);
+    }
+
+    [[nodiscard]] const std::vector<double>& incumbent() const {
+        return mipsolver->mipdata_->incumbent;
+    }
+};
+
+std::vector<double> ones(int first, int count) {
+    std::vector<double> x(kNcol, 0.0);
+    std::fill_n(x.begin() + first, count, 1.0);
+    return x;
+}
+
+// Objective 9, infeasible: nine of the ten.
+std::vector<double> rejected() {
+    return ones(0, 9);
+}
+
+// Objective 10, feasible, one column from `rejected`.
+std::vector<double> feasible() {
+    return ones(0, 10);
+}
+
+// Objective 11, infeasible, one column from `rejected`: the last column does
+// not help the row.
+std::vector<double> decoy() {
+    auto x = rejected();
+    x[kNcol - 1] = 1.0;
+    return x;
+}
+
+// Objective 11, feasible, far from the others.
+std::vector<double> other_feasible() {
+    return ones(20, 11);
+}
+
+SolutionSink::OfferResult offer(SolutionSink& sink, double objective,
+                                const std::vector<double>& x) {
+    return sink.offer(objective, x, WorkerTrace{.worker = 0}, 0);
+}
+
+}  // namespace
+
+TEST_CASE("crowded: a point near a pool best HiGHS refused reaches trySolution", "[pool][radius]") {
+    const Cover cover;
+    IncumbentSink sink(*cover.mipsolver, kSolutionSourceFPR);
+    REQUIRE(offer(sink, 9.0, rejected()).accepted);
+    REQUIRE(cover.incumbent().empty());
+
+    const auto result = offer(sink, 10.0, feasible());
+    REQUIRE(result.accepted);
+    REQUIRE_FALSE(result.improved_incumbent);
+    REQUIRE(cover.incumbent() == feasible());
+    REQUIRE(sink.accepted() == 2);
+    std::vector<SolutionPool::EntryRef> members;
+    sink.entry_refs(members);
+    REQUIRE(members.size() == 2);
+    REQUIRE(members.front().objective == 9.0);
+    REQUIRE(*members.back().solution == feasible());
+    REQUIRE(members.back().source == kSolutionSourceFPR);
+}
+
+TEST_CASE("crowded: failed tries are bounded until the bound falls or the next dispatch",
+          "[pool][radius]") {
+    const Cover cover;
+    IncumbentSink sink(*cover.mipsolver, kSolutionSourceFPR);
+    REQUIRE(offer(sink, 9.0, rejected()).accepted);
+
+    SECTION("spent: no point is tried until the next dispatch") {
+        for (int i = 0; i < kMaxCrowdedTries; ++i) {
+            REQUIRE_FALSE(offer(sink, 11.0, decoy()).accepted);
+        }
+        REQUIRE_FALSE(offer(sink, 10.0, feasible()).accepted);
+        REQUIRE(cover.incumbent().empty());
+        sink.set_source(kSolutionSourceLocalMIP);
+        REQUIRE(offer(sink, 10.0, feasible()).accepted);
+        REQUIRE(cover.incumbent() == feasible());
+    }
+    SECTION("spent: or until the bound falls") {
+        for (int i = 0; i < kMaxCrowdedTries; ++i) {
+            REQUIRE_FALSE(offer(sink, 11.0, decoy()).accepted);
+        }
+        REQUIRE(offer(sink, 11.0, other_feasible()).accepted);
+        REQUIRE(cover.incumbent() == other_feasible());
+        REQUIRE(offer(sink, 10.0, feasible()).accepted);
+        REQUIRE(cover.incumbent() == feasible());
+    }
+    SECTION("a tie with the bound spends no try") {
+        REQUIRE(offer(sink, 11.0, other_feasible()).accepted);
+        for (int i = 0; i < 2 * kMaxCrowdedTries; ++i) {
+            REQUIRE_FALSE(offer(sink, 11.0, decoy()).accepted);
+        }
+        REQUIRE(offer(sink, 10.0, feasible()).accepted);
+        REQUIRE(cover.incumbent() == feasible());
+    }
+}
+
+TEST_CASE("crowded: a held crowded offer is tried at its release", "[pool][radius]") {
+    const Cover cover;
+    IncumbentSink sink(*cover.mipsolver, kSolutionSourceFJ);
+    std::vector<SolutionSink::Held> held;
+    const WorkerTrace trace{.worker = 0};
+    REQUIRE(sink.offer_held(9.0, rejected(), trace, 0, held).accepted);
+    REQUIRE_FALSE(sink.offer_held(10.0, feasible(), trace, 0, held).accepted);
+    REQUIRE(held.size() == 2);
+    REQUIRE_FALSE(held.front().crowded);
+    REQUIRE(held.back().crowded);
+    REQUIRE(cover.incumbent().empty());
+    for (const auto& find : held) {
+        sink.release(find);
+    }
+    REQUIRE(cover.incumbent() == feasible());
+    REQUIRE(sink.accepted() == 2);
+}
+
+TEST_CASE("crowded: the long-lived drain tries the crowded point after the queue",
+          "[long-lived][radius]") {
+    const Cover cover;
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    REQUIRE(offer(sink, 9.0, rejected()).accepted);
+    REQUIRE_FALSE(offer(sink, 10.0, feasible()).accepted);
+    REQUIRE(cover.incumbent().empty());
+    owner.drain();
+    REQUIRE(cover.incumbent() == feasible());
+    REQUIRE(owner.submitted() == 2);
+    std::vector<SolutionPool::EntryRef> members;
+    owner.pool()->entry_refs(members);
+    const auto installed = std::ranges::find_if(
+        members, [](const SolutionPool::EntryRef& m) { return *m.solution == feasible(); });
+    REQUIRE(installed != members.end());
+    REQUIRE(installed->source == kSolutionSourceFJ);
+    owner.stop();
+}
+
+TEST_CASE("crowded: the long-lived drain bounds its failed tries", "[long-lived][radius]") {
+    const Cover cover;
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    REQUIRE(offer(sink, 9.0, rejected()).accepted);
+    owner.drain();
+    const size_t before = owner.submitted();
+    for (int i = 0; i < kMaxCrowdedTries + 2; ++i) {
+        REQUIRE_FALSE(offer(sink, 11.0, decoy()).accepted);
+        owner.drain();
+    }
+    REQUIRE(owner.submitted() - before == kMaxCrowdedTries);
+    REQUIRE_FALSE(offer(sink, 10.0, feasible()).accepted);
+    owner.drain();
+    REQUIRE(cover.incumbent().empty());
+    // A bound fall refills it.
+    REQUIRE(offer(sink, 11.0, other_feasible()).accepted);
+    owner.drain();
+    REQUIRE(cover.incumbent() == other_feasible());
+    REQUIRE_FALSE(offer(sink, 10.0, feasible()).accepted);
+    owner.drain();
+    REQUIRE(cover.incumbent() == feasible());
+    owner.stop();
+}
+
+TEST_CASE("crowded: the queue's crowded slot displaces nothing and keeps the best",
+          "[long-lived][radius]") {
+    heuristics::SolutionQueue queue;
+    const double inf = std::numeric_limits<double>::infinity();
+    const std::vector<double> x{1.0, 0.0};
+    const HighsObjective entry{.value = 5.0, .magnitude = 1.0};
+    for (size_t i = 0; i < heuristics::kLongLivedQueueCapacity; ++i) {
+        REQUIRE(queue.push(0, kSolutionSourceFJ, entry, x));
+    }
+    const HighsObjective better{.value = 2.0, .magnitude = 1.0};
+    const HighsObjective worse{.value = 3.0, .magnitude = 1.0};
+    REQUIRE(queue.push_crowded(0, kSolutionSourceFJ, worse, x));
+    REQUIRE(queue.push_crowded(0, kSolutionSourceFPR, better, x));
+    REQUIRE_FALSE(queue.push_crowded(0, kSolutionSourceFJ, worse, x));
+    std::vector<heuristics::SolutionQueue::Entry> taken;
+    heuristics::SolutionQueue::Entry crowded;
+    REQUIRE(queue.take(taken, crowded));
+    REQUIRE(taken.size() == heuristics::kLongLivedQueueCapacity);
+    REQUIRE(crowded.source == kSolutionSourceFPR);
+    REQUIRE_FALSE(queue.take(taken, crowded));
+
+    // Refused: another epoch, no tries left, not clear of the bound.
+    REQUIRE_FALSE(queue.push_crowded(1, kSolutionSourceFJ, better, x));
+    queue.publish(0, inf, true, false);
+    REQUIRE_FALSE(queue.push_crowded(0, kSolutionSourceFJ, better, x));
+    queue.publish(0, better.value, true, true);
+    REQUIRE_FALSE(queue.push_crowded(0, kSolutionSourceFJ, better, x));
+    // A pending one goes with its epoch.
+    REQUIRE(queue.push_crowded(0, kSolutionSourceFJ, {.value = 1.0, .magnitude = 1.0}, x));
+    REQUIRE(queue.publish(1, inf, true, true) == 1);
+    REQUIRE_FALSE(queue.take(taken, crowded));
+}

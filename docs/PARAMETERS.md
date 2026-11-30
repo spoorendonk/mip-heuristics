@@ -1487,7 +1487,21 @@ they differ free for FPR to complete.
   below 80, 4 below 200, 8 below 1000, else 10, cuOpt's. The update rule is
   ours: cuOpt (f3fe1a5) runs its start value throughout, as mode 1 does, and
   calls its own update functions from nowhere. No clock and no draw, so at
-  `threads=1` the radius is a function of the offers.
+  `threads=1` the radius is a function of the offers and of what HiGHS made
+  of the crowded ones.
+
+---
+
+### `kMaxCrowdedTries` — crowded offers HiGHS may refuse in a row
+
+- **File**: `src/incumbent_sink.h`
+- **Default**: `4`
+- **Meaning**: With `mip_heuristic_pool_radius` above 0 (#432), a sink
+  hands HiGHS a point the pool's radius refused but that improves on
+  HiGHS's bound. After this many such points HiGHS did not take, no more
+  are tried until the bound falls or the next dispatch (in long-lived mode,
+  the next epoch). It bounds the `trySolution` calls a region HiGHS keeps
+  refusing can cost. A judgement, not measured.
 
 ---
 

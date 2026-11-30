@@ -350,19 +350,9 @@ inline double solve_no_heuristics() {
 // -> `solveLp` -> `solveLpSimplex`), not in anything that looks like a
 // feasibility check (issue #129 cold review; see
 // `tests/test_local_mip.cpp`'s "failed lift falls through" case).
-inline std::unique_ptr<HighsMipSolver> build_bare_mipsolver(Highs& highs, HighsCallback& cb,
-                                                            const char* instance = "flugpl.mps",
-                                                            double time_limit = kHighsInf) {
-    // Disable HiGHS presolve so `runMipPresolve` is a near-no-op
-    // that leaves `mipsolver.model_` pointing at the original LP.
-    // The heuristics' `run` only needs the LP shape and
-    // the `mipdata_` row-major buffers (`ARstart_/ARindex_/ARvalue_`)
-    // that `runSetup` populates; the heavier LP-relaxation
-    // machinery that comes later in `Highs::run` is not needed and
-    // skipping presolve keeps this minimal.
-    highs.setOptionValue("presolve", "off");
-    REQUIRE(highs.readModel(instances_dir() + "/" + instance) == HighsStatus::kOk);
-    require_option(highs, "time_limit", time_limit);
+//
+// `setup_bare_mipsolver` is the part after the model and options are in.
+inline std::unique_ptr<HighsMipSolver> setup_bare_mipsolver(Highs& highs, HighsCallback& cb) {
     auto mipsolver = std::make_unique<HighsMipSolver>(cb, highs.getOptions(), highs.getLp(),
                                                       highs.getSolution());
     mipsolver->timer_.start();
@@ -386,6 +376,22 @@ inline std::unique_ptr<HighsMipSolver> build_bare_mipsolver(Highs& highs, HighsC
         &mipsolver->mipdata_->getCutPool(), &mipsolver->mipdata_->getConflictPool(),
         &mipsolver->mipdata_->getPseudoCost());
     return mipsolver;
+}
+
+inline std::unique_ptr<HighsMipSolver> build_bare_mipsolver(Highs& highs, HighsCallback& cb,
+                                                            const char* instance = "flugpl.mps",
+                                                            double time_limit = kHighsInf) {
+    // Disable HiGHS presolve so `runMipPresolve` is a near-no-op
+    // that leaves `mipsolver.model_` pointing at the original LP.
+    // The heuristics' `run` only needs the LP shape and
+    // the `mipdata_` row-major buffers (`ARstart_/ARindex_/ARvalue_`)
+    // that `runSetup` populates; the heavier LP-relaxation
+    // machinery that comes later in `Highs::run` is not needed and
+    // skipping presolve keeps this minimal.
+    highs.setOptionValue("presolve", "off");
+    REQUIRE(highs.readModel(instances_dir() + "/" + instance) == HighsStatus::kOk);
+    require_option(highs, "time_limit", time_limit);
+    return setup_bare_mipsolver(highs, cb);
 }
 
 // Give `cfg` the variable order `fpr_attempt_begin` used to compute for

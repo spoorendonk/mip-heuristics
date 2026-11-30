@@ -71,6 +71,10 @@ struct HighsObjective {
 // feasible, improving or not, so that no call may be skipped.
 [[nodiscard]] bool callback_sees_all(const HighsMipSolver& mipsolver);
 
+// How many crowded offers in a row (#432) HiGHS may refuse before no more are
+// tried, until its bound falls or the next dispatch (long-lived: epoch).
+inline constexpr int kMaxCrowdedTries = 4;
+
 // What every `SolutionSink` inside a HiGHS solve shares: a pool seeded from
 // the incumbent (or one its owner keeps, #333), the source tag's `[HeurSol]`
 // dispatch context, and the trace line itself.  Where an accepted solution
@@ -163,6 +167,7 @@ public:
     void set_source(int source) {
         begin_dispatch(source);
         sync_highs_bound();
+        tries_.store(kMaxCrowdedTries, std::memory_order_relaxed);
     }
 
 private:
@@ -170,6 +175,15 @@ private:
     // `[HeurSol]` line.
     void on_accept(double objective, const std::vector<double>& solution, int source,
                    const WorkerTrace& trace, size_t effort_at) override;
+
+    // Whether a crowded offer clears `highs_bound_` by the pool's margin, with
+    // tries left.  `clears_margin`, not `may_improve`: a tie would spend a try.
+    // On `highs_objective`, not the offer's own: FJ's running objective drifts.
+    [[nodiscard]] bool beats_solver(const std::vector<double>& solution) const override;
+    // Submit it; on a bound that fell, emit the `[HeurSol]` line, else spend
+    // a try.
+    bool on_crowded(double objective, const std::vector<double>& solution, int source,
+                    const WorkerTrace& trace, size_t effort_at) override;
 
     // Whether `trySolution` could act on `solution` (#243).  Under a flood
     // most accepted offers enter the pool's top-K without beating HiGHS's
@@ -189,9 +203,9 @@ private:
     // HiGHS's incumbent by less than the margin would be lost.
     [[nodiscard]] bool reaches_highs(const std::vector<double>& solution) const;
 
-    // Copy HiGHS's bound into `highs_bound_`: on the dispatching thread with
-    // every parallel region joined, or under `highs_mtx_`, the two places
-    // `upper_bound` may be read.
+    // Copy HiGHS's bound into `highs_bound_`, refilling `tries_` if it fell:
+    // on the dispatching thread with every parallel region joined, or under
+    // `highs_mtx_`, the two places `upper_bound` may be read.
     void sync_highs_bound();
 
     // Serialises `trySolution`: `HighsMipSolverData::addIncumbent` is not
@@ -203,4 +217,6 @@ private:
     // `reaches_highs`.  `upper_bound` only falls between syncs, so a relaxed
     // read is at worst too high.
     std::atomic<double> highs_bound_{std::numeric_limits<double>::infinity()};
+    // Crowded offers HiGHS may still refuse.  Written as `highs_bound_` is.
+    std::atomic<int> tries_{kMaxCrowdedTries};
 };

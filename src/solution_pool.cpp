@@ -536,6 +536,8 @@ SolutionPool::AddResult SolutionPool::decide(double obj, SolutionPtr sol, int so
                 if (mode_ != RadiusMode::kOff) {
                     if (make_room(scan.dists, obj, always || result.improved_best, evicted)) {
                         insert_sorted();
+                    } else {
+                        result.crowded = true;
                     }
                 } else if (const auto twin = std::ranges::find(scan.dists, 0);
                            twin != scan.dists.end()) {
@@ -615,6 +617,7 @@ SolutionPool::AddResult SolutionPool::decide(double obj, SolutionPtr sol, int so
                     // An incumbent survives the radius it triggers.
                     adapt_radius(always || result.improved_best ? slot : -1, evicted);
                     result.accepted = std::ranges::contains(entries_, slot, &EntryRef::slot);
+                    result.crowded = !result.accepted;
                 }
             }
         }
