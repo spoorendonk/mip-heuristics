@@ -912,14 +912,20 @@ void require_related(const gpu_fj::GridModel& model, const gpu_fj::GridModel::Ar
     }
 }
 
-// A slice size that splits `d`'s table build into several slices.
-std::int64_t small_slices(const gpu_fj::GridModelData& d) {
+// The cells a pass of `d`'s table build gathers: the sum over rows of
+// their length squared.
+std::int64_t gathered_cells(const gpu_fj::GridModelData& d) {
     std::int64_t cells = 0;
     for (std::int32_t row = 0; row < d.nrow; ++row) {
         const std::int64_t len = d.row_start[row + 1] - d.row_start[row];
         cells += len * len;
     }
-    return std::max<std::int64_t>(cells / 16, 1);
+    return cells;
+}
+
+// A slice size that splits `d`'s table build into several slices.
+std::int64_t small_slices(const gpu_fj::GridModelData& d) {
+    return std::max<std::int64_t>(gathered_cells(d) / 16, 1);
 }
 
 }  // namespace
@@ -1022,11 +1028,7 @@ TEST_CASE("gpu_fj: the grid model's related table stays within its work cap", "[
     const Setup s(highs.getLp(), highs.getOptions().log_options);
     const gpu_fj::GridHostModel host(s.problem);
     const gpu_fj::GridModelData d = host.data();
-    std::int64_t work = 0;
-    for (std::int32_t row = 0; row < d.nrow; ++row) {
-        const std::int64_t len = d.row_start[row + 1] - d.row_start[row];
-        work += len * len;
-    }
+    const std::int64_t work = gathered_cells(d);
     REQUIRE(work > 0);
     const std::int64_t slice = small_slices(d);
     const auto build = [&](std::int64_t max_work, int& polls) {

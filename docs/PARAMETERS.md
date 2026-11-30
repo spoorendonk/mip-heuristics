@@ -4234,7 +4234,9 @@ must move with them on a HiGHS bump.
 ### `kGridRelatedMaxWork` — gathered cells a grid table build may sort
 
 - **File**: `src/gpu/grid_model.h`
-- **Default**: `2^33` cells (2048 full slices)
+- **Default**: `2^33` cells: 2048 slices if every slice were full, and
+  fewer than 4096, since two slices in a row hold more than
+  `kGridRelatedSliceCells` together (a lone column past it is one slice)
 - **Meaning**: `GridModel::build` sums, before its first slice, the cells
   a pass of the related table's build gathers (the sum over rows of their
   length squared), and builds no table when that passes this, as it does
