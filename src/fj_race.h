@@ -63,8 +63,9 @@ void warm_gpu();
 // that started it calls this at its end (`EarlyFj`'s destructor), so the
 // creation never runs into the CUDA runtime's exit-time teardown.  No
 // dispatch waits: the wait costs a solve shorter than the creation the rest
-// of it.  A caller of `race` outside a solve must call this itself before
-// exit, as the test binary's listener does after every case (#424).
+// of it.  A caller of `warm_gpu` outside a solve (directly, or through
+// `race` or `race_long_lived`) must call this itself before exit, as the
+// test binary's listener does after every case (#424).
 void wait_gpu_warmup();
 
 // Where the creation `warm_gpu` started stands; `error` is set to why it

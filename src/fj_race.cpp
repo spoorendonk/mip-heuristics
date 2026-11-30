@@ -49,8 +49,9 @@ constexpr std::chrono::milliseconds kContextPoll{1};
 // it at its end (`wait_gpu_warmup`), before any exit.  The destructor's join
 // is a last resort for a creation no solve waited for (`race` called
 // directly): it runs after the teardown, so it is unsafe while one is still
-// in flight.  A caller of `race` outside a solve waits itself, as the test
-// binary does after every case (#424).
+// in flight.  A caller of `warm_gpu` outside a solve (through `race` or
+// `race_long_lived`) waits itself, as the test binary does after every case
+// (#424).
 class ContextWarmup {
 public:
     using State = GpuContext;

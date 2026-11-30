@@ -40,7 +40,9 @@ CATCH_REGISTER_LISTENER(GpuWarmupJoin)
 // `Highs::run` returns, the creation its `EarlyFj` started has ended, so
 // the process may exit.  The context is the process's, so the case says
 // nothing when an earlier case in the same process created it; ctest runs
-// each case in a process of its own.
+// each case in a process of its own.  It catches a lost wait only while the
+// creation (about 0.1-0.9 s) outlasts flugpl's solve (milliseconds); with
+// the wait in, it cannot fail.
 TEST_CASE("fj_race: a solve ends the CUDA context's creation before it returns", "[gpu][fj_gpu]") {
     std::string error;
     if (fj::gpu_context(error) != fj::GpuContext::kPending) {
