@@ -931,6 +931,103 @@ OwnerSolve solve_with_owner(const char* inst, Configure&& configure) {
 
 }  // namespace
 
+// #334: a slot's own point, not one a test pushes, becomes HiGHS's incumbent.
+// No clock decides it: at each poll the solving thread waits in the callback
+// until a slot has offered a point below the chain's best and below HiGHS's
+// bound (the sink queues it before it traces it), and a later poll's drain
+// must install one.  A loaded machine only waits longer; the cap is for a
+// slot that finds nothing.
+TEST_CASE("long-lived slots: a slot finds a point and HiGHS takes it as its incumbent",
+          "[long-lived]") {
+    constexpr auto kCap = std::chrono::seconds(30);
+    const std::thread::id solving_thread = std::this_thread::get_id();
+
+    LongLivedOwner* owner = nullptr;
+    HookGuard guard([&](HighsMipSolver& /*mipsolver*/, LongLivedOwner& o) { owner = &o; });
+
+    std::mutex mtx;
+    std::condition_variable offered;
+    std::vector<std::string> lines;
+    // With `threads=1` the chain offers on the solving thread and a slot on
+    // its own, so the thread tells them apart.
+    double chain_best = kHighsInf;
+    std::vector<double> slot_offers;
+    bool gave_up = false;
+    size_t submitted = 0;
+    double installed = kHighsInf;
+
+    std::function<void(int, const std::string&, const HighsCallbackOutput*)> on_callback =
+        [&](int callback_type, const std::string& message, const HighsCallbackOutput* out) {
+            std::unique_lock lock(mtx);
+            if (callback_type == kCallbackLogging) {
+                lines.push_back(message);
+                if (message.contains("[HeurSol] ")) {
+                    const double obj = std::stod(field(message, "obj"));
+                    if (std::this_thread::get_id() == solving_thread) {
+                        chain_best = std::min(chain_best, obj);
+                    } else {
+                        slot_offers.push_back(obj);
+                        offered.notify_all();
+                    }
+                }
+                return;
+            }
+            if (callback_type != kCallbackMipUserSolution ||
+                out->external_solution_query_origin == kExternalMipSolutionQueryOriginAfterSetup) {
+                return;
+            }
+            const double bound = out->mip_primal_bound;
+            const auto is_slots_own = [&](double obj) {
+                return obj < chain_best - 0.5 && obj == Catch::Approx(bound);
+            };
+            // The drain ran before this callback.
+            if (owner->submitted() > submitted && std::ranges::any_of(slot_offers, is_slots_own)) {
+                installed = std::min(installed, bound);
+            }
+            submitted = owner->submitted();
+            if (installed < kHighsInf || gave_up) {
+                return;
+            }
+            gave_up = !offered.wait_for(lock, kCap, [&] {
+                return std::ranges::any_of(slot_offers, [&](double obj) {
+                    return obj < std::min(chain_best, bound) - 0.5;
+                });
+            });
+        };
+    auto trampoline = [](int callback_type, const std::string& message,
+                         const HighsCallbackOutput* out, HighsCallbackInput* /*in*/, void* data) {
+        (*static_cast<decltype(on_callback)*>(data))(callback_type, message, out);
+    };
+
+    // lseu: integer costs, so a better point is better by 1 or more; the
+    // chain, FPR left out, stops well short of its optimum 1120, and FJ and
+    // LocalMIP get a slot each.  No restart: a pause would drop the slots a
+    // poll waits for.  No sub-MIP heuristic, which could take the incumbent
+    // between a poll's wait and the next drain.
+    Highs h;
+    h.setOptionValue("output_flag", true);
+    h.setOptionValue("log_to_console", false);
+    slots_on(h, 2);
+    require_option(h, "mip_allow_restart", false);
+    require_option(h, "mip_heuristic_run_rins", false);
+    require_option(h, "mip_heuristic_run_rens", false);
+    require_option(h, "mip_heuristic_run_root_reduced_cost", false);
+    require_option(h, "mip_heuristic_fpr_effort", 0.0);
+    REQUIRE(h.setCallback(HighsCallbackFunctionType(trampoline), &on_callback) == HighsStatus::kOk);
+    REQUIRE(h.startCallback(kCallbackLogging) == HighsStatus::kOk);
+    REQUIRE(h.startCallback(kCallbackMipUserSolution) == HighsStatus::kOk);
+    REQUIRE(h.readModel(instances_dir() + "/lseu.mps") == HighsStatus::kOk);
+    REQUIRE(h.run() == HighsStatus::kOk);
+
+    const auto slots = slot_lines(lines);
+    REQUIRE(slots.size() == 2);
+    REQUIRE_FALSE(gave_up);
+    REQUIRE(count_field(slots, "found", "1") > 0);
+    REQUIRE(chain_best > 1120.5);
+    REQUIRE(installed < chain_best - 0.5);
+    REQUIRE(h.getInfo().objective_function_value == Catch::Approx(1120.0));
+}
+
 TEST_CASE("long-lived slots: the time limit stops every slot, and their points reach HiGHS",
           "[long-lived]") {
     // issue-3166 is far from solved at the limit, so B&B is still running
