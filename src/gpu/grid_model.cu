@@ -29,7 +29,10 @@
 // not bounded by the byte cap (a column's cells count a related column
 // once per row they share, so a small table can take many), but known
 // before the build, and the stop predicate is polled between slices of
-// it.  No time limit, so the table is the same on every run.
+// it.  A build whose work passes `kGridRelatedMaxWork` is not started
+// (#421: square47 presolved gathers 4.7e10 cells a pass, minutes of
+// sorting), cuOpt's size cap in the units of this build.  No time limit,
+// so the table is the same on every run.
 
 namespace gpu_fj {
 
@@ -206,10 +209,11 @@ struct Slice {
 // The related-variable table's build, both passes.
 class RelatedBuild {
 public:
-    RelatedBuild(const GridModelView& m, std::int64_t slice_cells,
+    RelatedBuild(const GridModelView& m, std::int64_t slice_cells, std::int64_t max_work,
                  const std::function<bool()>& stopped, GridModel::Impl& out)
         : m_(m),
           slice_cells_(std::max<std::int64_t>(slice_cells, 1)),
+          max_work_(max_work),
           stopped_(stopped),
           out_(out) {}
 
@@ -284,6 +288,12 @@ private:
                     "grid related: work starts", error)) {
                 return fail(result);
             }
+        }
+        // The pass's work, before any slice: `work[ncol]` is 0, so the
+        // scan's last start is the total.
+        if (work_host[ncol] > max_work_) {
+            result = Result::kNone;
+            return false;
         }
         // Greedy slices: a column joins the slice unless that takes it past
         // `slice_cells_`; a column past it alone is a slice of its own.
@@ -458,6 +468,7 @@ private:
 
     const GridModelView& m_;
     std::int64_t slice_cells_;
+    std::int64_t max_work_;
     const std::function<bool()>& stopped_;
     GridModel::Impl& out_;
     std::vector<Slice> slices_;
@@ -475,7 +486,8 @@ std::unique_ptr<GridModel> GridModel::build(const GridModelData& host,
                                             const GridClimber::Options& options, std::string& error,
                                             std::uint64_t max_related_bytes,
                                             std::int64_t slice_cells,
-                                            const std::function<bool()>& stopped) {
+                                            const std::function<bool()>& stopped,
+                                            std::int64_t max_related_work) {
     const auto ncol = static_cast<std::size_t>(host.ncol);
     const auto nrow = static_cast<std::size_t>(host.nrow);
     const auto nnz = static_cast<std::size_t>(host.nnz);
@@ -584,7 +596,7 @@ std::unique_ptr<GridModel> GridModel::build(const GridModelData& host,
     const auto start = std::chrono::steady_clock::now();
     RelatedBuild::Result built = RelatedBuild::Result::kNone;
     {
-        RelatedBuild related(view, slice_cells, stopped, *impl);
+        RelatedBuild related(view, slice_cells, max_related_work, stopped, *impl);
         built = related.run(related_cap, error);
     }
     impl->related_seconds =

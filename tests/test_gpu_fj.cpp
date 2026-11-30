@@ -1012,6 +1012,53 @@ TEST_CASE("gpu_fj: the grid model's related table stays within its byte cap", "[
     }
 }
 
+// #421: a table whose build would gather more than its work cap is not
+// built, before the build looks at a slice, and the model still is.  The
+// cap counts a pass's gathered cells, the sum over rows of their length
+// squared, so the bound on the build's time is known before it starts.
+TEST_CASE("gpu_fj: the grid model's related table stays within its work cap", "[gpu]") {
+    Highs highs;
+    read(highs, "gesa2.mps");
+    const Setup s(highs.getLp(), highs.getOptions().log_options);
+    const gpu_fj::GridHostModel host(s.problem);
+    const gpu_fj::GridModelData d = host.data();
+    std::int64_t work = 0;
+    for (std::int32_t row = 0; row < d.nrow; ++row) {
+        const std::int64_t len = d.row_start[row + 1] - d.row_start[row];
+        work += len * len;
+    }
+    REQUIRE(work > 0);
+    const std::int64_t slice = small_slices(d);
+    const auto build = [&](std::int64_t max_work, int& polls) {
+        std::string error;
+        auto model = gpu_fj::GridModel::build(
+            d, gpu_fj::GridClimber::Options{}, error, std::numeric_limits<std::uint64_t>::max(),
+            slice,
+            [&polls] {
+                ++polls;
+                return false;
+            },
+            max_work);
+        INFO(error);
+        REQUIRE(model != nullptr);
+        return model;
+    };
+    int polls = 0;
+    const auto exact = build(work, polls);
+    REQUIRE(exact->has_related_table());
+    REQUIRE(polls == exact->related_slices());
+    REQUIRE(polls > 2);
+    for (const std::int64_t cap : {work - 1, std::int64_t{0}}) {
+        INFO(cap);
+        polls = 0;
+        const auto none = build(cap, polls);
+        REQUIRE_FALSE(none->has_related_table());
+        REQUIRE(none->related_cells() == 0);
+        REQUIRE(none->related_slices() == 0);
+        REQUIRE(polls == 0);
+    }
+}
+
 // #389: the table's build looks at its stop predicate before every slice,
 // so a stop ends it within one; a stop is no failure, and leaves nothing.
 TEST_CASE("gpu_fj: a stop ends the grid model's table build within one slice", "[gpu]") {

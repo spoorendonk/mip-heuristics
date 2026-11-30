@@ -4231,6 +4231,21 @@ must move with them on a HiGHS bump.
   once before every slice of both passes, each slice waited for before the
   next look. It moves no result: the table is the same for any slice size.
 
+### `kGridRelatedMaxWork` — gathered cells a grid table build may sort
+
+- **File**: `src/gpu/grid_model.h`
+- **Default**: `2^33` cells (2048 full slices)
+- **Meaning**: `GridModel::build` sums, before its first slice, the cells
+  a pass of the related table's build gathers (the sum over rows of their
+  length squared), and builds no table when that passes this, as it does
+  for a table past its byte cap. It bounds the build's time, which the
+  byte cap does not: square47 presolved gathers 4.7e10 cells a pass, about
+  11,800 slices, which takes about 230 s a pass on an RTX 3060 Laptop
+  (#421). The nine other models of #391's timing run gathered at most 1878
+  slices and keep their tables. Past it, the grid climber runs without the
+  table: a step's refresh marks the moved column's rows' columns by
+  walking those rows instead of reading the table.
+
 ### `kGridPollInterval` — the long-lived race's sleep between two polls
 
 - **File**: `src/fj_race.h`

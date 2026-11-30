@@ -33,6 +33,14 @@ inline constexpr std::uint64_t kGridMemoryMargin = std::uint64_t{256} << 20U;
 // and how often it looks at its stop predicate.
 inline constexpr std::int64_t kGridRelatedSliceCells = std::int64_t{1} << 22U;
 
+// The most cells the related table's build gathers in a pass, summed over
+// every column (the sum over rows of their length squared), so the build's
+// time is bounded before it starts; a model past it gets no table, as one
+// past the byte cap does (#421).  Each pass sorts all of them, and the
+// byte cap does not bound them: a column's cells count a related column
+// once per row they share.
+inline constexpr std::int64_t kGridRelatedMaxWork = std::int64_t{1} << 33U;
+
 // For tests of the race's per-epoch side (#317's ruling 7): the device and
 // pinned host allocations every GPU FJ buffer has made in this process so
 // far, and the grid models built (uploaded).  Relaxed counts; any thread.
@@ -47,14 +55,17 @@ public:
     // the device's free memory, and allocates nothing if not.  What remains
     // past them, at most `max_related_bytes`, caps the related table's
     // bytes, its build's scratch included; a table past the cap is not
-    // built, and the model has none.  The build looks at `stopped` before
-    // each slice of `slice_cells` gathered cells; once that returns true it
-    // gives up and returns null with `error` empty.
+    // built, and the model has none; so is a table whose build would gather
+    // more than `max_related_work` cells a pass, decided before any slice.
+    // The build looks at `stopped` before each slice of `slice_cells`
+    // gathered cells; once that returns true it gives up and returns null
+    // with `error` empty.
     static std::unique_ptr<GridModel> build(
         const GridModelData& host, const GridClimber::Options& options, std::string& error,
         std::uint64_t max_related_bytes = std::numeric_limits<std::uint64_t>::max(),
         std::int64_t slice_cells = kGridRelatedSliceCells,
-        const std::function<bool()>& stopped = {});
+        const std::function<bool()>& stopped = {},
+        std::int64_t max_related_work = kGridRelatedMaxWork);
     ~GridModel();
     GridModel(const GridModel&) = delete;
     GridModel& operator=(const GridModel&) = delete;
