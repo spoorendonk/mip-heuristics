@@ -12,7 +12,7 @@
 
 // A pool over columns of `integrality` (`*ProblemView::integrality`), the mask
 // diversity-aware admission measures Hamming distance on: `kPoolCapacity`
-// members, or with a radius (#313) `kRadiusPoolCapacity`.
+// members, or with a radius (#313) and an integer column `kRadiusPoolCapacity`.
 [[nodiscard]] std::shared_ptr<SolutionPool> make_solution_pool(
     const std::vector<HighsVarType>& integrality, RadiusMode mode = RadiusMode::kOff);
 

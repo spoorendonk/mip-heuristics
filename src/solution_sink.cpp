@@ -9,12 +9,16 @@
 
 std::shared_ptr<SolutionPool> make_solution_pool(const std::vector<HighsVarType>& integrality,
                                                  RadiusMode mode) {
-    auto pool = std::make_shared<SolutionPool>(
-        mode == RadiusMode::kOff ? kPoolCapacity : kRadiusPoolCapacity, mode);
     std::vector<bool> int_mask(integrality.size());
+    bool any_integer = false;
     for (size_t j = 0; j < integrality.size(); ++j) {
         int_mask[j] = (integrality[j] != HighsVarType::kContinuous);
+        any_integer = any_integer || int_mask[j];
     }
+    // The radius is measured on integer columns: without one there is none.
+    const bool radius = any_integer && mode != RadiusMode::kOff;
+    auto pool = std::make_shared<SolutionPool>(radius ? kRadiusPoolCapacity : kPoolCapacity,
+                                               radius ? mode : RadiusMode::kOff);
     pool->set_integer_mask(std::move(int_mask));
     return pool;
 }

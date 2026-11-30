@@ -839,14 +839,15 @@ TEST_CASE("SolutionPool radius: it widens, narrows and returns to its start", "[
     REQUIRE(pool.try_add(104.0, near_base(0, 5), kSourceA).accepted);
     REQUIRE(pool.try_add(105.0, near_base(1, 5), kSourceA).accepted);
     REQUIRE(pool.diversity().radius == 4);
-    // The seventh: at radius 8 each cluster keeps its better member.
-    REQUIRE(pool.try_add(106.0, near_base(2, 5), kSourceA).accepted);
+    // The seventh: at radius 8 each cluster keeps its better member, so the
+    // pool does not hold the offer that widened it.
+    REQUIRE_FALSE(pool.try_add(106.0, near_base(2, 5), kSourceA).accepted);
     REQUIRE(pool.diversity().radius == 8);
     REQUIRE(objectives(pool) == std::vector<double>{100.0, 101.0, 102.0, 103.0});
     // Again, with members ten columns from their bases: 8 to 16.
     REQUIRE(pool.try_add(107.0, near_base(0, 10), kSourceA).accepted);
     REQUIRE(pool.try_add(108.0, near_base(1, 10), kSourceA).accepted);
-    REQUIRE(pool.try_add(109.0, near_base(2, 10), kSourceA).accepted);
+    REQUIRE_FALSE(pool.try_add(109.0, near_base(2, 10), kSourceA).accepted);
     REQUIRE(pool.diversity().radius == 16);
     REQUIRE(objectives(pool) == std::vector<double>{100.0, 101.0, 102.0, 103.0});
     // The zero vector is ten columns from every base and better: it evicts
@@ -999,7 +1000,8 @@ TEST_CASE("SolutionPool radius: an offer is decided under the radius as it stand
     bool moved = false;
     pool.set_scan_hook_for_test([&] {
         if (!std::exchange(moved, true)) {
-            REQUIRE(pool.try_add(106.0, near_base(2, 5), kSourceB).accepted);
+            // Its own widening drops it: see the widening test.
+            REQUIRE_FALSE(pool.try_add(106.0, near_base(2, 5), kSourceB).accepted);
         }
     });
     REQUIRE_FALSE(pool.try_add(107.0, near_base(3, 5), kSourceA).accepted);
@@ -1053,6 +1055,16 @@ TEST_CASE("SolutionPool: a dominated offer out of band allocates nothing and is 
     REQUIRE_FALSE(by_ref);
     REQUIRE_FALSE(by_ptr);
     REQUIRE_FALSE(inf);
+    // With a radius a twin is refused by its hash, after a read of the point
+    // but before a copy.
+    if (mode != RadiusMode::kOff) {
+        const auto twin = ones({{20, 10}});
+        const std::int64_t twin_before = t_allocations;
+        const bool twin_by_ref = pool.try_add(101.0, twin, kSourceA).accepted;
+        const std::int64_t twin_after = t_allocations;
+        REQUIRE(twin_after == twin_before);
+        REQUIRE_FALSE(twin_by_ref);
+    }
     // The counter counts: an offer the pool admits copies its point.
     REQUIRE(pool.try_add(99.0, point, kSourceA).accepted);
     REQUIRE(t_allocations > after);

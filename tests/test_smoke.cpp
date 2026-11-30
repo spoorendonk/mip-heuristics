@@ -288,6 +288,8 @@ TEST_CASE("Options: pool_radius is off by default and reaches the chain's pool",
             });
             REQUIRE(pool != lines.end());
             REQUIRE(pool->contains(radius_mode == 0 ? " radius=0 " : " radius=1 "));
+            REQUIRE(pool->contains(" cap=" + std::to_string(radius_mode == 0 ? 10 : 32) +
+                                   " mode=" + std::to_string(radius_mode)));
         }
     }
 }

@@ -64,7 +64,7 @@ struct HighsObjective {
 
 // The fields of the `[Pool]` and `[LongLivedPool]` log lines (docs/RUNTIME.md):
 // the members, their origins best first as HiGHS's display-line source codes,
-// and their spread.  Measures every pair of members.
+// their spread, and the pool's capacity and radius mode.
 [[nodiscard]] std::string pool_fields(const HighsMipSolver& mipsolver, SolutionPool& pool);
 
 // Whether the MIP solution callback sees every `trySolution` that is

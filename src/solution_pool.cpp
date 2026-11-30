@@ -291,20 +291,24 @@ struct SolutionPool::Scan {
 SolutionPool::AddResult SolutionPool::try_add(double obj, const std::vector<double>& sol,
                                               int source) {
     MaskPtr mask;
-    if (refused_outright(obj, Admission::kPolicy, mask) || !all_finite(sol)) {
+    std::uint64_t hash = 0;
+    if (refused_outright(obj, Admission::kPolicy, mask) || !all_finite(sol) ||
+        refused_as_twin(obj, *mask, sol, hash)) {
         return {};
     }
     return decide(obj, std::make_shared<const std::vector<double>>(sol), source, Admission::kPolicy,
-                  mask);
+                  hash);
 }
 
 SolutionPool::AddResult SolutionPool::try_add(double obj, SolutionPtr sol, int source,
                                               Admission admission) {
     MaskPtr mask;
-    if (refused_outright(obj, admission, mask) || !all_finite(*sol)) {
+    std::uint64_t hash = 0;
+    if (refused_outright(obj, admission, mask) || !all_finite(*sol) ||
+        refused_as_twin(obj, *mask, *sol, hash)) {
         return {};
     }
-    return decide(obj, std::move(sol), source, admission, mask);
+    return decide(obj, std::move(sol), source, admission, hash);
 }
 
 // The refusals that need nothing of the point (#328): a non-finite objective
@@ -328,6 +332,25 @@ bool SolutionPool::refused_outright(double obj, Admission admission, MaskPtr& ma
     // Without a mask a dominated offer has no diversity path to take.
     const double best = entries_.front().objective;
     return integer_mask_->index.empty() || !in_diversity_band(obj, best);
+}
+
+bool SolutionPool::hash_refuses(double obj, std::uint64_t hash) const {
+    if (integer_mask_->index.empty() || !has_best_seen_ || clears_margin(obj, best_seen_)) {
+        return false;
+    }
+    return std::ranges::any_of(entries_, [&](const EntryRef& e) {
+        return hashes_[e.slot] == hash && !clears_margin(obj, e.objective);
+    });
+}
+
+bool SolutionPool::refused_as_twin(double obj, const IntegerColumns& mask,
+                                   const std::vector<double>& sol, std::uint64_t& hash) {
+    if (mode_ == RadiusMode::kOff) {
+        return false;
+    }
+    hash = hash_integers(mask.index, sol);
+    std::scoped_lock lock(mtx_);
+    return hash_refuses(obj, hash);
 }
 
 int SolutionPool::take_slot(std::uint64_t hash, const Scan& scan) {
@@ -423,9 +446,8 @@ void SolutionPool::drop(std::ptrdiff_t idx, std::vector<SolutionPtr>& evicted) {
 // argument is lock scope, not throughput.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 SolutionPool::AddResult SolutionPool::decide(double obj, SolutionPtr sol, int source,
-                                             Admission admission, const MaskPtr& mask) {
+                                             Admission admission, std::uint64_t hash) {
     const bool always = admission == Admission::kAlways;
-    const std::uint64_t hash = mode_ != RadiusMode::kOff ? hash_integers(mask->index, *sol) : 0;
     // Pointers whose last reference this call drops (evicted entries, the
     // scan's snapshot) are destroyed at return, after the lock: freeing a
     // large vector is not work to do while peers spin.  Sized here so nothing
@@ -498,14 +520,6 @@ SolutionPool::AddResult SolutionPool::decide(double obj, SolutionPtr sol, int so
             const bool in_band = !dominated || (mode_ == RadiusMode::kOff &&
                                                 in_diversity_band(obj, entries_.front().objective));
 
-            // A twin by hash (#313), refused without measuring anything.
-            const auto twin_by_hash = [&] {
-                return std::ranges::any_of(entries_, [&](const EntryRef& e) {
-                    return hashes_[e.slot] == hash && !result.improved_best &&
-                           !clears_margin(obj, e.objective);
-                });
-            };
-
             if (!masked) {
                 if (!full) {
                     insert_sorted();
@@ -514,8 +528,9 @@ SolutionPool::AddResult SolutionPool::decide(double obj, SolutionPtr sol, int so
                     replace(std::ssize(entries_) - 1);
                 }
             } else if ((dominated && !in_band && !always) ||
-                       (mode_ != RadiusMode::kOff && twin_by_hash())) {
-                // Refused without a scan: no path below can admit it.
+                       (mode_ != RadiusMode::kOff && hash_refuses(obj, hash))) {
+                // Refused without a scan: no path below can admit it (a twin
+                // by hash only if a peer added it after `refused_as_twin`).
             } else if (scan.scanned && scan.generation == generation_) {
                 // The scan describes these very entries: decide.
                 if (mode_ != RadiusMode::kOff) {
@@ -599,6 +614,7 @@ SolutionPool::AddResult SolutionPool::decide(double obj, SolutionPtr sol, int so
                 if (mode_ == RadiusMode::kAdaptive && masked) {
                     // An incumbent survives the radius it triggers.
                     adapt_radius(always || result.improved_best ? slot : -1, evicted);
+                    result.accepted = std::ranges::contains(entries_, slot, &EntryRef::slot);
                 }
             }
         }
@@ -778,7 +794,10 @@ SolutionPool::Diversity SolutionPool::diversity() {
     std::vector<EntryRef> refs;
     refs.reserve(static_cast<size_t>(std::max(capacity_, 0)));
     MaskPtr mask;
-    Diversity spread;
+    Diversity spread{.capacity = capacity_, .mode = mode_};
+    long long total = 0;
+    long long pairs = 0;
+    bool stored = false;
     {
         std::scoped_lock lock(mtx_);
         refs.assign(entries_.begin(), entries_.end());
@@ -789,11 +808,20 @@ SolutionPool::Diversity SolutionPool::diversity() {
             spread.widened = widened_;
             spread.narrowed = narrowed_;
         }
+        // With a radius every pair's distance is on record.  Without an
+        // integer column none is measured, and all are zero.
+        stored = mode_ != RadiusMode::kOff && spread.num_integers > 0;
+        const auto cap = static_cast<size_t>(std::max(capacity_, 0));
+        for (size_t i = 0; stored && i < refs.size(); ++i) {
+            for (size_t j = i + 1; j < refs.size(); ++j) {
+                total += distances_[(static_cast<size_t>(refs[i].slot) * cap) +
+                                    static_cast<size_t>(refs[j].slot)];
+                ++pairs;
+            }
+        }
     }
     spread.members = static_cast<int>(refs.size());
-    long long total = 0;
-    long long pairs = 0;
-    for (size_t i = 0; i < refs.size(); ++i) {
+    for (size_t i = 0; !stored && i < refs.size(); ++i) {
         for (size_t j = i + 1; j < refs.size(); ++j) {
             total += hamming_distance(mask->index, *refs[i].solution, *refs[j].solution);
             ++pairs;

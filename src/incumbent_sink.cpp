@@ -118,10 +118,11 @@ std::string pool_fields(const HighsMipSolver& mipsolver, SolutionPool& pool) {
     }
     const SolutionPool::Diversity spread = pool.diversity();
     return highsFormatToString(
-        "members=%d best=%.17g origins=%s ints=%d radius=%d widened=%d narrowed=%d mean_dist=%.6g",
+        "members=%d best=%.17g origins=%s ints=%d radius=%d widened=%d narrowed=%d mean_dist=%.6g "
+        "cap=%d mode=%d",
         static_cast<int>(refs.size()), refs.empty() ? kHighsInf : refs.front().objective,
         origins.c_str(), spread.num_integers, spread.radius, spread.widened, spread.narrowed,
-        spread.mean_distance);
+        spread.mean_distance, spread.capacity, static_cast<int>(spread.mode));
 }
 
 bool callback_sees_all(const HighsMipSolver& mipsolver) {

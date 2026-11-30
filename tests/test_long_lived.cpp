@@ -1101,6 +1101,30 @@ TEST_CASE("long-lived pool: a restart carries the members feasible in the new sp
     }
 }
 
+// #313: the option reaches the pool of the first epoch and the one a restart
+// builds; without a radius the same pools hold `kPoolCapacity`.
+TEST_CASE("long-lived pool: pool_radius reaches every epoch's pool", "[long-lived][radius]") {
+    for (const bool restart : {false, true}) {
+        for (const int mode : {0, 1, 2}) {
+            CAPTURE(restart, mode);
+            const OwnerSolve solve = solve_with_owner("lseu.mps", [&](Highs& h) {
+                slots_on(h, 0);
+                require_option(h, "mip_allow_restart", restart);
+                require_option(h, "mip_heuristic_pool_radius", mode);
+            });
+            REQUIRE(solve.run_status == HighsStatus::kOk);
+            const auto line = std::ranges::find_if(
+                solve.lines, [](const std::string& l) { return l.contains("[LongLivedPool] "); });
+            REQUIRE(line != solve.lines.end());
+            CAPTURE(*line);
+            REQUIRE((std::stoi(field(*line, "epoch")) > 0) == restart);
+            REQUIRE(field(*line, "cap") ==
+                    std::to_string(mode == 0 ? kPoolCapacity : kRadiusPoolCapacity));
+            REQUIRE(field(*line, "mode") == std::to_string(mode));
+        }
+    }
+}
+
 TEST_CASE("long-lived pool: resume queues a member only when the new space made it better",
           "[long-lived]") {
     const char* inst = "bell5.mps";

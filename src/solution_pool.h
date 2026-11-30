@@ -94,6 +94,8 @@ public:
 
     // How spread out the members are (`diversity`).
     struct Diversity {
+        int capacity = 0;
+        RadiusMode mode = RadiusMode::kOff;
         int members = 0;
         int num_integers = 0;
         // The similarity radius, 0 without one: two points are similar when
@@ -116,7 +118,9 @@ public:
 
     // Set the integer variable mask.  Must be called before diversity-aware
     // insertion can take effect.  is_integer[j] == true iff variable j is
-    // integer.  Thread-safe (acquires lock).
+    // integer.  Thread-safe (acquires lock), except that with a radius it
+    // must come before the first offer: the members' hashes and distances,
+    // and an offer's own hash, are taken under the mask of their time.
     void set_integer_mask(std::vector<bool> mask);
 
     // What one offer did to the pool.  Two facts, because they are two
@@ -201,8 +205,13 @@ public:
     //   - With `kAdaptive` every admission may widen or narrow the radius
     //     (`adapt_radius`), from the offers alone: no clock and no draw.
     //
-    // Either way, an offer no path can admit is refused under the lock
-    // before its point is read, copied or anything is allocated (#328).
+    // Either way, an offer no path can admit on its objective alone is
+    // refused under the lock before its point is read, copied or anything is
+    // allocated (#328); with a radius, a twin by its hash after one read of
+    // the point, before any copy or allocation.
+    //
+    // `accepted` says the pool holds the point when the call returns: with
+    // `kAdaptive`, an offer dropped by the widening it triggered was not.
     //
     // The scan for twins, or for rule 2 and the radius the full Hamming scan,
     // runs outside the lock, on a pointer snapshot of the entries, and its verdict is applied only
@@ -273,8 +282,9 @@ public:
 
     int size();
 
-    // The members' spread, measured on pointers taken under the lock:
-    // O(members^2 * integer columns), for a log line at a dispatch's end.
+    // The members' spread, for a log line at a dispatch's end: with a radius
+    // from the distances on record, else measured on pointers taken under the
+    // lock, O(members^2 * integer columns).
     [[nodiscard]] Diversity diversity();
 
     // Test seam: called by `try_add` between a scan and the hold
@@ -313,9 +323,19 @@ private:
     // lock.  `mask` gets the current mask, for the hash.
     [[nodiscard]] bool refused_outright(double obj, Admission admission, MaskPtr& mask);
 
-    // The rest of `try_add`, for a point that is finite.
+    // With a radius: hashes `sol`'s integer columns into `hash`, takes the
+    // lock and says whether an entry refuses the offer as its twin.
+    [[nodiscard]] bool refused_as_twin(double obj, const IntegerColumns& mask,
+                                       const std::vector<double>& sol, std::uint64_t& hash);
+
+    // Lock held, with a radius: whether an entry hashing to `hash` refuses an
+    // offer at `obj` that does not move the watermark.
+    [[nodiscard]] bool hash_refuses(double obj, std::uint64_t hash) const;
+
+    // The rest of `try_add`, for a finite point whose integer columns hash to
+    // `hash` (0 without a radius).
     [[nodiscard]] AddResult decide(double obj, SolutionPtr sol, int source, Admission admission,
-                                   const MaskPtr& mask);
+                                   std::uint64_t hash);
 
     // Lock held, with `dists` to every entry up to the first refusal: make
     // room for an offer at `obj`, or refuse it.
