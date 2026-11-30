@@ -89,6 +89,20 @@ double pool_objective(const HighsMipSolver& mipsolver, const std::vector<double>
     return obj;
 }
 
+bool crush_feasible(HighsMipSolver& mipsolver, const std::vector<double>& point,
+                    std::vector<double>& crushed, double& objective) {
+    const HighsLp& model = *mipsolver.model_;
+    crushed = mipsolver.mipdata_->postSolveStack.getReducedPrimalSolution(point);
+    MipViolation violation{};
+    HighsCDouble quad_objective = 0.0;
+    if (crushed.size() != static_cast<size_t>(model.num_col_) ||
+        !mipsolver.solutionFeasible(&model, crushed, nullptr, violation, quad_objective)) {
+        return false;
+    }
+    objective = static_cast<double>(quad_objective);
+    return true;
+}
+
 bool callback_sees_all(const HighsMipSolver& mipsolver) {
     return !mipsolver.submip && mipsolver.callback_->user_callback &&
            mipsolver.callback_->active[kCallbackMipSolution] != 0;

@@ -962,6 +962,137 @@ TEST_CASE("long-lived slots: a restart pauses every slot and they resume in the 
     }
 }
 
+TEST_CASE("long-lived pool: a restart carries the members feasible in the new space",
+          "[long-lived]") {
+    // No slot runs, so the one solve is reproducible.  The chain's own
+    // members rarely survive a restart: what triggers it is columns fixed
+    // against the cutoff, and a member with one of them elsewhere is
+    // infeasible once crushed.  So two kinds are injected before it, each
+    // under a tag no heuristic of this solve has: the cheapest feasible
+    // neighbours of the incumbent, one integer column away, some of which
+    // keep their column; and the incumbent with every integer column at one
+    // half, which no presolved space takes.
+    constexpr int kNeighbourTag = kSolutionSourceRuin;
+    constexpr int kBadTag = kSolutionSourceScylla;
+    HighsMipSolver* solver = nullptr;
+    LongLivedOwner* owner = nullptr;
+    HookGuard guard([&](HighsMipSolver& mipsolver, LongLivedOwner& o) {
+        solver = &mipsolver;
+        owner = &o;
+    });
+
+    // Recorded in the callback and asserted after `run`: a throw from the
+    // callback would unwind through HiGHS.
+    struct Epoch {
+        std::string line;
+        size_t members = 0;
+        size_t infeasible = 0;
+        size_t neighbours = 0;
+        size_t bad = 0;
+    };
+    std::vector<size_t> before;
+    size_t injected = 0;
+    std::vector<Epoch> epochs;
+    std::vector<SolutionPool::EntryRef> refs;
+    std::function<void(int, const std::string&)> on_callback = [&](int callback_type,
+                                                                   const std::string& message) {
+        if (callback_type != kCallbackLogging || solver == nullptr || !solver->mipdata_) {
+            return;
+        }
+        if (message.contains(" inactive integer columns, restarting")) {
+            // On the solving thread, right before `performRestart`.
+            const std::vector<double>& incumbent = solver->mipdata_->incumbent;
+            auto inject = [&](const std::vector<double>& point, int tag) {
+                return owner->pool()
+                    ->try_add(pool_objective(*solver, point),
+                              std::make_shared<const std::vector<double>>(point), tag,
+                              SolutionPool::Admission::kAlways)
+                    .accepted;
+            };
+            if (before.empty() && !incumbent.empty()) {
+                const HighsLp& model = *solver->model_;
+                std::vector<std::pair<double, std::vector<double>>> neighbours;
+                for (size_t j = 0; j < incumbent.size(); ++j) {
+                    if (model.integrality_[j] != HighsVarType::kInteger) {
+                        continue;
+                    }
+                    for (const double step : {-1.0, 1.0}) {
+                        std::vector<double> point = incumbent;
+                        point[j] += step;
+                        MipViolation violation{};
+                        HighsCDouble objective = 0.0;
+                        if (solver->solutionFeasible(&model, point, nullptr, violation,
+                                                     objective)) {
+                            neighbours.emplace_back(static_cast<double>(objective),
+                                                    std::move(point));
+                        }
+                    }
+                }
+                std::ranges::sort(neighbours);
+                neighbours.resize(std::min<size_t>(neighbours.size(), 4));
+                for (const auto& [objective, point] : neighbours) {
+                    injected += static_cast<size_t>(inject(point, kNeighbourTag));
+                }
+                // Last: the next `kAlways` offer would evict the worst.
+                std::vector<double> bad = incumbent;
+                for (size_t j = 0; j < bad.size(); ++j) {
+                    if (model.integrality_[j] == HighsVarType::kInteger) {
+                        bad[j] = 0.5;
+                    }
+                }
+                injected += static_cast<size_t>(inject(bad, kBadTag));
+            }
+            before.push_back(static_cast<size_t>(owner->pool()->size()));
+        } else if (message.contains("[LongLivedCarry] ")) {
+            owner->pool()->entry_refs(refs);
+            Epoch epoch{.line = message, .members = refs.size()};
+            for (const SolutionPool::EntryRef& ref : refs) {
+                MipViolation violation{};
+                HighsCDouble objective = 0.0;
+                const bool feasible =
+                    std::cmp_equal(ref.solution->size(), solver->model_->num_col_) &&
+                    solver->solutionFeasible(solver->model_, *ref.solution, nullptr, violation,
+                                             objective);
+                epoch.infeasible += static_cast<size_t>(!feasible);
+                epoch.neighbours += static_cast<size_t>(ref.source == kNeighbourTag);
+                epoch.bad += static_cast<size_t>(ref.source == kBadTag);
+            }
+            epochs.push_back(std::move(epoch));
+        }
+    };
+    auto trampoline = [](int callback_type, const std::string& message,
+                         const HighsCallbackOutput* /*out*/, HighsCallbackInput* /*in*/,
+                         void* data) {
+        (*static_cast<decltype(on_callback)*>(data))(callback_type, message);
+    };
+
+    Highs h;
+    h.setOptionValue("output_flag", true);
+    h.setOptionValue("log_to_console", false);
+    slots_on(h, 0);
+    REQUIRE(h.setCallback(HighsCallbackFunctionType(trampoline), &on_callback) == HighsStatus::kOk);
+    REQUIRE(h.startCallback(kCallbackLogging) == HighsStatus::kOk);
+    REQUIRE(h.readModel(instances_dir() + "/lseu.mps") == HighsStatus::kOk);
+    REQUIRE(h.run() == HighsStatus::kOk);
+    REQUIRE(h.getModelStatus() == HighsModelStatus::kOptimal);
+    REQUIRE(h.getInfo().objective_function_value == Catch::Approx(1120.0));
+
+    REQUIRE_FALSE(before.empty());
+    REQUIRE_FALSE(epochs.empty());
+    REQUIRE(injected >= 2);
+    const Epoch& first = epochs.front();
+    INFO(first.line << "before: " << before.front() << ", members: " << first.members);
+    CHECK(field(first.line, "carried") == std::to_string(before.front()));
+    CHECK(std::stoi(field(first.line, "dropped")) >= 1);
+    CHECK(std::stoi(field(first.line, "kept")) >= 1);
+    CHECK(first.neighbours >= 1);
+    CHECK(first.bad == 0);
+    for (const Epoch& epoch : epochs) {
+        CHECK(epoch.members >= 1);
+        CHECK(epoch.infeasible == 0);
+    }
+}
+
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
 
 namespace {

@@ -152,8 +152,9 @@ private:
 // through the sinks and restart sources built for them.
 //
 // The pool belongs to one epoch, as a sink does: a restart changes the
-// presolved space, so the first call after one replaces the pool with an
-// empty one over the new columns.  A producer still holding the old pool
+// presolved space, so it replaces the pool with one over the new columns,
+// holding the old pool's members that are feasible there (`carry_pool`,
+// `resume`; #362) and the incumbent.  A producer still holding the old pool
 // keeps it alive and offers into it harmlessly; its queued points are
 // dropped at the drain.  Within an epoch the pool holds HiGHS's latest
 // incumbent at each drain where the bound moved, whatever found it
@@ -184,10 +185,23 @@ public:
     // joins from.  Solving thread.
     void stop();
 
+    // Postsolve every pool member to the original space, tag with it, for
+    // `resume` to crush into the next epoch's (#362).  Solving thread, at
+    // the top of `performRestart`: after the drain, every thread joined, and
+    // before the postsolve stack takes the cuts or the new presolve's
+    // reductions.
+    void carry_pool();
+
     // Lower the stop flag after a restart's `stop` and `charge_slots`
     // (#361), so `start_slots` can start the slots again over the new
-    // presolved model, and publish the new epoch to the queue.  Solving
-    // thread, every thread joined.
+    // presolved model, publish the new epoch to the queue, and swap in the
+    // new epoch's pool: the carried members feasible on the new model
+    // (`crush_feasible`), each under its tag, then HiGHS's incumbent, whose
+    // carried twin keeps its finder's tag.  One that may improve HiGHS's
+    // bound (the new presolve fixed a column at a better value) is queued
+    // too, since the pool would refuse a slot's copy of it as a twin.  Logs
+    // `[LongLivedCarry]` at dev-verbose.  Solving thread, every thread
+    // joined, the new `runSetup` done.
     void resume();
 
     // Start one thread per spec (#356), each running its heuristic's
@@ -242,7 +256,7 @@ public:
     void drain();
 
     // The current epoch's shared pool, for a `LongLivedSink`.  A restart's
-    // fresh pool is fed the incumbent when it is swapped in, so it is never
+    // pool is fed the incumbent when it is swapped in, so it is never
     // empty while HiGHS has one.  Solving thread.
     [[nodiscard]] const std::shared_ptr<SolutionPool>& pool();
 
@@ -296,6 +310,10 @@ public:
 private:
     // A running slot; long_lived.cpp.
     struct Slot;
+    struct CarriedMember {
+        int source = 0;
+        std::vector<double> x;
+    };
 
     // Set the stop flag and join every owner thread.  `stop` without the
     // clock read, for the destructor, which must not throw.
@@ -306,7 +324,10 @@ private:
     // both.
     [[nodiscard]] Deadline slot_deadline() const;
     void publish();
-    // Replace the pool if HiGHS has restarted since it was built.
+    // An empty pool over the current epoch's columns, which the caller feeds.
+    void swap_pool();
+    // Replace the pool, the carried members left out, if HiGHS has restarted
+    // since it was built: no `resume` ran, so the solve is ending.
     void sync_epoch();
     // Admit `mipdata->incumbent` under `origin` if HiGHS's bound is below
     // the one last fed.
@@ -320,7 +341,10 @@ private:
     int pool_epoch_;
     // `highs_bound` when the incumbent was last fed, +inf in a new epoch.
     double fed_bound_ = std::numeric_limits<double>::infinity();
-    // `seed`'s and `log_pool`'s scratch.
+    // Between `carry_pool` and `resume`: the old epoch's members, in the
+    // original space.
+    std::vector<CarriedMember> carried_;
+    // `carry_pool`'s, `seed`'s and `log_pool`'s scratch.
     std::vector<SolutionPool::EntryRef> refs_;
     // `time_limit` on the solver's clock, `const`-readable from any thread.
     Deadline deadline_;

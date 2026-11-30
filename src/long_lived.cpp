@@ -7,9 +7,11 @@
 #include "io/HighsIO.h"
 #include "long_lived_owner.h"
 #include "lp_data/HConst.h"
+#include "lp_data/HighsSolution.h"
 #include "mip/HighsMipSolver.h"
 #include "mip/HighsMipSolverData.h"
 #include "parallel/HighsParallel.h"
+#include "presolve/HighsPostsolveStack.h"
 
 #include <algorithm>
 #include <cassert>
@@ -325,10 +327,50 @@ void LongLivedOwner::stop() {
 void LongLivedOwner::resume() {
     assert(threads_.empty() && slots_.empty() && !gpu_slot_);
     stop_.store(false, std::memory_order_release);
-    // The new epoch's pool, fed the new space's incumbent, before a sink is
-    // built over it; and the queue filtering against this epoch's bound.
-    sync_epoch();
+    // The queue first, filtering against this epoch's bound, then the new
+    // epoch's pool before a sink is built over it.
     publish();
+    swap_pool();
+    const double bound = highs_bound(mipsolver_);
+    size_t kept = 0;
+    for (const CarriedMember& member : carried_) {
+        std::vector<double> x;
+        double objective = 0.0;
+        if (!crush_feasible(mipsolver_, member.x, x, objective)) {
+            continue;
+        }
+        ++kept;
+        const HighsObjective solobj = highs_objective(mipsolver_.model_->col_cost_, x);
+        if (solobj.value < bound) {
+            static_cast<void>(queue_.push(pool_epoch_, member.source, solobj, x));
+        }
+        const double rank_objective = pool_objective(mipsolver_, x);
+        static_cast<void>(pool_->try_add(rank_objective,
+                                         std::make_shared<const std::vector<double>>(std::move(x)),
+                                         member.source));
+    }
+    const size_t carried = carried_.size();
+    carried_.clear();
+    feed_incumbent(kSolutionSourceHeuristic);
+    highsLogDev(mipsolver_.options_mip_->log_options, HighsLogType::kVerbose,
+                "[LongLivedCarry] epoch=%d carried=%zu kept=%zu dropped=%zu\n", pool_epoch_,
+                carried, kept, carried - kept);
+}
+
+void LongLivedOwner::carry_pool() {
+    assert(threads_.empty() && pool_epoch_ == mipsolver_.mipdata_->numRestarts);
+    pool_->entry_refs(refs_);
+    carried_.clear();
+    carried_.reserve(refs_.size());
+    for (const SolutionPool::EntryRef& ref : refs_) {
+        // As `transformNewIntegerFeasibleSolution` postsolves an incumbent.
+        HighsSolution solution;
+        solution.col_value = *ref.solution;
+        solution.value_valid = true;
+        mipsolver_.mipdata_->postSolveStack.undoPrimal(*mipsolver_.options_mip_, solution);
+        carried_.push_back({.source = ref.source, .x = std::move(solution.col_value)});
+    }
+    refs_.clear();
 }
 
 void LongLivedOwner::join_threads() {
@@ -357,18 +399,21 @@ void LongLivedOwner::publish() {
 }
 
 void LongLivedOwner::sync_epoch() {
-    const int epoch = mipsolver_.mipdata_->numRestarts;
-    if (epoch == pool_epoch_) {
+    if (mipsolver_.mipdata_->numRestarts == pool_epoch_) {
         return;
     }
-    pool_ = make_solution_pool(mipsolver_.model_->integrality_);
-    pool_epoch_ = epoch;
-    fed_bound_ = std::numeric_limits<double>::infinity();
+    swap_pool();
     // The fresh pool holds the incumbent from the start, as the first
     // epoch's does from the constructor: a sink built over an empty one
     // would count every offer as an improvement, and a restart source would
     // find no best member.
     feed_incumbent(kSolutionSourceHeuristic);
+}
+
+void LongLivedOwner::swap_pool() {
+    pool_ = make_solution_pool(mipsolver_.model_->integrality_);
+    pool_epoch_ = mipsolver_.mipdata_->numRestarts;
+    fed_bound_ = std::numeric_limits<double>::infinity();
 }
 
 void LongLivedOwner::feed_incumbent(int origin) {
@@ -536,6 +581,7 @@ void restart_long_lived(HighsMipSolver& mipsolver) {
     // Before the booking, so each `[Heur]` line follows its phase's drains.
     owner->drain();
     owner->charge_slots(SlotStop::kRestart);
+    owner->carry_pool();
 }
 
 void resume_long_lived(HighsMipSolver& mipsolver) {

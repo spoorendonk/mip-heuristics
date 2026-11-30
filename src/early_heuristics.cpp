@@ -7,6 +7,7 @@
 #include "heuristic_common.h"
 #include "heuristic_context.h"
 #include "highs_context.h"
+#include "incumbent_sink.h"
 #include "io/HighsIO.h"
 #include "lp_data/HighsLp.h"
 #include "lp_data/HighsSolution.h"
@@ -302,27 +303,19 @@ bool objectives_differ(const HighsMipSolver& mipsolver, double a, double b) {
            mipsolver.options_mip_->mip_feasibility_tolerance;
 }
 
-// `point` crushed into the presolved space as `checkAddSolution` crushes a
-// start, into `crushed`: whether it is feasible on the presolved model, by the
-// test `point` passed on the original one, with its objective, in the
-// original sense as `checkAddSolution` states it, in `objective`.  The crush
-// moves only the postsolve stack's read cursor, which every crush sets before
-// it reads.
+// `crush_feasible`, by the test `point` passed on the original model, with the
+// objective in the original sense, as `checkAddSolution` states it.
 bool crush(HighsMipSolver& mipsolver, const std::vector<double>& point,
            std::vector<double>& crushed, double& objective) {
     const HighsLp& presolved = *mipsolver.model_;
-    crushed = mipsolver.mipdata_->postSolveStack.getReducedPrimalSolution(point);
-    MipViolation violation{};
-    HighsCDouble quad_objective = 0.0;
-    if (crushed.size() != static_cast<std::size_t>(presolved.num_col_) ||
-        !mipsolver.solutionFeasible(&presolved, crushed, nullptr, violation, quad_objective)) {
+    if (!crush_feasible(mipsolver, point, crushed, objective)) {
         return false;
     }
     // Presolve states its model as a minimisation; before presolve has run
     // (a test's `finish()`) the model is still the original, in its own sense.
     const int sense_change =
         static_cast<int>(mipsolver.orig_model_->sense_) * static_cast<int>(presolved.sense_);
-    objective = static_cast<double>(sense_change) * static_cast<double>(quad_objective);
+    objective *= sense_change;
     return true;
 }
 

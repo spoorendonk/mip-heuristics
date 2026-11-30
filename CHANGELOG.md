@@ -76,7 +76,9 @@ linked from each entry.
   default run allocates nothing and starts no thread. The owner also keeps
   one solution pool per epoch for its producers (#333): seeded from the
   presolve chain's final pool, and given HiGHS's latest incumbent at each
-  drain where the bound moved.
+  drain where the bound moved. A restart carries the pool over (#362): its
+  members are postsolved to the original space, and those still feasible in
+  the new presolved space seed the new epoch's pool.
 - **`mip_heuristic_long_lived_threads`** (int, default `0`; #356, part of
   #334): with `mip_heuristic_long_lived` on, that many threads run
   FeasibilityJump, LocalMIP, ruin-and-repair and recombine (dealt

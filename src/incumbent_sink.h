@@ -50,6 +50,15 @@ struct HighsObjective {
 // `model_`: on the solving thread.
 [[nodiscard]] double pool_objective(const HighsMipSolver& mipsolver, const std::vector<double>& x);
 
+// `point` of the original space crushed into the presolved one, into
+// `crushed`, as HiGHS's `checkAddSolution` crushes a start: whether it is
+// feasible on the presolved model (size, bounds, integrality, rows), with
+// that model's objective, in its own sense, in `objective`.  The crush moves
+// only the postsolve stack's read cursor, which every crush sets before it
+// reads.  Reads `model_` and `mipdata`: on the solving thread.
+[[nodiscard]] bool crush_feasible(HighsMipSolver& mipsolver, const std::vector<double>& point,
+                                  std::vector<double>& crushed, double& objective);
+
 // Whether the MIP solution callback sees every `trySolution` that is
 // feasible, improving or not, so that no call may be skipped.
 [[nodiscard]] bool callback_sees_all(const HighsMipSolver& mipsolver);
