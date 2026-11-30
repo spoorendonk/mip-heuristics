@@ -1,5 +1,6 @@
 # mip-heuristics
 
+[![Docs](https://img.shields.io/badge/docs-spoorendonk.dk-blue.svg)](https://spoorendonk.dk/mip-heuristics/) <!-- docs/index.md includes the README from here. -->
 [![Weekly CI](https://github.com/spoorendonk/mip-heuristics/actions/workflows/ci.yml/badge.svg)](https://github.com/spoorendonk/mip-heuristics/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/spoorendonk/mip-heuristics/blob/main/LICENSE)
 [![arXiv](https://img.shields.io/badge/arXiv-2609.22938-b31b1b.svg)](https://arxiv.org/abs/2609.22938)
@@ -10,8 +11,6 @@ A unified open-source reference implementation and empirical evaluation of four 
 The implementation accompanying: S. Spoorendonk, [*Presolve heuristics in HiGHS: implementation and computational study*](https://arxiv.org/abs/2609.22938), arXiv:2609.22938, 2026. The four heuristics are the published ones listed under [References](#references).
 
 The contribution is the open implementations and the comparable measurements, not a solver configuration that beats HiGHS: on the `mipfeas` benchmark (233 instances, 600 s; release v0.1.0 on HiGHS v1.15.1, see [Results](#results)) the patched solver improves the primal-integral SGM by 23.7% over the full set and by 12.9% on the instances never used for tuning — it reaches a good solution *sooner*. At the time limit it is only slightly ahead.
-
-**Documentation**: [`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md) (what is reproducible, and the `mipfeas` protocol) · [`docs/PARAMETERS.md`](docs/PARAMETERS.md) (every tunable constant) · [`bench/README.md`](https://github.com/spoorendonk/mip-heuristics/blob/main/bench/README.md) (the harness and the campaign) · [`docs/README.md`](https://github.com/spoorendonk/mip-heuristics/blob/main/docs/README.md) (source papers).
 
 ## Key Features
 

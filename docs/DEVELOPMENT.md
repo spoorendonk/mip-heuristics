@@ -99,7 +99,7 @@ The first build fetches and compiles HiGHS via FetchContent, which dominates it.
 
 ## Documentation site
 
-The site at <https://spoorendonk.dk/mip-heuristics/> is built with Sphinx (MyST, the Furo theme) from `docs/`: `docs/index.md` pulls in the README, and next to it are this page, the other `docs/*.md` but `docs/README.md` (the source papers, which stays a page of the repository), and a C++ reference, the Doxygen XML of the four headers a caller of `mip_heuristics_core` includes, rendered by Breathe. It also writes `llms.txt` and `llms-full.txt`. Build it with `doxygen` on PATH:
+The site at <https://spoorendonk.dk/mip-heuristics/> is built with Sphinx (MyST, the Furo theme) from `docs/`: `docs/index.md` pulls in the README from the marker comment after its docs badge, so the site shows the title once and not the badge that links to itself, and next to it are this page, the other `docs/*.md` but `docs/README.md` (the source papers, which stays a page of the repository), and a C++ reference, the Doxygen XML of the four headers a caller of `mip_heuristics_core` includes, rendered by Breathe. It also writes `llms.txt` and `llms-full.txt`. Build it with `doxygen` on PATH:
 
 ```bash
 uv run --only-group docs sphinx-build -W -b html docs build/docs/html
