@@ -51,12 +51,14 @@ void start_long_lived(HighsMipSolver& mipsolver);
 
 // Pause the owner (every thread joined), drain what its slots queued while
 // it is still in this space, then book their effort with
-// `stopped_by=restart`.  The first line of `performRestart`, before it overwrites
+// `stopped_by=restart` and postsolve the pool for `resume_long_lived`
+// (#362).  The first line of `performRestart`, before it overwrites
 // the presolved model the slots read and before `numRestarts` moves.
 void restart_long_lived(HighsMipSolver& mipsolver);
 
 // Resume a paused owner (#361): its slots start again over the new
-// presolved model, each with a sink and restart source of the new epoch.
+// presolved model, each with a sink and restart source of the new epoch,
+// over a pool the old one's members feasible there are carried into (#362).
 // In `performRestart` once `runSetup` has built the new model, only when
 // the solve goes on (`modelstatus_` unset, not `terminate()`); one place
 // for all four of its call sites.

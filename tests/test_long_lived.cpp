@@ -992,6 +992,7 @@ TEST_CASE("long-lived pool: a restart carries the members feasible in the new sp
     };
     std::vector<size_t> before;
     size_t injected = 0;
+    bool bad_carried = false;
     std::vector<Epoch> epochs;
     std::vector<SolutionPool::EntryRef> refs;
     std::function<void(int, const std::string&)> on_callback = [&](int callback_type,
@@ -1040,7 +1041,8 @@ TEST_CASE("long-lived pool: a restart carries the members feasible in the new sp
                         bad[j] = 0.5;
                     }
                 }
-                injected += static_cast<size_t>(inject(bad, kBadTag));
+                bad_carried = inject(bad, kBadTag);
+                injected += static_cast<size_t>(bad_carried);
             }
             before.push_back(static_cast<size_t>(owner->pool()->size()));
         } else if (message.contains("[LongLivedCarry] ")) {
@@ -1080,6 +1082,7 @@ TEST_CASE("long-lived pool: a restart carries the members feasible in the new sp
     REQUIRE_FALSE(before.empty());
     REQUIRE_FALSE(epochs.empty());
     REQUIRE(injected >= 2);
+    REQUIRE(bad_carried);
     const Epoch& first = epochs.front();
     INFO(first.line << "before: " << before.front() << ", members: " << first.members);
     CHECK(field(first.line, "carried") == std::to_string(before.front()));
@@ -1090,6 +1093,71 @@ TEST_CASE("long-lived pool: a restart carries the members feasible in the new sp
     for (const Epoch& epoch : epochs) {
         CHECK(epoch.members >= 1);
         CHECK(epoch.infeasible == 0);
+    }
+}
+
+TEST_CASE("long-lived pool: resume queues a member only when the new space made it better",
+          "[long-lived]") {
+    const char* inst = "bell5.mps";
+    const Optimum optimum = solve_for_optimum(inst);
+    // HiGHS's bound at the restart: what it was, none (no incumbent), or the
+    // carried member's own objective in the new space.
+    enum class Bound { kKept, kNone, kMember };
+    struct Case {
+        bool cheaper;
+        int threads;
+        Bound bound;
+        size_t queued;
+    };
+    for (const Case c :
+         {Case{.cheaper = false, .threads = 2, .bound = Bound::kNone, .queued = 0},
+          Case{.cheaper = true, .threads = 0, .bound = Bound::kKept, .queued = 0},
+          Case{.cheaper = true, .threads = 2, .bound = Bound::kKept, .queued = 1},
+          Case{.cheaper = true, .threads = 2, .bound = Bound::kNone, .queued = 1},
+          Case{.cheaper = true, .threads = 2, .bound = Bound::kMember, .queued = 0}}) {
+        INFO("cheaper = " << c.cheaper << ", K = " << c.threads
+                          << ", bound = " << static_cast<int>(c.bound));
+        BareOwner bare(inst, false);
+        HighsMipSolver& mipsolver = *bare.mipsolver;
+        require_option(bare.highs, "mip_heuristic_long_lived", true);
+        require_option(bare.highs, "mip_heuristic_long_lived_threads", c.threads);
+        {
+            IncumbentSink chain(mipsolver, kSolutionSourceFPR);
+            REQUIRE(chain
+                        .offer(pool_objective(mipsolver, optimum.x), optimum.x,
+                               WorkerTrace{.worker = 0}, 0)
+                        .accepted);
+            bare.owner->seed(chain);
+        }
+        bare.owner->stop();
+        bare.owner->carry_pool();
+        if (c.cheaper) {
+            // What a new presolve that fixes a column at a better value
+            // does to a member's objective: a column it uses gets cheaper.
+            const auto used = std::ranges::find_if(optimum.x, [](double v) { return v >= 1.0; });
+            REQUIRE(used != optimum.x.end());
+            mipsolver.mipdata_->presolvedModel
+                .col_cost_[static_cast<size_t>(used - optimum.x.begin())] -= 1000.0;
+        }
+        if (c.bound == Bound::kNone) {
+            mipsolver.mipdata_->upper_bound = kHighsInf;
+        } else if (c.bound == Bound::kMember) {
+            // `push`'s own filter lets this one by on rounding.
+            mipsolver.mipdata_->upper_bound =
+                highs_objective(mipsolver.model_->col_cost_, optimum.x).value;
+        }
+        bare.owner->resume();
+        std::vector<heuristics::SolutionQueue::Entry> queued;
+        bare.owner->queue().take(queued);
+        CHECK(queued.size() == c.queued);
+        if (!queued.empty()) {
+            CHECK(queued.front().source == kSolutionSourceFPR);
+        }
+        // Carried either way, with no stale incumbent beside it: a twin.
+        std::vector<SolutionPool::EntryRef> members;
+        bare.owner->pool()->entry_refs(members);
+        REQUIRE(members.size() == 1);
+        CHECK(members.front().source == kSolutionSourceFPR);
     }
 }
 

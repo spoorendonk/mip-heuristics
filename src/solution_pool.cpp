@@ -48,6 +48,13 @@ double round_half_away(double x) {
 
 }  // namespace
 
+bool clears_margin(double obj, double than) {
+    // An infinite `than` has no margin to subtract: inf - inf is NaN.
+    const double margin =
+        std::isinf(than) ? 0.0 : kImprovementObjMargin * std::max(1.0, std::abs(than));
+    return obj < than - margin;
+}
+
 int SolutionPool::hamming_distance(const std::vector<int>& index, const std::vector<double>& a,
                                    const std::vector<double>& b) {
     const auto n = std::min(a.size(), b.size());
@@ -77,12 +84,6 @@ bool same_integer_part(const std::vector<int>& index, const std::vector<double>&
         }
     }
     return true;
-}
-
-// `obj` is better than `than` by more than `kImprovementObjMargin`,
-// relative with an absolute floor of the same size.
-bool clears_margin(double obj, double than) {
-    return obj < than - (kImprovementObjMargin * std::max(1.0, std::abs(than)));
 }
 
 // A twin scan's stand-in for a distance it did not count: the offer

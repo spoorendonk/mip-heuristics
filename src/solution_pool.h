@@ -30,6 +30,11 @@ inline constexpr double kDiversityMinHammingFrac = 0.05;
 // and a gate resetting on a different one is not the gate they calibrate.
 inline constexpr double kImprovementObjMargin = 1e-9;
 
+// Whether `obj` is better than `than` by more than `kImprovementObjMargin`,
+// relative with an absolute floor of the same size.  Every finite `obj`
+// clears a `than` of +inf.
+[[nodiscard]] bool clears_margin(double obj, double than);
+
 // Thread-safe solution pool. Keeps top-K solutions sorted by objective.
 //
 // Each entry's solution is held through a `shared_ptr` to an immutable

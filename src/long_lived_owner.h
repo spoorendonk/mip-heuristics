@@ -197,9 +197,12 @@ public:
     // presolved model, publish the new epoch to the queue, and swap in the
     // new epoch's pool: the carried members feasible on the new model
     // (`crush_feasible`), each under its tag, then HiGHS's incumbent, whose
-    // carried twin keeps its finder's tag.  One that may improve HiGHS's
-    // bound (the new presolve fixed a column at a better value) is queued
-    // too, since the pool would refuse a slot's copy of it as a twin.  Logs
+    // carried twin keeps its finder's tag.  The incumbent is fed unchecked,
+    // as in every epoch: HiGHS itself holds it.  When a slot or the GPU race
+    // will run, a member the new presolve made cheaper (it fixed a column at
+    // a better value) and better than HiGHS's bound, both by
+    // `kImprovementObjMargin`, is queued too, since the pool would refuse a
+    // slot's copy of it as a twin.  Logs
     // `[LongLivedCarry]` at dev-verbose.  Solving thread, every thread
     // joined, the new `runSetup` done.
     void resume();
@@ -311,6 +314,8 @@ private:
     // A running slot; long_lived.cpp.
     struct Slot;
     struct CarriedMember {
+        // In the space it left.
+        double objective = 0.0;
         int source = 0;
         std::vector<double> x;
     };

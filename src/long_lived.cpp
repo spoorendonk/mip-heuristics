@@ -331,7 +331,14 @@ void LongLivedOwner::resume() {
     // epoch's pool before a sink is built over it.
     publish();
     swap_pool();
-    const double bound = highs_bound(mipsolver_);
+    const HighsOptions& options = *mipsolver_.options_mip_;
+    const HighsLp& model = *mipsolver_.model_;
+    // Whether a producer will restart from the pool at all: with none, a run
+    // with the mode on does what a default run does.
+    const bool producers =
+        !long_lived_slot_specs(options, mipsolver_.mipdata_->ARindex_.size()).empty() ||
+        long_lived_gpu_requested(options);
+    const double bound = highs_bound(mipsolver_) + model.offset_;
     size_t kept = 0;
     for (const CarriedMember& member : carried_) {
         std::vector<double> x;
@@ -340,19 +347,18 @@ void LongLivedOwner::resume() {
             continue;
         }
         ++kept;
-        const HighsObjective solobj = highs_objective(mipsolver_.model_->col_cost_, x);
-        if (solobj.value < bound) {
-            static_cast<void>(queue_.push(pool_epoch_, member.source, solobj, x));
+        if (producers && clears_margin(objective, member.objective) &&
+            clears_margin(objective, bound)) {
+            static_cast<void>(
+                queue_.push(pool_epoch_, member.source, highs_objective(model.col_cost_, x), x));
         }
-        const double rank_objective = pool_objective(mipsolver_, x);
-        static_cast<void>(pool_->try_add(rank_objective,
-                                         std::make_shared<const std::vector<double>>(std::move(x)),
-                                         member.source));
+        static_cast<void>(pool_->try_add(
+            objective, std::make_shared<const std::vector<double>>(std::move(x)), member.source));
     }
     const size_t carried = carried_.size();
     carried_.clear();
     feed_incumbent(kSolutionSourceHeuristic);
-    highsLogDev(mipsolver_.options_mip_->log_options, HighsLogType::kVerbose,
+    highsLogDev(options.log_options, HighsLogType::kVerbose,
                 "[LongLivedCarry] epoch=%d carried=%zu kept=%zu dropped=%zu\n", pool_epoch_,
                 carried, kept, carried - kept);
 }
@@ -368,7 +374,8 @@ void LongLivedOwner::carry_pool() {
         solution.col_value = *ref.solution;
         solution.value_valid = true;
         mipsolver_.mipdata_->postSolveStack.undoPrimal(*mipsolver_.options_mip_, solution);
-        carried_.push_back({.source = ref.source, .x = std::move(solution.col_value)});
+        carried_.push_back(
+            {.objective = ref.objective, .source = ref.source, .x = std::move(solution.col_value)});
     }
     refs_.clear();
 }
