@@ -180,7 +180,9 @@ you change these, see `docs/REPRODUCIBILITY.md`.
   ar_start[i]`), added once. It does **not** count Pass 2's rescan of
   that same range, `update_activities`' per-changed-column scan, or
   `seed_worklist`'s per-changed-column row scan — all real coefficient
-  accesses the call makes. Real accesses per call therefore run roughly
+  accesses the call makes. The exception is the sorted row
+  (`PropEngine::set_sorted_row`, #415), which has no Pass 1: it counts 1
+  at the pop and each entry Pass 2 reads. Real accesses per call therefore run roughly
   2-3x the counted `prop_work`, so a `propagate()` call's *counted*
   budget is `kPropagateBudgetPerNnz * nnz` (`nnz` = `ar_start[nrow]` for
   the `PropEngine` instance) but its *actual* matrix-access ceiling is
@@ -244,7 +246,8 @@ you change these, see `docs/REPRODUCIBILITY.md`.
   `kPropagateDeadlinePollWork` counted units and returns
   `PropResult::kDeadlineExpired` when the deadline has passed. The poll
   sits at the same point in the loop as the work-budget check — after a
-  row's length has been counted, before that row is processed — so the
+  row's length has been counted (1 for the sorted row, whose entries are
+  counted as they are read), before that row is processed — so the
   two truncating exits leave identical engine state, and the soundness
   argument for one is the argument for the other. There is deliberately
   **no poll on entry**: it would put a clock read on every DFS node

@@ -930,7 +930,8 @@ TEST_CASE("PropEngine: a fixing on a long sorted row reads a short prefix",
 
 TEST_CASE("PropEngine: a sorted row refutes itself once all its columns are fixed",
           "[prop-engine][sorted]") {
-    // Two binaries at cost 1 under an upper bound of 1, both fixed at one.
+    // Two binaries at cost 1, both fixed at one, under an upper bound of 1
+    // and under one within `feastol` of their sum, which refutes nothing.
     const std::vector<HighsInt> ar_start = {0, 2};
     const std::vector<HighsInt> ar_index = {0, 1};
     const std::vector<double> ar_value = {1.0, 1.0};
@@ -938,17 +939,22 @@ TEST_CASE("PropEngine: a sorted row refutes itself once all its columns are fixe
     const std::vector<double> col_ub = {1.0, 1.0};
     const std::vector<HighsVarType> integrality(2, HighsVarType::kInteger);
     const std::array<double, 1> row_lo = {-kHighsInf};
-    const std::array<double, 1> row_hi = {1.0};
+    const std::array<double, 1> row_hi_low = {1.0};
+    const std::array<double, 1> row_hi_near = {2.0 - 5e-7};
     const CscMatrix csc = build_csc(2, 1, ar_start, ar_index, ar_value);
     for (const bool sorted : {false, true}) {
-        INFO("sorted " << sorted);
-        PropEngine e(2, 1, ar_start.data(), ar_index.data(), ar_value.data(), csc, col_lb.data(),
-                     col_ub.data(), row_lo.data(), row_hi.data(), integrality.data(), 1e-6);
-        e.set_sorted_row(sorted ? 0 : -1);
-        e.init_activities();
-        REQUIRE(e.fix(0, 1.0));
-        REQUIRE(e.fix(1, 1.0));
-        CHECK(e.propagate(1) == (sorted ? PropResult::kInfeasible : PropResult::kFixpoint));
+        for (const bool near : {false, true}) {
+            INFO("sorted " << sorted << " near " << near);
+            const double* hi = near ? row_hi_near.data() : row_hi_low.data();
+            PropEngine e(2, 1, ar_start.data(), ar_index.data(), ar_value.data(), csc,
+                         col_lb.data(), col_ub.data(), row_lo.data(), hi, integrality.data(), 1e-6);
+            e.set_sorted_row(sorted ? 0 : -1);
+            e.init_activities();
+            REQUIRE(e.fix(0, 1.0));
+            REQUIRE(e.fix(1, 1.0));
+            CHECK(e.propagate(1) ==
+                  (sorted && !near ? PropResult::kInfeasible : PropResult::kFixpoint));
+        }
     }
 }
 

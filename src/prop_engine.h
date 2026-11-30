@@ -2,8 +2,10 @@
 
 #include "deadline.h"
 #include "heuristic_common.h"
+#include "lp_data/HConst.h"
 #include "util/HighsInt.h"
 
+#include <cassert>
 #include <cstddef>
 #include <vector>
 
@@ -293,7 +295,11 @@ public:
     // the updates along the path, which a large cancelled term can make
     // larger than the slack.  Backtracks must pass an activity mark, and the
     // row stays set across `reset()`.
-    void set_sorted_row(HighsInt row) { sorted_row_ = row; }
+    void set_sorted_row(HighsInt row) {
+        assert((row == -1 || (row >= 0 && row < nrow_ && row_lo_[row] == -kHighsInf)) &&
+               "the sorted row has only an upper bound");
+        sorted_row_ = row;
+    }
 
     // Accumulated propagation effort (coefficient accesses).
     [[nodiscard]] size_t effort() const { return prop_work_; }

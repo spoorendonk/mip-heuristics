@@ -336,11 +336,12 @@ void fpr_attempt_begin(FprAttemptState& state, const ProblemView& problem, const
     // `kPropagateDeadlinePollWork` past an expiry (#151), and `step` then
     // breaks out on its first propagating node (or, in a non-propagating
     // mode, on its own `kDeadlinePollNodes` poll).
-    // An undetected kInfeasible here is not silently wrong: any column left
-    // with lb > ub fails every subsequent E.fix() the DFS tries on it, so
-    // the attempt backtracks and eventually reports failed rather than
-    // producing an unsound result -- just later and less directly than
-    // catching it here would. Not fixed in #125/#127; out of scope for both.
+    // An undetected kInfeasible here is not silently wrong: the closing
+    // check reads the point's own row sums, so the attempt reports failed
+    // rather than an unsound result -- just later and less directly than
+    // catching it here would (a refutation writes no bound and drops the
+    // worklist, so nothing marks the dead root). Not fixed in #125/#127; out
+    // of scope for both.
     static_cast<void>(E.propagate(-1));
 
     // --- Phase 2 setup -------------------------------------------------------------

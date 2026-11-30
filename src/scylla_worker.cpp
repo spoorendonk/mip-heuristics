@@ -63,6 +63,7 @@ ObjectiveCutRows::ObjectiveCutRows(const ProblemView& problem) : view(problem) {
         return std::abs(cost[j]) * ((*problem.col_upper)[j] - (*problem.col_lower)[j]);
     };
     std::ranges::stable_sort(s.ar_index.begin() + nnz, s.ar_index.end(), std::greater<>{}, weight);
+    s.ar_value.reserve(s.ar_index.size());
     std::ranges::transform(s.ar_index.begin() + nnz, s.ar_index.end(),
                            std::back_inserter(s.ar_value), [&](HighsInt j) { return cost[j]; });
     s.ar_start.push_back(static_cast<HighsInt>(s.ar_index.size()));

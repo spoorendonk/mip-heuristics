@@ -30,7 +30,8 @@ namespace {
 // each row popped from the worklist, once; it does not count Pass 2's
 // rescan of that same range, `update_activities`' per-changed-column scan,
 // or `seed_worklist`'s per-changed-column row scan, so real coefficient
-// accesses per call run roughly 2-3x the counted `prop_work`.
+// accesses per call run roughly 2-3x the counted `prop_work`.  The sorted
+// row (#415) has no Pass 1: it counts 1 at the pop and each entry read.
 constexpr size_t kPropagateBudgetPerNnz = 100;
 
 // How much counted `prop_work` one fixpoint may do between two polls of the
