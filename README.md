@@ -1,11 +1,8 @@
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/logo-dark.svg">
-  <img src="docs/figures/logo-light.svg" alt="" height="72">
-</picture></p>
-
 # mip-heuristics
 
 <!-- docs:start -->
+*Primal heuristics for mixed-integer programming*
+
 [![Docs](https://img.shields.io/badge/docs-spoorendonk.dk%2Fmip--heuristics-be123c.svg)](https://spoorendonk.dk/mip-heuristics/)
 [![arXiv](https://img.shields.io/badge/arXiv-2609.22938-b31b1b.svg)](https://arxiv.org/abs/2609.22938)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22837481.svg)](https://doi.org/10.5281/zenodo.22837481)
