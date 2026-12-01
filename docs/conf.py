@@ -239,6 +239,8 @@ html_static_path = [
     "figures/primal-gap-card.png",
 ]
 html_favicon = "figures/favicon.svg"
+# No vertical scrollbar beside a tall display (_static/math.css).
+html_css_files = ["math.css"]
 
 # The site in a sentence: the landing page's description in link previews and
 # search results, and llms.txt's summary: one sentence, where the page's own
