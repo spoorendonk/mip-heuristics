@@ -25,7 +25,7 @@ ctest --test-dir build -LE 'lint|python' --output-on-failure                # fa
 ./build/mip_heuristics_tests "[mode-matrix]"                                # one Catch2 tag
 ./build/bin/highs build/_deps/highs-src/check/instances/egout.mps           # Objective value 568.1007; patch line third in the header
 ctest --test-dir build -R 'cli_smoke|python_package'                        # the CLI and Python paths
-uv pip install . && uv run python -c "from mip_heuristics import Highs"     # the package into .venv (builds HiGHS, minutes)
+uv venv build/py && uv pip install -p build/py . && build/py/bin/python -c "from mip_heuristics import Highs"  # package (builds HiGHS)
 uv run --only-group docs sphinx-build -W -b html docs build/docs/html       # the docs site (doxygen on PATH)
 ```
 
@@ -73,7 +73,7 @@ When a complexity warning fires, don't extract methods mechanically. Ask what th
 
 - `set(CMAKE_EXPORT_COMPILE_COMMANDS ON)` for clang-tidy; FetchContent for dependencies; a single root `CMakeLists.txt`.
 - **Consumable as a subproject.** `highs` and `mip_heuristics_core` are the consumer-facing targets and go **above** the early `return()` behind `MIP_HEURISTICS_BUILD_TESTS`; anything development-only goes below it. Set HiGHS's switches as normal variables, never `CACHE FORCE`. A parent's HiGHS patches go through `MIP_HEURISTICS_EXTRA_HIGHS_PATCHES`, and empty must leave the patch command byte-identical. Details: `docs/development.md`.
-- `-Werror=unused-result` and `-Werror=switch` go on every library and test target of ours and stay off HiGHS's (why: `docs/options.md`, Patience; `docs/method.md`, `fpr_lp`).
+- `-Werror=unused-result` and `-Werror=switch` go on every library and test target of ours and stay off HiGHS's (why: `docs/options.md`, Patience: absolute, and read off incumbent improvements; `docs/method.md`, `fpr_lp`).
 
 ## Testing (Catch2 v3)
 

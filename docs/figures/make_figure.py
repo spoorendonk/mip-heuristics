@@ -73,7 +73,7 @@ def extract(patched_log: str, vanilla_log: str) -> None:
         w.writerow(["arm", "time", "gap"])
         for arm, log in (("patched", patched_log), ("vanilla", vanilla_log)):
             for inc in parse_log_file(log).incumbents:
-                if inc.time <= TIME_LIMIT:
+                if inc.time < TIME_LIMIT:  # as the scorer counts them
                     w.writerow([arm, inc.time, mipfeas_penalty(inc.objective, z)])
 
 
