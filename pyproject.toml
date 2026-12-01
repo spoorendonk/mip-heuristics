@@ -143,7 +143,8 @@ ignore_missing_imports = true
 
 # docs/figures/make_figure.py: Pillow comes with `uv run --with` for the one
 # run that draws the card, and `extract` imports bench/'s modules from their
-# directory, which mypy does not search for a file under docs/.
+# directory, which mypy does not search for a file under docs/.  docs/conf.py's
+# bash lexer imports Pygments, which Sphinx brings and ships no stubs for.
 [[tool.mypy.overrides]]
-module = ["PIL", "PIL.*", "analyze_results", "parse_highs_log"]
+module = ["PIL", "PIL.*", "analyze_results", "parse_highs_log", "pygments", "pygments.*"]
 ignore_missing_imports = true

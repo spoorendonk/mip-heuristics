@@ -6,7 +6,7 @@ Each entry runs on parallel workers (HiGHS's `threads`) that share one solution 
 ## Budget
 
 - **Unit**: effort is a multiple of $\text{nnz} \ll 10$, vanilla HiGHS's own FeasibilityJump limit, so `effort = 1.0` is one vanilla FJ budget. FJ's option sizes each worker; the others size the whole dispatch, split over the workers. Each heuristic counts its own work (FJ steps, coefficient accesses, PDLP iterations × nnz).
-- **Patience** is the improvement-free effort a heuristic tolerates before it stops, `mip_heuristic_<name>_patience`, in the same unit and clamped to a quarter of the budget; `0` means no gate. Only a better best objective resets it.
+- **Patience** is the improvement-free effort a heuristic tolerates before it stops, `mip_heuristic_<name>_patience`, in the same unit and clamped to a quarter of the budget; `0` means no gate. A better best objective resets it, and for FJ also a new fewest count of violated rows.
 - **Selection is the budget**: a heuristic runs only if its `mip_heuristic_<name>_effort` is above zero (FJ also needs HiGHS's `mip_heuristic_run_feasibility_jump`).
 - **Defaults** run FJ, FPR and LocalMIP: effort `0.3317`, `3.161`, `3.2865`; patience `0`, `0.3372`, `3.1943`.
 - **Deadline**: the solve's `time_limit` also stops the chain. Every worker polls it, and an entry reached after it is skipped.

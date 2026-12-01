@@ -186,4 +186,4 @@ This is unrelated to the *virtual best* inside the same script, which is referen
 
 `dev/benchmarking.md` (what is reproducible, and the exact protocols),
 `dev/options.md` (every tunable, and where its default came from),
-`docs/README.md` (the source papers), `README.md` (build, test, lint).
+`docs/README.md` (the source papers), `dev/development.md` (build, test, lint).

@@ -327,7 +327,11 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 #
 # Version 73 adds Patch F (#430): a device failure in cuPDLP-C ends the solve
 # with an error.
-set(PATCH_VERSION "74")
+#
+# Versions 74 and 75 rewrite the descriptions of four options as finished
+# text, since docs/options.md is generated from them (#442); 75 also gives
+# `mip_heuristic_fpr_lp_effort`'s real cap.  No code changes.
+set(PATCH_VERSION "75")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)

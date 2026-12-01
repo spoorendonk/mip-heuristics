@@ -28,14 +28,15 @@
 ```bash
 # The tables above, from the committed per-run CSV (a test runs this)
 python3 bench/analyze_results.py --check README.md docs/results.md
-# The per-run CSV, from a results tree of 233 runs per arm
-python3 bench/analyze_results.py bench/results/mipfeas --configs all vanilla --time-limit 600 --csv bench/headline/runs.csv
-# The runs, at the release: the MIPLIB instances once per machine (3.5 GB), then both arms at 600 s, about 77 hours
+# The runs, at the release in a build tree of their own: the MIPLIB instances once per machine (3.5 GB), then both arms at 600 s, about 77 hours
 git checkout v0.1.0
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)
+cmake -B build-v0.1.0 -DCMAKE_BUILD_TYPE=Release
+cmake --build build-v0.1.0 -j$(nproc)
 bash bench/download_miplib.sh
-export MIPFEAS_VANILLA_BINARY=/path/to/unpatched/highs-1.15.1
+export MIPFEAS_BINARY=$PWD/build-v0.1.0/bin/highs MIPFEAS_VANILLA_BINARY=/path/to/unpatched/highs-1.15.1
 bench/run_mipfeas.sh next 24
 bench/run_mipfeas.sh status
+# The per-run CSV, from those runs, back on main
+git checkout main
+python3 bench/analyze_results.py bench/results/mipfeas --configs all vanilla --time-limit 600 --csv bench/headline/runs.csv
 ```
