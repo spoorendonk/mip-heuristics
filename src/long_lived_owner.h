@@ -230,8 +230,10 @@ public:
     // presolved model, publish the new epoch to the queue, and swap in the
     // new epoch's pool: the carried members feasible on the new model
     // (`crush_feasible`), each under its tag, then HiGHS's incumbent, whose
-    // carried twin keeps its finder's tag unless the incumbent is better by
-    // `kImprovementObjMargin`.  The incumbent is fed unchecked,
+    // carried twin keeps its tag unless the incumbent is better by
+    // `kImprovementObjMargin`.  It is fed under the generic tag, or, with a
+    // radius and the same incumbent as at `carry_pool`, the remembered one
+    // (#438).  The incumbent is fed unchecked,
     // as in every epoch: HiGHS itself holds it.  When a slot or the GPU race
     // will run, a member the new presolve made cheaper (it fixed a column at
     // a better value) and better than HiGHS's bound, both by
@@ -316,8 +318,9 @@ public:
     // Copy the chain's final pool into the shared one, each entry under its
     // own tag, then admit the incumbent: with a radius, whether or not the
     // bound has fallen since it was last fed, both it and the chain's copy
-    // under the tag it was installed under.  On the solving thread, when the
-    // presolve chain returns (`run_sequential`).
+    // under the remembered tag (`incumbent_origin_`), the chain's if its
+    // sink installed it.  On the solving thread, when the presolve chain
+    // returns (`run_sequential`).
     void seed(IncumbentSink& chain);
 
     // One `[LongLivedPool]` dev-verbose line: the epoch, the members and

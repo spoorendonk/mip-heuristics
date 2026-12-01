@@ -436,8 +436,8 @@ TEST_CASE("crowded: resume keeps the tag of an incumbent the widening drops",
 }
 
 // The new presolve may make another member the incumbent's twin, a worse one
-// here: the first that matches, best first in the old space, gives its tag.
-TEST_CASE("crowded: resume takes the tag of the member that is the incumbent",
+// here: the feed goes by the remembered tag, not by what matches.
+TEST_CASE("crowded: resume takes no tag from a worse member made the incumbent's twin",
           "[long-lived][radius]") {
     const Cover cover;
     LongLivedOwner owner(*cover.mipsolver);
@@ -505,8 +505,8 @@ TEST_CASE("crowded: resume takes no tag from a better member HiGHS refused",
 }
 
 // The chain's copy of the incumbent has the generic tag, the shared pool's its
-// finder's: the latter counts, also when the chain's pool still holds its own.
-TEST_CASE("crowded: seed after a resume takes the shared pool's tag first",
+// finder's: the remembered tag, the finder's, counts.
+TEST_CASE("crowded: seed after a resume takes no tag from the chain's generic copy",
           "[long-lived][radius]") {
     const Cover cover(2);
     LongLivedOwner owner(*cover.mipsolver);
@@ -629,15 +629,65 @@ TEST_CASE("crowded: seed keeps the tag of an incumbent a slot's point evicted af
         REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceLocalMIP);
     }
     SECTION("which the chain's best evicts in turn") {
-        // Objective 7, infeasible: two columns from `rejected`, three from the
-        // incumbent.
-        REQUIRE(offer(chain, 7.0, ones(0, 7)).accepted);
+        // Objective 8, infeasible: one column from `rejected`, two from the
+        // incumbent, whose copy in the chain's pool it leaves.
+        REQUIRE(offer(chain, 8.0, ones(0, 8)).accepted);
         REQUIRE(member_tag(chain, feasible()) == kSolutionSourceHeuristic);
         owner.seed(chain);
         REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceNone);
     }
     REQUIRE(cover.incumbent() == feasible());
     REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceFJ);
+}
+
+TEST_CASE("crowded: seed gives an incumbent the chain did not find no chain tag",
+          "[long-lived][radius]") {
+    const Cover cover;
+    LongLivedOwner owner(*cover.mipsolver);
+    const auto install = [&] {
+        cover.mipsolver->mipdata_->trySolution(feasible(), kSolutionSourceHeuristic);
+    };
+    SECTION("found before the chain") {
+        install();
+        IncumbentSink chain(*cover.mipsolver, kSolutionSourceFPR);
+        owner.seed(chain);
+    }
+    SECTION("found before a dispatch") {
+        IncumbentSink chain(*cover.mipsolver, kSolutionSourceFPR);
+        install();
+        chain.set_source(kSolutionSourceLocalMIP);
+        owner.seed(chain);
+    }
+    REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceHeuristic);
+}
+
+// With the option at 0, the remembered tag is not used.
+TEST_CASE("crowded: without a radius the incumbent's tag is not remembered",
+          "[long-lived][radius]") {
+    const Cover cover(0);
+    LongLivedOwner owner(*cover.mipsolver);
+    SECTION("seed copies the chain's member under its own tag") {
+        IncumbentSink chain(*cover.mipsolver, kSolutionSourceFJ);
+        std::vector<SolutionSink::Held> held;
+        const WorkerTrace trace{.worker = 0};
+        REQUIRE(chain.offer_held(10.0, feasible(), trace, 0, held).accepted);
+        cover.mipsolver->mipdata_->trySolution(feasible(), kSolutionSourceHeuristic);
+        chain.set_source(kSolutionSourceLocalMIP);
+        owner.seed(chain);
+        REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceFJ);
+    }
+    SECTION("resume feeds under the generic tag") {
+        LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+        REQUIRE(offer(sink, 10.0, feasible()).accepted);
+        owner.drain();
+        REQUIRE(cover.incumbent() == feasible());
+        owner.stop();
+        owner.carry_pool();
+        // Drops the carried copy, as a crush that breaks a row does.
+        cover.mipsolver->mipdata_->presolvedModel.row_lower_[0] = 11.0;
+        owner.resume();
+        REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceHeuristic);
+    }
 }
 
 TEST_CASE("crowded: the long-lived drain bounds its failed tries", "[long-lived][radius]") {

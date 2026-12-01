@@ -169,7 +169,7 @@ public:
 
     // The tag HiGHS's incumbent was offered to this sink under (#438), or
     // the generic one if this sink did not install it.  Meaningless while
-    // there is none.  On the dispatching thread, every parallel region joined.
+    // HiGHS has no bound.  On the dispatching thread, every parallel region joined.
     [[nodiscard]] int incumbent_origin() const { return incumbent_origin_; }
 
 private:
