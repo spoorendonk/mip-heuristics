@@ -6,8 +6,8 @@ solved by HiGHS with and without the heuristics: the v0.1.0 headline runs
 before the first solution, so the area under each curve, divided by the time
 limit, is that run's primal integral.
 
-The trajectories are committed in `blp-ar98.csv`, extracted from the two logs
-of the release archive by
+The trajectories are committed in `lectsched-5-obj.csv`, extracted from the
+two logs of the release archive by
 
     uv run python docs/figures/make_figure.py extract PATCHED.log VANILLA.log
 
@@ -35,7 +35,7 @@ if TYPE_CHECKING:  # Pillow is needed only to draw the card
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-INSTANCE = "blp-ar98"
+INSTANCE = "lectsched-5-obj"
 DATA = HERE / f"{INSTANCE}.csv"
 TIME_LIMIT = 600.0
 NO_SOLUTION = 2.0  # the benchmark's penalty before the first solution

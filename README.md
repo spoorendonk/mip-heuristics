@@ -13,7 +13,7 @@ Primal heuristics for mixed-integer programming inside [HiGHS](https://github.co
 <!-- figure:start -->
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/primal-gap-dark.svg">
-  <img src="docs/figures/primal-gap-light.svg" alt="Primal gap over time on blp-ar98: with the heuristics a solution comes at 1.3 s and a gap near 2% at 82 s; HiGHS alone has none until 490 s." width="640">
+  <img src="docs/figures/primal-gap-light.svg" alt="Primal gap over time on lectsched-5-obj: with the heuristics a solution comes at 1.6 s and the gap falls in steps to 0.47; HiGHS alone has none until 413 s and ends at 0.76." width="640">
 </picture></p>
 <!-- figure:end -->
 

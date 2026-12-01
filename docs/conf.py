@@ -262,7 +262,7 @@ ogp_site_name = "mip-heuristics"
 ogp_image = "_static/primal-gap-card.png"
 ogp_image_alt = (
     "Primal gap over time on one MIPLIB instance: HiGHS with the heuristics "
-    "has a solution within seconds, HiGHS alone after 490 seconds."
+    "has a solution within seconds, HiGHS alone after 413 seconds."
 )
 ogp_custom_meta_tags = (
     f'<meta property="og:image:width" content="{CARD_WIDTH}" />',

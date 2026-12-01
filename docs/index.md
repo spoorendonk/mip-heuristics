@@ -13,9 +13,9 @@
 :figclass: only-light
 :align: center
 :width: 640px
-:alt: Primal gap over time on blp-ar98: with the heuristics a solution comes at 1.3 s and a gap near 2% at 82 s; HiGHS alone has none until 490 s.
+:alt: Primal gap over time on lectsched-5-obj: with the heuristics a solution comes at 1.6 s and the gap falls in steps to 0.47; HiGHS alone has none until 413 s and ends at 0.76.
 
-Primal gap over 600 s on the `mipfeas` instance `blp-ar98`, HiGHS with and
+Primal gap over 600 s on the `mipfeas` instance `lectsched-5-obj`, HiGHS with and
 without the heuristics (v0.1.0, 16 workers): the shaded area is each run's
 primal integral times 600 s.
 ```
@@ -24,9 +24,9 @@ primal integral times 600 s.
 :figclass: only-dark
 :align: center
 :width: 640px
-:alt: Primal gap over time on blp-ar98: with the heuristics a solution comes at 1.3 s and a gap near 2% at 82 s; HiGHS alone has none until 490 s.
+:alt: Primal gap over time on lectsched-5-obj: with the heuristics a solution comes at 1.6 s and the gap falls in steps to 0.47; HiGHS alone has none until 413 s and ends at 0.76.
 
-Primal gap over 600 s on the `mipfeas` instance `blp-ar98`, HiGHS with and
+Primal gap over 600 s on the `mipfeas` instance `lectsched-5-obj`, HiGHS with and
 without the heuristics (v0.1.0, 16 workers): the shaded area is each run's
 primal integral times 600 s.
 ```
