@@ -53,7 +53,7 @@ The paired primal integral of the patched HiGHS over vanilla HiGHS on `mipfeas` 
 
 Setup: the 233 MIPLIB 2017 instances of `mipfeas`, 600 s, one seed, 16 workers on an AMD Ryzen 9 3950X (16 cores), release v0.1.0 on HiGHS v1.15.1 against unpatched HiGHS v1.15.1 at default options; held-out instances were not used for tuning ([Results](docs/results.md) also gives the 95 never seen before the final run).
 The heuristics reach a good solution sooner; at the time limit the patched solver is slightly ahead.
-These are v0.1.0's numbers; from v0.1.10 on, releases run on HiGHS v1.16.0. [Results](docs/results.md) has the full table and how to reproduce it.
+From v0.1.10 on, releases run on HiGHS v1.16.0. [Results](docs/results.md) has the full table and how to reproduce it.
 
 ## Usage
 
