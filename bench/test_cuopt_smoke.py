@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import cuopt_smoke
@@ -115,42 +116,238 @@ def test_a_tree_keeps_the_binary_it_started_with(tmp_path: Path):
     assert pin_binary(pinned, out) == pinned
 
 
-def test_a_solve_that_left_no_log_fails_the_run(tmp_path: Path, monkeypatch):
-    # run_benchmark exits 0 after a failed solve, so the exit code cannot tell.
-    monkeypatch.setattr(cuopt_smoke.subprocess, "call", lambda _command: 0)
+def run_args(out: Path, tmp_path: Path, *extra: str):
     binary = tmp_path / "highs"
     binary.write_text("build")
-    args = build_parser().parse_args(
-        ["run", "--output", str(tmp_path / "out"), "--binary", str(binary)]
+    return build_parser().parse_args(
+        ["run", "--output", str(out), "--binary", str(binary), *extra]
     )
-    todo = plan(["a"], [0], (Arm("x"),))
-    assert run(todo, args) == 4
-    # The failed solve stays recorded, and a resume refuses until it is removed.
-    assert cuopt_smoke.unfinished(args.output) == ["x--a--s0"]
-    log = args.output / "x" / CONFIG / "seed0" / "a.log"
-    log.parent.mkdir(parents=True)
-    log.write_text("a retry left one")
-    assert run(todo, args) == 4
-    assert cuopt_smoke.unfinished(args.output) == ["x--a--s0"]
 
 
-def test_a_solve_that_leaves_its_log_leaves_no_marker(tmp_path: Path, monkeypatch):
-    out = tmp_path / "out"
+def log_path(out: Path, instance: str) -> Path:
+    return out / "x" / CONFIG / "seed0" / f"{instance}.log"
 
-    def solve(_command) -> int:
-        log = out / "x" / CONFIG / "seed0" / "a.log"
-        log.parent.mkdir(parents=True)
-        log.write_text("log")
+
+OK_LOG = "  Status            Optimal\n"
+
+
+def test_a_solve_that_left_no_log_fails_the_run(tmp_path: Path, monkeypatch):
+    # run_benchmark exits 0 after a failed solve, so the exit code cannot tell.
+    calls: list[str] = []
+
+    def solve(command) -> int:
+        calls.append(command[-1])
         return 0
 
     monkeypatch.setattr(cuopt_smoke.subprocess, "call", solve)
-    binary = tmp_path / "highs"
-    binary.write_text("build")
-    args = build_parser().parse_args(
-        ["run", "--output", str(out), "--binary", str(binary)]
+    out = tmp_path / "out"
+    args = run_args(out, tmp_path)
+    todo = plan(["a", "b"], [0], (Arm("x"),))
+    assert run(todo, args) == 4
+    # It stops there, and the failed solve stays recorded.
+    assert len(calls) == 1
+    assert cuopt_smoke.unfinished(out) == ["x--a--s0"]
+    # A resume refuses.
+    assert run(todo, args) == 4
+    assert len(calls) == 1
+
+    # Past it, the failed solve is not retried and stays failed.
+    def solve_b(command) -> int:
+        log = log_path(out, "b")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(OK_LOG)
+        calls.append(command[-1])
+        return 0
+
+    monkeypatch.setattr(cuopt_smoke.subprocess, "call", solve_b)
+    assert run(todo, run_args(out, tmp_path, "--past-failed")) == 0
+    assert len(calls) == 2
+    assert cuopt_smoke.unfinished(out) == ["x--a--s0"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "no report\n", OK_LOG + "TIMEOUT: process killed after 210s\n"],
+    ids=["empty", "no-report", "killed"],
+)
+def test_a_solve_without_a_clean_log_stays_unfinished(
+    tmp_path: Path, monkeypatch, text: str
+):
+    out = tmp_path / "out"
+
+    def solve(_command) -> int:
+        log_path(out, "a").parent.mkdir(parents=True)
+        log_path(out, "a").write_text(text)
+        return 0
+
+    monkeypatch.setattr(cuopt_smoke.subprocess, "call", solve)
+    args = run_args(out, tmp_path)
+    assert run(plan(["a"], [0], (Arm("x"),)), args) == 4
+    assert cuopt_smoke.unfinished(out) == ["x--a--s0"]
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_clean_log_clears_the_marker_and_an_error_keeps_it(
+    tmp_path: Path, monkeypatch, code: int
+):
+    out = tmp_path / "out"
+
+    def solve(_command) -> int:
+        log_path(out, "a").parent.mkdir(parents=True)
+        log_path(out, "a").write_text(OK_LOG)
+        return code
+
+    monkeypatch.setattr(cuopt_smoke.subprocess, "call", solve)
+    args = run_args(out, tmp_path)
+    assert run(plan(["a"], [0], (Arm("x"),)), args) == code
+    assert cuopt_smoke.unfinished(out) == (["x--a--s0"] if code else [])
+
+
+N = 8
+INSTANCES = [f"i{k}" for k in range(N)]
+
+
+def optimal_at(value: float) -> SolveResult:
+    r = solved(value)
+    r.status, r.solve_time = "Optimal", 1.0
+    return r
+
+
+def wave(mean: float, spread: float) -> list[float]:
+    """Factors of log mean `mean` and alternating log deviation `spread`."""
+    return [math.exp(mean + spread * (-1) ** k) for k in range(N)]
+
+
+def flat(factor: float) -> list[float]:
+    return [factor] * N
+
+
+def verdict_tree(f0: list[float], f1: list[float]):
+    """Main at 4.0 and at 4.0 e^(0.2 +- 0.1): an off-centre floor whose centred
+    bar is e^(+-0.0894); arm x at each seed's main times the seed's factors.
+    """
+    floor = wave(0.2, 0.1)
+    main = {
+        0: {i: optimal_at(4.0) for i in INSTANCES},
+        1: {i: optimal_at(4.0 * f) for i, f in zip(INSTANCES, floor)},
+    }
+    x = {
+        s: {
+            i: optimal_at(main[s][i].incumbents[0].time * f)
+            for i, f in zip(INSTANCES, factors)
+        }
+        for s, factors in ((0, f0), (1, f1))
+    }
+    return {BASELINE: main, "x": x}
+
+
+def first_time(r: SolveResult, _instance: str) -> float:
+    return r.incumbents[0].time if r.incumbents else TIME_LIMIT
+
+
+def verdicts(results, failed=(), refs=None) -> list[str]:
+    return cuopt_smoke.verdict_lines(
+        results, [0, 1], INSTANCES, first_time, refs or {}, list(failed)
     )
-    assert run(plan(["a"], [0], (Arm("x"),)), args) == 0
-    assert cuopt_smoke.unfinished(out) == []
+
+
+@pytest.fixture
+def no_shift(monkeypatch):
+    monkeypatch.setattr(cuopt_smoke, "integral_shift", lambda: 0.0)
+
+
+def test_the_bar_is_the_floor_interval_centred(no_shift):
+    lines = verdicts(verdict_tree(flat(0.5), flat(0.5)))
+    # Not the interval as it lies, [1.117, 1.336], nor its full width.
+    assert lines[0].startswith("bar 0.915 to 1.093 ")
+    assert lines[1] == "main: fatal: none"
+
+
+@pytest.mark.parametrize(
+    ("f0", "f1", "word"),
+    [
+        (flat(0.5), flat(0.5), "better"),
+        (flat(2.0), flat(2.0), "worse"),
+        # The ratio is inside the bar, the interval is not.
+        (flat(0.95), flat(0.95), "within noise"),
+        (flat(1.05), flat(1.05), "within noise"),
+        # One seed on the other side.
+        (flat(0.5), flat(1.05), "within noise"),
+        (flat(2.0), flat(0.95), "within noise"),
+        # The interval crosses 1.
+        (wave(-0.3, 0.9), wave(-0.3, 0.9), "within noise"),
+        (wave(0.3, 0.9), wave(0.3, 0.9), "within noise"),
+    ],
+)
+def test_the_verdict_word_needs_every_condition(no_shift, f0, f1, word):
+    line = verdicts(verdict_tree(f0, f1))[2]
+    assert line.startswith(f"x: {word};")
+
+
+def set_status(tree, arm: str, seed: int, names: list[str], status: str) -> None:
+    for name in names:
+        tree[arm][seed][name].status = status
+
+
+@pytest.mark.parametrize(
+    ("edits", "gate"),
+    [
+        # (arm, seed, instances) that end at the limit instead of optimal.
+        ([("x", 0, ["i0", "i1"])], "optimal 14 vs 16 ok;"),
+        ([("x", 0, ["i0", "i1", "i2"])], "optimal 13 vs 16 FAILED;"),
+        ([("x", 0, ["i0"]), ("x", 1, ["i0"])], "optimal 14 vs 16 FAILED (lost i0);"),
+        # Base optimal at one seed only: lost nowhere.
+        (
+            [("main", 1, ["i0"]), ("x", 0, ["i0"]), ("x", 1, ["i0"])],
+            "optimal 14 vs 15 ok;",
+        ),
+    ],
+)
+def test_the_proof_gate(no_shift, edits, gate):
+    tree = verdict_tree(flat(0.5), flat(0.5))
+    for arm, seed, names in edits:
+        set_status(tree, arm, seed, names, "Time limit reached")
+    assert gate in verdicts(tree)[2]
+
+
+@pytest.mark.parametrize(
+    ("edits", "gate"),
+    [
+        ([("x", 0, ["i0"])], "feasible 15 vs 16 ok;"),
+        ([("x", 0, ["i0", "i1"])], "feasible 14 vs 16 FAILED;"),
+        # Nothing over the slack, but i0 lost and i1 gained.
+        (
+            [
+                ("x", 0, ["i0"]),
+                ("x", 1, ["i0"]),
+                ("main", 0, ["i1"]),
+                ("main", 1, ["i1"]),
+            ],
+            "feasible 14 vs 14 FAILED (lost i0);",
+        ),
+    ],
+)
+def test_the_feasible_gate(no_shift, edits, gate):
+    tree = verdict_tree(flat(0.5), flat(0.5))
+    for arm, seed, names in edits:
+        for name in names:
+            tree[arm][seed][name].incumbents = []
+    assert gate in verdicts(tree)[2]
+
+
+def test_a_fatal_event_shows_on_its_arms_line_only(no_shift):
+    tree = verdict_tree(flat(0.5), flat(0.5))
+    tree["y"] = verdict_tree(flat(0.5), flat(0.5))["x"]
+    lines = verdicts(tree, failed=["x--i3--s1"])
+    assert lines[2].endswith("fatal: unfinished x--i3--s1")
+    assert lines[3].startswith("y: ") and lines[3].endswith("fatal: none")
+
+
+def test_an_arm_that_cannot_be_compared_still_shows_its_fatal_events(no_shift):
+    tree = verdict_tree(flat(0.5), flat(0.5))
+    tree["x"] = {0: {}, 1: {}}
+    line = verdicts(tree, failed=["x--i0--s0"])[2]
+    assert line.startswith("x: not compared; fatal: unfinished x--i0--s0;")
 
 
 def outcome(objective: float, status: str, dual: float = 0.0) -> SolveResult:
@@ -160,90 +357,41 @@ def outcome(objective: float, status: str, dual: float = 0.0) -> SolveResult:
     return r
 
 
-def test_the_verdict_needs_the_ratio_the_bar_and_every_seed(monkeypatch):
-    monkeypatch.setattr(cuopt_smoke, "integral_shift", lambda: 0.0)
-    instances = [f"i{k}" for k in range(8)]
-
-    def runs(scale: float, spread: float = 0.0) -> dict[str, SolveResult]:
-        out = {}
-        for k, name in enumerate(instances):
-            r = solved(scale * (1.0 + spread * (-1) ** k))
-            r.status = "Optimal"
-            out[name] = r
-        return out
-
-    results = {
-        BASELINE: {0: runs(4.0), 1: runs(4.0, 0.1)},
-        "early_fj": {0: runs(2.0), 1: runs(2.0)},
-        "ruin": {0: runs(3.9), 1: runs(4.1)},  # inside the bar
-        "recombine": {0: runs(8.0), 1: runs(8.0)},
-    }
-
-    def integral(r: SolveResult, _instance: str) -> float:
-        return r.incumbents[0].time
-
-    lines = cuopt_smoke.verdict_lines(results, [0, 1], instances, integral, {}, [])
-    assert lines[0].startswith("bar 0.")
-    assert lines[1] == "main: fatal: none"
-    assert lines[2].startswith("early_fj: better;")
-    assert lines[3].startswith("ruin: within noise;")
-    assert lines[4].startswith("recombine: worse;")
-    assert "optimal 16 vs 16 ok; feasible 16 vs 16 ok" in lines[2]
-    assert "seeds 0.500, 0.5" in lines[2]
-
-
-def test_the_gates_count_lost_proofs_and_lost_points():
-    optimal, feasible, none = (
-        outcome(1.0, "Optimal"),
-        outcome(1.0, "Time limit reached"),
-        SolveResult(),
-    )
-    results = {
-        BASELINE: {0: {"a": optimal, "b": feasible}, 1: {"a": optimal, "b": feasible}},
-        "x": {0: {"a": feasible, "b": none}, 1: {"a": feasible, "b": none}},
-    }
-    proofs = cuopt_smoke.lost_solves(
-        results,
-        "x",
-        BASELINE,
-        [0, 1],
-        ["a", "b"],
-        lambda r: cuopt_smoke.opt_proven(r, TIME_LIMIT),
-    )
-    points = cuopt_smoke.lost_solves(
-        results, "x", BASELINE, [0, 1], ["a", "b"], cuopt_smoke.feasible
-    )
-    assert proofs == (0, 2, ["a"])
-    assert points == (2, 4, ["b"])
-
-
 def test_the_fatal_events_are_named_and_sense_aware():
     killed = outcome(1.0, "Killed")
     killed.killed = True
+    last_is_worse = outcome(8.9, "Optimal", dual=1.0)
+    last_is_worse.incumbents.append(Incumbent(2.0, 9.0, "J", 0, 1.0))
     runs = {
-        "gone": {0: killed},
-        "inf": {0: outcome(1.0, "Infeasible")},
+        "gone": killed,
+        "inf": outcome(1.0, "Infeasible"),
+        "none": outcome(1.0, ""),
         # A minimisation below its reference, then a maximisation above its own.
-        "min": {0: outcome(8.9, "Optimal", dual=1.0)},
-        "max": {0: outcome(11.2, "Optimal", dual=20.0)},
-        # The tolerance-level difference is not beyond it.
-        "edge": {0: outcome(9.9999, "Optimal", dual=1.0)},
+        "min": last_is_worse,
+        "max": outcome(11.2, "Optimal", dual=20.0),
+        # Differences inside the tolerance, then outside it at a large reference.
+        "edge": outcome(9.9999, "Optimal", dual=1.0),
+        "big": outcome(1e6 - 50.0, "Optimal", dual=1.0),
+        "bigger": outcome(1e6 - 500.0, "Optimal", dual=1.0),
     }
-    results = {"x": {0: {name: by_seed[0] for name, by_seed in runs.items()}}}
+    results = {"x": {0: dict(runs)}}
+    refs = {"min": 9.0, "max": 11.0, "edge": 10.0, "big": 1e6, "bigger": 1e6}
     events = cuopt_smoke.fatal_events(
         results,
         "x",
         [0],
         [*runs, "absent"],
-        {"min": 9.0, "max": 11.0, "edge": 10.0},
+        refs,
         ["x--gone--s0", "xy--a--s0"],
     )
     assert events == [
         "unfinished x--gone--s0",
         "killed gone s0",
         "status Infeasible inf s0",
+        "no solving report none s0",
         "beyond the reference by 0.1 min s0",
         "beyond the reference by 0.2 max s0",
+        "beyond the reference by 500 bigger s0",
         "missing log absent s0",
     ]
 

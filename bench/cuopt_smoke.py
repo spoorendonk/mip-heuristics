@@ -65,13 +65,13 @@ from pathlib import Path
 from statistics import median
 
 from analyze_results import (
+    OPTIMAL_STATUS,
     Paired,
     SeedPairing,
     apply_reference_formula,
     build_best_known,
     integral_shift,
     load_results,
-    opt_proven,
     paired,
     parse_mipfeas_z,
     parse_solu_file,
@@ -80,7 +80,7 @@ from analyze_results import (
     scored_time,
     seed_paired_values,
 )
-from parse_highs_log import HeuristicSample, SolveResult
+from parse_highs_log import HeuristicSample, SolveResult, parse_log_file
 from run_benchmark import existing_log
 
 BENCH = Path(__file__).resolve().parent
@@ -216,9 +216,20 @@ def pending(solves: list[Solve], out: Path) -> list[Solve]:
 
 
 def marker(solve: Solve, out: Path) -> Path:
-    """Exists from just before a solve until its log does.  One left behind is a
-    solve that crashed, was killed, or left no log; a retry does not clear it."""
+    """Exists from just before a solve until it finished cleanly.  One left behind
+    is a solve that crashed, was killed or left no log, and it is not retried:
+    `fatal_events` reads it.  Or, rarely, one that never started.
+    """
     return out / "unfinished" / f"{solve.arm.name}--{solve.instance}--s{solve.seed}"
+
+
+def finished(solve: Solve, out: Path) -> bool:
+    """Whether the solve left a log with a Solving report and was not killed."""
+    if pending([solve], out):
+        return False
+    log = out / solve.arm.name / CONFIG / f"seed{solve.seed}" / f"{solve.instance}.log"
+    result = parse_log_file(str(log))
+    return bool(result.status) and not result.killed
 
 
 def unfinished(out: Path) -> list[str]:
@@ -318,9 +329,9 @@ def solve_command(
 def run(todo: list[Solve], args: argparse.Namespace, dev_log: bool = False) -> int:
     """Run every pending solve; rerun to resume.
 
-    3 when the wall cap stopped it.  4 when a solve left no log: run_benchmark
-    exits 0 after a failed solve (`.log.err`) or a missing instance file, and
-    that solve would otherwise only be a smaller n in the report.
+    3 when the wall cap stopped it.  4 at the first solve that did not finish
+    cleanly (run_benchmark exits 0 after a failed solve, so only the log and the
+    marker tell), or when an earlier one is still recorded.
     """
     cap = 1.5 * len(todo) * TIME_LIMIT if args.wall_cap is None else args.wall_cap
     # Not for main's lane table: every tree has it, and most runs want no counts.
@@ -337,14 +348,15 @@ def run(todo: list[Solve], args: argparse.Namespace, dev_log: bool = False) -> i
     args.binary = pin_binary(args.binary, args.output)
     record_dev_log(args.output, dev_log)
     failed = unfinished(args.output)
-    if failed:
+    if failed and not args.past_failed:
         print(
-            f"not resuming past failed solves: {', '.join(failed)}.  They count as "
-            f"failed in the report; remove their files from "
-            f"{args.output / 'unfinished'} to run on.",
+            f"not resuming past failed solves: {', '.join(failed)}.  --past-failed "
+            "runs on, leaving them failed in the report (they are not retried); "
+            "delete a marker under unfinished/ only for a solve that never started.",
             file=sys.stderr,
         )
         return 4
+    todo = [s for s in todo if not marker(s, args.output).exists()]
     start = time.monotonic()
     for i, solve in enumerate(todo, 1):
         if time.monotonic() - start > cap:
@@ -360,12 +372,11 @@ def run(todo: list[Solve], args: argparse.Namespace, dev_log: bool = False) -> i
         code = subprocess.call(solve_command(solve, args, dev_log))
         if code != 0:
             return code
-        if not pending([solve], args.output):
-            mark.unlink()
-    left = pending(todo, args.output)
-    for solve in left:
-        print(f"no log: {solve.arm.name} {solve.instance} seed {solve.seed}")
-    return 4 if left else 0
+        if not finished(solve, args.output):
+            print(f"failed: {mark.name}", file=sys.stderr)
+            return 4
+        mark.unlink()
+    return 0
 
 
 def t_first(run_result: SolveResult, _instance: str) -> float:
@@ -469,8 +480,8 @@ def report_rows(
         if short:
             notes.append(f"{label}: fewer paired seeds on {', '.join(short)}")
         last = seed_paired_values(tree, arm, base, instances, t_best, T_FIRST_SHIFT)
-        feasible = feasible_counts(tree, arm, base, instances)
-        return table_row(label, pi, t1, last, feasible, shift)
+        runs_feasible = feasible_counts(tree, arm, base, instances)
+        return table_row(label, pi, t1, last, runs_feasible, shift)
 
     # Main on one seed as "main", and on a later seed under the same seed number
     # of its own name, so the seed pairing compares the two.
@@ -542,12 +553,16 @@ def fatal_events(
                 continue
             if r.killed:
                 events.append(f"killed {at}")
+            if not r.status:
+                events.append(f"no solving report {at}")
             if "infeasible" in r.status.lower():
                 events.append(f"status {r.status} {at}")
-            if ref is None or not r.incumbents:
+            found = [i.objective for i in r.incumbents]
+            if math.isfinite(r.primal_bound):
+                found.append(r.primal_bound)
+            if ref is None or not found:
                 continue
             tol = OBJ_TOL * max(1.0, abs(ref))
-            found = [i.objective for i in r.incumbents]
             beyond = max(found) - ref if maximise else ref - min(found)
             if beyond > tol:
                 events.append(f"beyond the reference by {beyond:.3g} {at}")
@@ -636,6 +651,10 @@ def verdict_lines(
 
             st = ratio_at(seeds, integral, shift)
             if st is None:
+                lines.append(
+                    f"{comparison(arm, base)}: not compared; "
+                    f"fatal: {'; '.join(fatal) or 'none'}"
+                )
                 continue
             per_seed = [
                 one.ratio if (one := ratio_at([s], integral, shift)) else math.nan
@@ -653,7 +672,7 @@ def verdict_lines(
             solve_time = f"{times.ratio:.3f}" if times else "n/a"
             gates = []
             for label, held, slack in (
-                ("optimal", lambda r: opt_proven(r, TIME_LIMIT), 2),
+                ("optimal", lambda r: r.status == OPTIMAL_STATUS, 2),
                 ("feasible", feasible, 1),
             ):
                 n_arm, n_base, lost = lost_solves(
@@ -875,7 +894,7 @@ def long_lived_rows(
         return f"{reason} n={len(ms)} median {median(ms):.1f} max {max(ms):.1f} ms"
 
     def at_limit(r: SolveResult, _instance: str) -> float | None:
-        stopped_early = r.killed or opt_proven(r, TIME_LIMIT)
+        stopped_early = r.killed or r.status == OPTIMAL_STATUS
         return None if stopped_early else float(r.nodes)
 
     lines: list[str] = []
@@ -957,9 +976,11 @@ def report(args: argparse.Namespace) -> int:
     if len(args.seeds) > 1:
         print("\nPI ratio to main per seed, against the noise-floor rows:\n")
         print("\n".join(seed_spread(results, args.seeds, instances, integral)))
-        verdicts = verdict_lines(
-            results, args.seeds, instances, integral, refs, unfinished(args.output)
-        )
+    if len(args.seeds) == 2:
+        failed = unfinished(args.output)
+        verdicts = verdict_lines(results, args.seeds, instances, integral, refs, failed)
+        if failed:
+            print(f"\nUnfinished solves: {', '.join(failed)}")
         if verdicts:
             print("\nVerdicts by the rule on #341, this tree alone:\n")
             print("\n".join(verdicts))
@@ -1028,6 +1049,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Cores a solve uses, for `size` (default all; HiGHS's pool is its "
         "log's `Thread count`)",
+    )
+    parser.add_argument(
+        "--past-failed",
+        action="store_true",
+        help="Run on past recorded failed solves, once their failure is posted; "
+        "they stay failed in the report and are not retried",
     )
     parser.add_argument(
         "--wall-cap",
