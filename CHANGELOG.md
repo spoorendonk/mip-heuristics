@@ -339,6 +339,12 @@ linked from each entry.
   sub-MIPs run PDLP on several threads at once. Upstream's cuPDLP-C wrapper
   reset the device after every solve, destroying the CUDA context under the
   other threads. A default run, and every CPU build, are unchanged.
+- **A device failure in cuPDLP-C no longer ends the process** (#430): in a
+  `MIP_HEURISTICS_CUDA` build, a failed CUDA, cuBLAS or cuSPARSE call of a
+  PDLP solve makes that solve return an error, so Scylla's chain retires
+  and the MIP solve goes on. Upstream's cuPDLP-C could exit, crash or
+  report a wrong model status instead. A run without such a failure, and
+  every CPU build, are unchanged.
 - **Early FJ checks its point in the presolved space** (#306): with
   `mip_heuristic_early_fj_effort` on, the point handed to HiGHS as the MIP
   start must also be feasible once crushed into the presolved model, since

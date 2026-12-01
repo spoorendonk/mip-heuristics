@@ -324,7 +324,10 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 #
 # Version 72 names Scylla among the slots in the text of
 # `mip_heuristic_long_lived_threads` (#414); no code changes.
-set(PATCH_VERSION "72")
+#
+# Version 73 adds Patch F (#430): a device failure in cuPDLP-C ends the solve
+# with an error.
+set(PATCH_VERSION "73")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -4536,4 +4539,206 @@ if(_ll_found EQUAL -1)
     message(STATUS "Applied long-lived patch to HighsMipSolver.h/.cpp and HighsMipSolverData.cpp")
 else()
     message(STATUS "Long-lived patch already applied, skipping")
+endif()
+
+
+# ── Patch F: a device failure in cuPDLP-C ends the solve, not the process (#430) ──
+# Upstream's GPU build calls `exit` on some failed CUDA calls, reads no return
+# code of `problem_alloc` and `PDHG_Alloc`, and leaves an allocation macro's
+# failure unreported, so a failed `cudaMalloc` ended in a SIGSEGV or in a
+# wrong model status.  Every failed check now raises one flag, thread-local
+# because a solve runs on one thread, and `solveLpCupdlp` returns kError with
+# no valid solution if it is raised.  Three things make that enough:
+#   - an allocation macro's failure also sets `retcode`, so `resobj_Alloc`
+#     launches no kernel on a null pointer (that would kill the context under
+#     every other thread), and a failed setup skips the solve;
+#   - the main loop and the adaptive step loop stop when the flag is raised,
+#     as a step of NaNs would otherwise never be accepted;
+#   - the structs are zeroed at allocation and the cleanup tolerates nulls.
+# The C files' other `exit` calls cannot be reached from `solveLpCupdlp` (they
+# need a matrix format, device, norm, alpha or line search it never sets).
+# The flag exists in GPU trees only; CPU trees get the zeroed structs and the
+# reading of the two return codes.
+function(pdlp_replace file old new)
+    file(READ "${PDLP_DIR}/${file}" content)
+    string(FIND "${content}" "${old}" at)
+    if(at EQUAL -1)
+        message(FATAL_ERROR
+            "${file} patch failed: the text '${old}' was not found (upstream "
+            "changed it?). "
+            "Please update Patch F in third_party/highs_patch/apply_patch.cmake. "
+            "${CLEAN_REBUILD}")
+    endif()
+    string(REPLACE "${old}" "${new}" content "${content}")
+    file(WRITE "${PDLP_DIR}/${file}" "${content}")
+endfunction()
+
+file(READ "${PDLP_DIR}/CupdlpWrapper.cpp" CUPDLP_CONTENT)
+string(FIND "${CUPDLP_CONTENT}" "mip-heuristics: device failure" _device_failure_found)
+if(_device_failure_found EQUAL -1)
+    set(_kernels "cupdlp/cuda/cupdlp_cuda_kernels.cuh")
+    pdlp_replace(${_kernels} "exit(EXIT_FAILURE); }" "return; }")
+    pdlp_replace(${_kernels} "goto exit_cleanup;" "CUPDLP_DEVICE_BAIL;")
+    pdlp_replace(${_kernels}
+        "  if (status != cudaSuccess) {\n    printf("
+        "  if (status != cudaSuccess) {\n    cupdlp_note_device_failure();\n    printf(")
+    pdlp_replace(${_kernels}
+        "  if (status != CUSPARSE_STATUS_SUCCESS) {\n"
+        "  if (status != CUSPARSE_STATUS_SUCCESS) {\n    cupdlp_note_device_failure();\n")
+    pdlp_replace(${_kernels}
+        "  if (status != CUBLAS_STATUS_SUCCESS) {\n"
+        "  if (status != CUBLAS_STATUS_SUCCESS) {\n    cupdlp_note_device_failure();\n")
+    pdlp_replace(${_kernels}
+        "static inline cudaError_t check_cuda_call("
+        [=[
+// mip-heuristics (#430): the calling thread's device failure flag.
+#ifdef __cplusplus
+extern "C" {
+#endif
+void cupdlp_note_device_failure(void);
+void cupdlp_clear_device_failure(void);
+int cupdlp_device_failed(void);
+#ifdef __cplusplus
+}
+#endif
+
+#define CUPDLP_DEVICE_BAIL          \
+  {                                 \
+    cupdlp_note_device_failure();   \
+    retcode = RETCODE_FAILED;       \
+    goto exit_cleanup;              \
+  }
+
+static inline cudaError_t check_cuda_call(]=])
+
+    set(_linalg_cu "cupdlp/cuda/cupdlp_cudalinalg.cu")
+    pdlp_replace(${_linalg_cu}
+        "extern \"C\" {\n\ncupdlp_int cuda_alloc_MVbuffer("
+        [=[
+// mip-heuristics (#430): raised by every failed device call of this thread's
+// solve, read by the solve's loops and by solveLpCupdlp.
+static thread_local int device_failure = 0;
+
+extern "C" {
+
+void cupdlp_note_device_failure(void) { device_failure = 1; }
+void cupdlp_clear_device_failure(void) { device_failure = 0; }
+int cupdlp_device_failed(void) { return device_failure; }
+
+cupdlp_int cuda_alloc_MVbuffer(]=])
+    pdlp_replace(${_linalg_cu}
+        "  int warpSize;\n  CHECK_CUDA_IGNORE("
+        "  *dX2 = *dY2 = *dInter = 0.0;\n  int warpSize = 0;\n  CHECK_CUDA_IGNORE(")
+    pdlp_replace(${_linalg_cu}
+        "    printf(\"warpSize\\n\");\n    exit(1);\n"
+        "    printf(\"warpSize\\n\");\n    cupdlp_note_device_failure();\n    return;\n")
+
+    foreach(_type CUPDLPvec CUPDLPdense CUPDLPcsr CUPDLPcsc CUPDLPsettings
+            CUPDLPresobj CUPDLPiterates CUPDLPstepsize CUPDLPtimers)
+        pdlp_replace("cupdlp/glbopts.h"
+            "(${_type}*)malloc((size) * sizeof(${_type}));"
+            "(${_type}*)calloc((size), sizeof(${_type}));")
+    endforeach()
+    foreach(_type CUPDLPwork CUPDLPproblem CUPDLPdata)
+        pdlp_replace("CupdlpWrapper.h"
+            "(${_type}*)malloc((size) * sizeof(${_type}));"
+            "(${_type}*)calloc((size), sizeof(${_type}));")
+    endforeach()
+
+    set(_utils "cupdlp/cupdlp_utils.c")
+    pdlp_replace(${_utils}
+        "CHECK_CUSPARSE(cusparseDestroySpMat("
+        "CHECK_CUSPARSE_IGNORE(cusparseDestroySpMat(")
+    pdlp_replace(${_utils}
+        "    CHECK_CUSPARSE(cusparseDestroyDnVec(vec->cuda_vec))\n"
+        "    if (vec->cuda_vec) CHECK_CUSPARSE_IGNORE(cusparseDestroyDnVec(vec->cuda_vec))\n")
+    pdlp_replace(${_utils}
+        "  CHECK_CUBLAS(cublasDestroy(w->cublashandle))\n"
+        "  if (w->cublashandle) CHECK_CUBLAS_IGNORE(cublasDestroy(w->cublashandle))\n")
+    pdlp_replace(${_utils}
+        "  CHECK_CUSPARSE(cusparseDestroy(w->cusparsehandle))\n"
+        "  if (w->cusparsehandle) CHECK_CUSPARSE_IGNORE(cusparseDestroy(w->cusparsehandle))\n")
+    pdlp_replace(${_utils}
+        "  CHECK_CUDA(cudaFree(w->dBuffer_"
+        "  CHECK_CUDA_IGNORE(cudaFree(w->dBuffer_")
+    pdlp_replace(${_utils}
+        "  timers->FreeDeviceMemTime += getTimeStamp() - begin;\n#endif\n\n  // Call timers_clear"
+        "  if (timers) timers->FreeDeviceMemTime += getTimeStamp() - begin;\n#endif\n\n  // Call timers_clear")
+    pdlp_replace(${_utils}
+        "    timers_clear(settings->nLogLevel, timers);"
+        "    timers_clear(settings ? settings->nLogLevel : 0, timers);")
+
+    pdlp_replace("cupdlp/cupdlp_solver.c"
+        "    PDHG_Compute_SolvingTime(pdhg);\n    \n#if CUPDLP_DUMP_ITERATES_STATS"
+        [=[
+#ifndef CUPDLP_CPU
+    // mip-heuristics (#430): solveLpCupdlp reports the failure.
+    if (cupdlp_device_failed()) break;
+#endif
+    PDHG_Compute_SolvingTime(pdhg);
+
+#if CUPDLP_DUMP_ITERATES_STATS]=])
+    pdlp_replace("cupdlp/cupdlp_step.c"
+        "    cupdlp_compute_interaction_and_movement(pdhg, &dMovement, &dInteraction);\n"
+        [=[
+    cupdlp_compute_interaction_and_movement(pdhg, &dMovement, &dInteraction);
+#ifndef CUPDLP_CPU
+    // mip-heuristics (#430): no step is accepted on garbage.
+    if (cupdlp_device_failed()) {
+      retcode = RETCODE_FAILED;
+      goto exit_cleanup;
+    }
+#endif
+]=])
+
+    pdlp_replace("CupdlpWrapper.cpp"
+        "#ifdef CUPDLP_GPU\n  cupdlp_float cuda_prepare_time"
+        "#ifdef CUPDLP_GPU\n  // mip-heuristics: device failure (#430).  The flag is this solve's, and an\n  // error another user of the device left pending is not.\n  cupdlp_clear_device_failure();\n  cudaGetLastError();\n  cupdlp_float cuda_prepare_time")
+    pdlp_replace("CupdlpWrapper.cpp"
+        "  if (status_cusparse != CUSPARSE_STATUS_SUCCESS) {\n"
+        "  if (status_cusparse != CUSPARSE_STATUS_SUCCESS) {\n    cupdlp_note_device_failure();\n")
+    pdlp_replace("CupdlpWrapper.cpp"
+        "  if (status_cublas != CUBLAS_STATUS_SUCCESS) {\n"
+        "  if (status_cublas != CUBLAS_STATUS_SUCCESS) {\n    cupdlp_note_device_failure();\n")
+    pdlp_replace("CupdlpWrapper.cpp"
+        "  problem_alloc(prob, nRows, nCols, nEqs, cost, offset, sense_origin, csc_cpu,\n                src_matrix_format, dst_matrix_format, rhs, lower, upper,\n                &alloc_matrix_time, &copy_vec_time);\n"
+        [=[
+  bool setup_ok =
+      problem_alloc(prob, nRows, nCols, nEqs, cost, offset, sense_origin,
+                    csc_cpu, src_matrix_format, dst_matrix_format, rhs, lower,
+                    upper, &alloc_matrix_time, &copy_vec_time) == RETCODE_OK;
+#if !defined(CUPDLP_CPU)
+  setup_ok = setup_ok && !cupdlp_device_failed();
+#endif
+]=])
+    pdlp_replace("CupdlpWrapper.cpp"
+        "  PDHG_Alloc(w);\n  w->timers->dScalingTime = scaling_time;\n  w->timers->dPresolveTime = 0;  // presolve_time;\n"
+        [=[
+  setup_ok = setup_ok && PDHG_Alloc(w) == RETCODE_OK;
+#if !defined(CUPDLP_CPU)
+  setup_ok = setup_ok && !cupdlp_device_failed();
+#endif
+  if (setup_ok) {
+  w->timers->dScalingTime = scaling_time;
+  w->timers->dPresolveTime = 0;  // presolve_time;
+]=])
+    pdlp_replace("CupdlpWrapper.cpp"
+        "  w->timers->CudaPrepareTime = cuda_prepare_time;\n#endif\n"
+        "  w->timers->CudaPrepareTime = cuda_prepare_time;\n#endif\n  }\n")
+    pdlp_replace("CupdlpWrapper.cpp"
+        "  cupdlp_retcode retcode = LP_SolvePDHG(\n"
+        "  cupdlp_retcode retcode = RETCODE_FAILED;\n  if (!setup_ok) value_valid = dual_valid = 0;\n  if (setup_ok) retcode = LP_SolvePDHG(\n")
+    pdlp_replace("CupdlpWrapper.cpp"
+        "  if (check_cuda_call(cudaGetLastError(), __FILE__, __LINE__) != cudaSuccess) {\n"
+        [=[
+  // mip-heuristics (#430): any failed device call of this solve, cleanup
+  // included, makes its result an error.
+  check_cuda_call(cudaGetLastError(), __FILE__, __LINE__);
+  if (cupdlp_device_failed()) {
+    highs_solution.value_valid = false;
+    highs_solution.dual_valid = false;
+]=])
+    message(STATUS "Applied device-failure patch to cuPDLP-C")
+else()
+    message(STATUS "Device-failure patch already applied to cuPDLP-C, skipping")
 endif()

@@ -380,6 +380,7 @@ add_executable(mip_heuristics_tests
     tests/test_gpu_fj.cpp
     tests/test_gpu_grid.cpp
     tests/test_gpu_warmup.cpp
+    tests/test_gpu_pdlp.cpp
     tests/test_long_lived.cpp
     tests/test_crowded.cpp
 )
