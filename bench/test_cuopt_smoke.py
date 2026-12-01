@@ -81,14 +81,21 @@ def test_a_run_without_an_incumbent_scores_the_limit():
     assert t_first(solved(2.5), "a") == 2.5
 
 
-def test_time_to_best_is_the_last_incumbent_inside_the_limit():
+def test_time_to_best_is_the_first_point_as_good_as_the_last():
+    creeping = SolveResult()
+    creeping.incumbents = [
+        Incumbent(3.0, 2.0, "J", 0),
+        Incumbent(8.0, 1.0, "J", 0),
+        Incumbent(50.0, 1.0 - 1e-6, "J", 0),  # within the tolerance of the 8 s one
+    ]
+    assert cuopt_smoke.t_best(creeping, "a") == 8.0
+    # An incumbent past the limit is the best one, and caps like `t_first`.
     late = SolveResult()
     late.incumbents = [
         Incumbent(3.0, 2.0, "J", 0),
-        Incumbent(8.0, 1.0, "J", 0),
-        Incumbent(TIME_LIMIT + 1, 0.5, "J", 0),  # after the limit
+        Incumbent(TIME_LIMIT + 1, 0.5, "J", 0),
     ]
-    assert cuopt_smoke.t_best(late, "a") == 8.0
+    assert cuopt_smoke.t_best(late, "a") == TIME_LIMIT
     assert cuopt_smoke.t_best(solved(None), "a") == TIME_LIMIT
 
 
@@ -116,7 +123,129 @@ def test_a_solve_that_left_no_log_fails_the_run(tmp_path: Path, monkeypatch):
     args = build_parser().parse_args(
         ["run", "--output", str(tmp_path / "out"), "--binary", str(binary)]
     )
-    assert run(plan(["a"], [0], (Arm("x"),)), args) == 4
+    todo = plan(["a"], [0], (Arm("x"),))
+    assert run(todo, args) == 4
+    # The failed solve stays recorded, and a resume refuses until it is removed.
+    assert cuopt_smoke.unfinished(args.output) == ["x--a--s0"]
+    log = args.output / "x" / CONFIG / "seed0" / "a.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("a retry left one")
+    assert run(todo, args) == 4
+    assert cuopt_smoke.unfinished(args.output) == ["x--a--s0"]
+
+
+def test_a_solve_that_leaves_its_log_leaves_no_marker(tmp_path: Path, monkeypatch):
+    out = tmp_path / "out"
+
+    def solve(_command) -> int:
+        log = out / "x" / CONFIG / "seed0" / "a.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("log")
+        return 0
+
+    monkeypatch.setattr(cuopt_smoke.subprocess, "call", solve)
+    binary = tmp_path / "highs"
+    binary.write_text("build")
+    args = build_parser().parse_args(
+        ["run", "--output", str(out), "--binary", str(binary)]
+    )
+    assert run(plan(["a"], [0], (Arm("x"),)), args) == 0
+    assert cuopt_smoke.unfinished(out) == []
+
+
+def outcome(objective: float, status: str, dual: float = 0.0) -> SolveResult:
+    r = SolveResult()
+    r.status, r.solve_time = status, TIME_LIMIT
+    r.incumbents = [Incumbent(1.0, objective, "J", 0, dual)]
+    return r
+
+
+def test_the_verdict_needs_the_ratio_the_bar_and_every_seed(monkeypatch):
+    monkeypatch.setattr(cuopt_smoke, "integral_shift", lambda: 0.0)
+    instances = [f"i{k}" for k in range(8)]
+
+    def runs(scale: float, spread: float = 0.0) -> dict[str, SolveResult]:
+        out = {}
+        for k, name in enumerate(instances):
+            r = solved(scale * (1.0 + spread * (-1) ** k))
+            r.status = "Optimal"
+            out[name] = r
+        return out
+
+    results = {
+        BASELINE: {0: runs(4.0), 1: runs(4.0, 0.1)},
+        "early_fj": {0: runs(2.0), 1: runs(2.0)},
+        "ruin": {0: runs(3.9), 1: runs(4.1)},  # inside the bar
+        "recombine": {0: runs(8.0), 1: runs(8.0)},
+    }
+
+    def integral(r: SolveResult, _instance: str) -> float:
+        return r.incumbents[0].time
+
+    lines = cuopt_smoke.verdict_lines(results, [0, 1], instances, integral, {}, [])
+    assert lines[0].startswith("bar 0.")
+    assert lines[1] == "main: fatal: none"
+    assert lines[2].startswith("early_fj: better;")
+    assert lines[3].startswith("ruin: within noise;")
+    assert lines[4].startswith("recombine: worse;")
+    assert "optimal 16 vs 16 ok; feasible 16 vs 16 ok" in lines[2]
+    assert "seeds 0.500, 0.5" in lines[2]
+
+
+def test_the_gates_count_lost_proofs_and_lost_points():
+    optimal, feasible, none = (
+        outcome(1.0, "Optimal"),
+        outcome(1.0, "Time limit reached"),
+        SolveResult(),
+    )
+    results = {
+        BASELINE: {0: {"a": optimal, "b": feasible}, 1: {"a": optimal, "b": feasible}},
+        "x": {0: {"a": feasible, "b": none}, 1: {"a": feasible, "b": none}},
+    }
+    proofs = cuopt_smoke.lost_solves(
+        results,
+        "x",
+        BASELINE,
+        [0, 1],
+        ["a", "b"],
+        lambda r: cuopt_smoke.opt_proven(r, TIME_LIMIT),
+    )
+    points = cuopt_smoke.lost_solves(
+        results, "x", BASELINE, [0, 1], ["a", "b"], cuopt_smoke.feasible
+    )
+    assert proofs == (0, 2, ["a"])
+    assert points == (2, 4, ["b"])
+
+
+def test_the_fatal_events_are_named_and_sense_aware():
+    killed = outcome(1.0, "Killed")
+    killed.killed = True
+    runs = {
+        "gone": {0: killed},
+        "inf": {0: outcome(1.0, "Infeasible")},
+        # A minimisation below its reference, then a maximisation above its own.
+        "min": {0: outcome(8.9, "Optimal", dual=1.0)},
+        "max": {0: outcome(11.2, "Optimal", dual=20.0)},
+        # The tolerance-level difference is not beyond it.
+        "edge": {0: outcome(9.9999, "Optimal", dual=1.0)},
+    }
+    results = {"x": {0: {name: by_seed[0] for name, by_seed in runs.items()}}}
+    events = cuopt_smoke.fatal_events(
+        results,
+        "x",
+        [0],
+        [*runs, "absent"],
+        {"min": 9.0, "max": 11.0, "edge": 10.0},
+        ["x--gone--s0", "xy--a--s0"],
+    )
+    assert events == [
+        "unfinished x--gone--s0",
+        "killed gone s0",
+        "status Infeasible inf s0",
+        "beyond the reference by 0.1 min s0",
+        "beyond the reference by 0.2 max s0",
+        "missing log absent s0",
+    ]
 
 
 def test_the_table_pairs_arms_on_their_seed_and_the_floor_on_the_noise_seed():
@@ -458,6 +587,7 @@ def test_long_lived_rows_count_the_modes_own_lines(monkeypatch):
         slot("fj", "restart", 2.0),
         slot("local_mip", "end", 8.0),
         slot("fj", "deadline", 4.0, gpu_steps=500),
+        slot("fj", "done", 0.0),  # it ended by itself, with no join
     ]
     run_a.heuristic_samples[3].gpu_context = "pending"
 
@@ -475,7 +605,7 @@ def test_long_lived_rows_count_the_modes_own_lines(monkeypatch):
     base = solved(1.0)
     base.solve_time, base.nodes = TIME_LIMIT, 50
     short = solved(1.0)  # a solve that ended early has no node count to compare
-    short.solve_time, short.nodes = 1.0, 9999
+    short.solve_time, short.nodes, short.status = 1.0, 9999, "Optimal"
     monkeypatch.setattr(cuopt_smoke, "NODES_SHIFT", 0.0)
     results = {
         BASELINE: {0: {"a": base, "b": base, "c": short}},
@@ -485,8 +615,12 @@ def test_long_lived_rows_count_the_modes_own_lines(monkeypatch):
     rows = cuopt_smoke.long_lived_rows(results, [0], ["a", "b", "c"])
     assert len(rows) == 1
     row = rows[0]
-    assert row.startswith("long_lived: 3 runs; long-lived finds fj 2, gpu 2, ")
+    assert row.startswith(
+        "long_lived: 3 runs, 0 killed; long-lived finds "
+        "(pool accepts, not incumbents) fj 2, gpu 2, "
+    )
     assert "local_mip 2; " in row
+    assert "2 slots ended by themselves (0 GPU)" in row
     assert "GPU steps 1000, 2 GPU slots without a context" in row
     assert "restart n=2 median 2.0 max 2.0 ms" in row
     assert "end n=2 median 8.0 max 8.0 ms" in row

@@ -49,6 +49,7 @@ from __future__ import annotations
 import argparse
 import filecmp
 import json
+import math
 import os
 import shlex
 import shutil
@@ -64,16 +65,19 @@ from pathlib import Path
 from statistics import median
 
 from analyze_results import (
+    Paired,
     SeedPairing,
     apply_reference_formula,
     build_best_known,
     integral_shift,
     load_results,
+    opt_proven,
     paired,
     parse_mipfeas_z,
     parse_solu_file,
     read_instance_list,
     score_integral,
+    scored_time,
     seed_paired_values,
 )
 from parse_highs_log import HeuristicSample, SolveResult
@@ -92,8 +96,13 @@ T_FIRST_SHIFT = 1.0
 NODES_SHIFT = 10.0
 
 # What stops a long-lived slot: a B&B restart, the end of the solve, or the time
-# limit, which is how it ends in a run that hits it.
+# limit, which is how it ends in a run that hits it.  A slot that ends by itself
+# says `done` and has no join.
 JOIN_REASONS = ("restart", "end", "deadline")
+
+# Two objectives this close, relative to max(1, |x|), are the same point to the
+# report: HiGHS's own gap tolerance, below which a proof resolves nothing.
+OBJ_TOL = 1e-4
 
 Results = dict[str, dict[int, dict[str, SolveResult]]]
 
@@ -103,8 +112,8 @@ FJ_ONLY = ("mip_heuristic_fpr_effort=0", "mip_heuristic_local_mip_effort=0")
 # Scylla ships off; its arms turn it on at one vanilla FJ budget, the unit of
 # every effort option, with the patience gate left at its default (off).
 SCYLLA = ("mip_heuristic_scylla_effort=1.0",)
-# Two slots on top of `threads`: FeasibilityJump and LocalMIP, the first two
-# enabled chain entries, which is the order they are dealt in (#335).
+# Two slots on top of `threads`: FeasibilityJump and LocalMIP, the slot-eligible
+# heuristics the defaults enable, dealt in chain order (#335).
 LONG_LIVED_ON = "mip_heuristic_long_lived=true"
 LONG_LIVED = (LONG_LIVED_ON, "mip_heuristic_long_lived_threads=2")
 
@@ -204,6 +213,17 @@ def pending(solves: list[Solve], out: Path) -> list[Solve]:
         for s in solves
         if not existing_log(str(out / s.arm.name), CONFIG, s.instance, s.seed)
     ]
+
+
+def marker(solve: Solve, out: Path) -> Path:
+    """Exists from just before a solve until its log does.  One left behind is a
+    solve that crashed, was killed, or left no log; a retry does not clear it."""
+    return out / "unfinished" / f"{solve.arm.name}--{solve.instance}--s{solve.seed}"
+
+
+def unfinished(out: Path) -> list[str]:
+    folder = out / "unfinished"
+    return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
 
 
 def pin_binary(binary: str, out: Path) -> str:
@@ -316,6 +336,15 @@ def run(todo: list[Solve], args: argparse.Namespace, dev_log: bool = False) -> i
         )
     args.binary = pin_binary(args.binary, args.output)
     record_dev_log(args.output, dev_log)
+    failed = unfinished(args.output)
+    if failed:
+        print(
+            f"not resuming past failed solves: {', '.join(failed)}.  They count as "
+            f"failed in the report; remove their files from "
+            f"{args.output / 'unfinished'} to run on.",
+            file=sys.stderr,
+        )
+        return 4
     start = time.monotonic()
     for i, solve in enumerate(todo, 1):
         if time.monotonic() - start > cap:
@@ -325,9 +354,14 @@ def run(todo: list[Solve], args: argparse.Namespace, dev_log: bool = False) -> i
             f"[{i}/{len(todo)}] {solve.arm.name} {solve.instance} seed {solve.seed}",
             flush=True,
         )
+        mark = marker(solve, args.output)
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.touch()
         code = subprocess.call(solve_command(solve, args, dev_log))
         if code != 0:
             return code
+        if not pending([solve], args.output):
+            mark.unlink()
     left = pending(todo, args.output)
     for solve in left:
         print(f"no log: {solve.arm.name} {solve.instance} seed {solve.seed}")
@@ -344,13 +378,20 @@ def t_first(run_result: SolveResult, _instance: str) -> float:
 
 
 def t_best(run_result: SolveResult, _instance: str) -> float:
-    """Time to the last incumbent inside the limit, capped like `t_first`.
+    """Time to the first incumbent within `OBJ_TOL` of the run's last one, capped
+    at the limit, which a run without one scores.
 
     It says when a run stopped improving, not how good its end was: an arm that
     keeps finding better points has a later one, so read it beside the integral.
     """
-    inside = [i.time for i in run_result.incumbents if i.time < TIME_LIMIT]
-    return inside[-1] if inside else TIME_LIMIT
+    if not run_result.incumbents:
+        return TIME_LIMIT
+    final = run_result.incumbents[-1].objective
+    tol = OBJ_TOL * max(1.0, abs(final))
+    first = next(
+        i.time for i in run_result.incumbents if abs(i.objective - final) <= tol
+    )
+    return min(first, TIME_LIMIT)
 
 
 def table_row(
@@ -381,15 +422,16 @@ def table_row(
     )
 
 
+def feasible(r: SolveResult) -> bool:
+    return any(inc.time < TIME_LIMIT for inc in r.incumbents)
+
+
 def feasible_counts(
     results: Results, arm: str, base: str, instances: list[str]
 ) -> tuple[int, int]:
     """Runs with an incumbent inside the limit, over the runs the two share on
     the list.
     """
-
-    def feasible(r: SolveResult) -> bool:
-        return any(inc.time < TIME_LIMIT for inc in r.incumbents)
 
     in_arm = in_base = 0
     for seed, runs in results[arm].items():
@@ -436,12 +478,9 @@ def report_rows(
     rows: list[str] = []
     for first, other in combinations(main_seeds(seeds), 2):
         if first in main_runs and other in main_runs:
-            noise_tree: Results = {
-                "noise": {first: main_runs[other]},
-                BASELINE: {first: main_runs[first]},
-            }
             label = f"noise floor (main seed {other} vs {first})"
-            rows.append(row(label, noise_tree, "noise", BASELINE))
+            tree = noise_tree(main_runs, first, other)
+            rows.append(row(label, tree, "noise", BASELINE))
     # Arms pair on the seeds they ran, so a noise seed of `main`'s takes no part.
     for arm in results:
         if arm == BASELINE or not results[arm]:
@@ -452,6 +491,188 @@ def report_rows(
                 continue
             rows.append(row(comparison(arm, base), results, arm, base))
     return rows, notes
+
+
+def noise_tree(
+    main_runs: dict[int, dict[str, SolveResult]], first: int, other: int
+) -> Results:
+    """Main at seed `other` as arm "noise", paired with main at seed `first`."""
+    return {"noise": {first: main_runs[other]}, BASELINE: {first: main_runs[first]}}
+
+
+def is_max(runs: list[SolveResult]) -> bool:
+    """Whether the instance maximises: its dual bounds lie above its incumbents.
+    Runs whose bounds never part from the incumbent read as minimising.
+    """
+    votes = 0
+    for r in runs:
+        for i in r.incumbents:
+            if math.isfinite(i.dual_bound) and math.isfinite(i.objective):
+                votes += (i.dual_bound > i.objective) - (i.dual_bound < i.objective)
+    return votes > 0
+
+
+def fatal_events(
+    results: Results,
+    arm: str,
+    seeds: list[int],
+    instances: list[str],
+    refs: dict[str, float | None],
+    failed: list[str],
+) -> list[str]:
+    """What rules an arm out whatever its ratio (#341): a solve that left no log
+    or failed on its way, a killed run, an infeasible verdict, an incumbent
+    beyond the reference.
+    """
+    events = [f"unfinished {f}" for f in failed if f.startswith(f"{arm}--")]
+    for instance in instances:
+        ref = refs.get(instance)
+        all_runs = [
+            r
+            for runs in results.values()
+            for by_instance in runs.values()
+            if (r := by_instance.get(instance)) is not None
+        ]
+        maximise = is_max(all_runs)
+        for seed in seeds:
+            at = f"{instance} s{seed}"
+            r = results.get(arm, {}).get(seed, {}).get(instance)
+            if r is None:
+                events.append(f"missing log {at}")
+                continue
+            if r.killed:
+                events.append(f"killed {at}")
+            if "infeasible" in r.status.lower():
+                events.append(f"status {r.status} {at}")
+            if ref is None or not r.incumbents:
+                continue
+            tol = OBJ_TOL * max(1.0, abs(ref))
+            found = [i.objective for i in r.incumbents]
+            beyond = max(found) - ref if maximise else ref - min(found)
+            if beyond > tol:
+                events.append(f"beyond the reference by {beyond:.3g} {at}")
+    return events
+
+
+def lost_solves(
+    results: Results,
+    arm: str,
+    base: str,
+    seeds: list[int],
+    instances: list[str],
+    held: Callable[[SolveResult], bool],
+) -> tuple[int, int, list[str]]:
+    """Runs of `arm` and of `base` for which `held` is true, and the instances
+    where it is at every seed of `base`'s and at none of `arm`'s."""
+
+    def flags(name: str, instance: str) -> list[bool]:
+        runs = [results.get(name, {}).get(s, {}).get(instance) for s in seeds]
+        return [r is not None and held(r) for r in runs]
+
+    in_arm = in_base = 0
+    lost: list[str] = []
+    for instance in instances:
+        mine, theirs = flags(arm, instance), flags(base, instance)
+        in_arm += sum(mine)
+        in_base += sum(theirs)
+        if all(theirs) and not any(mine):
+            lost.append(instance)
+    return in_arm, in_base, lost
+
+
+def verdict_lines(
+    results: Results,
+    seeds: list[int],
+    instances: list[str],
+    integral: Callable[[SolveResult, str], float],
+    refs: dict[str, float | None],
+    failed: list[str],
+) -> list[str]:
+    """Each arm's verdict by #341's rule, per base, from this tree alone.
+
+    The bar is the noise floor's interval centred on 1 (its half-width on the
+    log scale), since the interval of main at seed 1 vs 0 depends on which seed
+    is called 0.  Better needs the interval below 1, the ratio below the bar and
+    every seed's ratio below 1; worse is the mirror.
+    """
+    shift = integral_shift()
+    main_runs = results.get(BASELINE, {})
+    first, other = main_seeds(seeds)[:2]
+    if first not in main_runs or other not in main_runs:
+        return []
+    floor = seed_paired_values(
+        noise_tree(main_runs, first, other),
+        "noise",
+        BASELINE,
+        instances,
+        integral,
+        shift,
+    )
+    if len(floor.a) < 2:
+        return []
+    fl = paired(floor.a, floor.b, shift)
+    bar = math.sqrt(fl.ci_hi / fl.ci_lo)
+    lines = [f"bar {1 / bar:.3f} to {bar:.3f} (main seed {other} vs {first}, centred)"]
+    fatal = fatal_events(results, BASELINE, seeds, instances, refs, failed)
+    lines.append(f"{BASELINE}: fatal: {'; '.join(fatal) or 'none'}")
+    for arm in results:
+        if arm == BASELINE:
+            continue
+        fatal = fatal_events(results, arm, seeds, instances, refs, failed)
+        for base in arm_bases(arm):
+            if not results.get(base):
+                continue
+            names = (arm, base)
+
+            def ratio_at(
+                at: list[int],
+                score: Callable[[SolveResult, str], float],
+                by: float,
+                names: tuple[str, str] = names,
+            ) -> Paired | None:
+                tree = {n: {s: results[n].get(s, {}) for s in at} for n in names}
+                pairs = seed_paired_values(tree, *names, instances, score, by)
+                return paired(pairs.a, pairs.b, by) if len(pairs.a) > 1 else None
+
+            st = ratio_at(seeds, integral, shift)
+            if st is None:
+                continue
+            per_seed = [
+                one.ratio if (one := ratio_at([s], integral, shift)) else math.nan
+                for s in seeds
+            ]
+            if st.ci_hi < 1 and st.ratio < 1 / bar and all(r < 1 for r in per_seed):
+                word = "better"
+            elif st.ci_lo > 1 and st.ratio > bar and all(r > 1 for r in per_seed):
+                word = "worse"
+            else:
+                word = "within noise"
+            times = ratio_at(
+                seeds, lambda r, _i: scored_time(r, TIME_LIMIT), T_FIRST_SHIFT
+            )
+            solve_time = f"{times.ratio:.3f}" if times else "n/a"
+            gates = []
+            for label, held, slack in (
+                ("optimal", lambda r: opt_proven(r, TIME_LIMIT), 2),
+                ("feasible", feasible, 1),
+            ):
+                n_arm, n_base, lost = lost_solves(
+                    results, arm, base, seeds, instances, held
+                )
+                ok = n_arm >= n_base - slack and not lost
+                gates.append(
+                    f"{label} {n_arm} vs {n_base} "
+                    + ("ok" if ok else "FAILED")
+                    + (f" (lost {', '.join(lost)})" if lost else "")
+                )
+            lines.append(
+                f"{comparison(arm, base)}: {word}; ratio {st.ratio:.3f} "
+                f"[{st.ci_lo:.3f}, {st.ci_hi:.3f}], seeds "
+                f"{', '.join(f'{r:.3f}' for r in per_seed)}; "
+                f"{'; '.join(gates)}; solve time ratio {solve_time}; "
+                f"fatal: {'; '.join(fatal) or 'none'}"
+            )
+    return lines
 
 
 def arm_bases(name: str) -> tuple[str, ...]:
@@ -616,27 +837,34 @@ def long_lived_rows(
 ) -> list[str]:
     """What long-lived mode did, per long-lived arm, from `[Heur]` and `[HeurSol]`.
 
-    Finds are the accepted offers of the mode's own lines (`phase=longlived`),
-    per heuristic, the GPU race's told apart by `gpu_steps`; incumbents are
-    HiGHS's, by source letter, so B&B's show beside them.  A join is how long a
-    slot outlived its stop, by what stopped it (`JOIN_REASONS`).  Nodes are the
-    arm's over main's where both hit the limit: what the extra threads cost B&B.
+    Finds are pool accepts, offers the mode's own lines (`phase=longlived`) had
+    accepted, per heuristic, the GPU race's told apart by `gpu_steps`; most are
+    no incumbent.  Incumbents inside the limit are HiGHS's, by source letter, so
+    B&B's show beside them.  A join is how long a slot outlived its stop, by what
+    stopped it (`JOIN_REASONS`); a slot that ended by itself has none and is
+    counted apart.  Nodes are the arm's over main's where neither run ended
+    optimal: what the extra threads cost B&B.  All over the runs the arm and
+    main share.  A killed run has no closing lines: its finds, steps and joins
+    are not here.
     """
 
-    def runs_of(arm: str) -> list[SolveResult]:
+    def runs_of(arm: str, other: str) -> list[SolveResult]:
         return [
             results[arm][seed][instance]
             for seed in seeds
             for instance in instances
             if instance in results[arm].get(seed, {})
+            and instance in results[other].get(seed, {})
         ]
 
     def counts(names: list[str]) -> str:
         tally = Counter(names)
         return ", ".join(f"{k} {tally[k]}" for k in sorted(tally)) or "none"
 
-    def sources(arm: str) -> str:
-        return counts([inc.source for r in runs_of(arm) for inc in r.incumbents])
+    def sources(runs: list[SolveResult]) -> str:
+        return counts(
+            [i.source for r in runs for i in r.incumbents if i.time < TIME_LIMIT]
+        )
 
     def joins(slots: list[HeuristicSample], reason: str) -> str:
         ms = [
@@ -647,13 +875,14 @@ def long_lived_rows(
         return f"{reason} n={len(ms)} median {median(ms):.1f} max {max(ms):.1f} ms"
 
     def at_limit(r: SolveResult, _instance: str) -> float | None:
-        return float(r.nodes) if r.solve_time >= 0.95 * TIME_LIMIT else None
+        stopped_early = r.killed or opt_proven(r, TIME_LIMIT)
+        return None if stopped_early else float(r.nodes)
 
     lines: list[str] = []
     for arm in results:
         if arm not in {a.name for a in ARMS if LONG_LIVED_ON in a.options}:
             continue
-        runs = runs_of(arm)
+        runs = runs_of(arm, BASELINE)
         slots = [h for r in runs for h in r.heuristic_samples if h.phase == "longlived"]
         finds: list[str] = []
         for r in runs:
@@ -663,8 +892,11 @@ def long_lived_rows(
                 )
                 if s.accepted and closed is not None and closed.phase == "longlived":
                     finds.append("gpu" if closed.gpu_steps is not None else s.name)
+        early = [h for h in slots if h.stopped_by == "done"]
+        early_gpu = sum(h.gpu_steps is not None for h in early)
+        tree = {n: {s: results[n].get(s, {}) for s in seeds} for n in (arm, BASELINE)}
         nodes = seed_paired_values(
-            results, arm, BASELINE, instances, at_limit, NODES_SHIFT
+            tree, arm, BASELINE, instances, at_limit, NODES_SHIFT
         )
         ratio = (
             f"{paired(nodes.a, nodes.b, NODES_SHIFT).ratio:.3f} (n={len(nodes.a)})"
@@ -672,11 +904,14 @@ def long_lived_rows(
             else "n/a"
         )
         lines.append(
-            f"{arm}: {len(runs)} runs; long-lived finds {counts(finds)}; "
-            f"incumbents by source {sources(arm)} (main: {sources(BASELINE)}); "
+            f"{arm}: {len(runs)} runs, {sum(r.killed for r in runs)} killed; "
+            f"long-lived finds (pool accepts, not incumbents) {counts(finds)}; "
+            f"incumbents by source {sources(runs)} "
+            f"(main: {sources(runs_of(BASELINE, arm))}); "
             f"GPU steps {sum(h.gpu_steps or 0 for h in slots)}, "
             f"{sum(h.gpu_context == 'pending' for h in slots)} GPU slots without a "
-            f"context; join at {', '.join(joins(slots, r) for r in JOIN_REASONS)}; "
+            f"context; {len(early)} slots ended by themselves ({early_gpu} GPU); "
+            f"join at {', '.join(joins(slots, r) for r in JOIN_REASONS)}; "
             f"B&B nodes vs main {ratio}"
         )
     return lines
@@ -722,6 +957,12 @@ def report(args: argparse.Namespace) -> int:
     if len(args.seeds) > 1:
         print("\nPI ratio to main per seed, against the noise-floor rows:\n")
         print("\n".join(seed_spread(results, args.seeds, instances, integral)))
+        verdicts = verdict_lines(
+            results, args.seeds, instances, integral, refs, unfinished(args.output)
+        )
+        if verdicts:
+            print("\nVerdicts by the rule on #341, this tree alone:\n")
+            print("\n".join(verdicts))
     gpu_lanes = gpu_lane_rows(results, args.seeds, instances)
     if gpu_lanes and not dev_log:
         print("\nNo GPU FJ lane counts: the tree ran without --dev-log.")
