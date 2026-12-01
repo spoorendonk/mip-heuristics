@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <limits>
 #include <memory>
 #include <string>
@@ -432,6 +433,70 @@ TEST_CASE("crowded: resume keeps the tag of an incumbent the widening drops",
     REQUIRE(owner.pool()->diversity().widened == 1);
     REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceFJ);
     REQUIRE(member_tag(*owner.pool(), widened_out()) == kSolutionSourceFJ);
+}
+
+// The new presolve may make another member the incumbent's twin: the best of
+// them, in the old space, is the one HiGHS took.
+TEST_CASE("crowded: resume takes the tag of the best member that is the incumbent",
+          "[long-lived][radius]") {
+    const Cover cover;
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    LongLivedSink other(*cover.mipsolver, owner, kSolutionSourceFPR);
+    REQUIRE(offer(sink, 9.0, rejected()).accepted);
+    REQUIRE_FALSE(offer(sink, 10.0, feasible()).accepted);
+    owner.drain();
+    // Objective 12, two columns from the incumbent.
+    auto collapsing = feasible();
+    collapsing[20] = 1.0;
+    collapsing[21] = 1.0;
+    REQUIRE(offer(other, 12.0, collapsing).accepted);
+    owner.drain();
+    REQUIRE(cover.incumbent() == feasible());
+    owner.stop();
+    owner.carry_pool();
+    // Stands in for a presolve that fixes the two columns.
+    HighsLp& model = cover.mipsolver->mipdata_->presolvedModel;
+    model.row_lower_[0] = 9.0;
+    for (const int j : {20, 21}) {
+        model.integrality_[j] = HighsVarType::kContinuous;
+        model.col_cost_[j] = 0.0;
+    }
+    owner.resume();
+    REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceFJ);
+    REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceFJ);
+}
+
+// After a restart the chain runs again, and its pool holds the incumbent under
+// the generic tag.  Its members may evict the one `resume` put in the pool.
+TEST_CASE("crowded: seed after a resume keeps the incumbent and its tag", "[long-lived][radius]") {
+    const int mode = GENERATE(1, 2);
+    CAPTURE(mode);
+    const Cover cover(mode);
+    const std::vector<double> incumbent = mode == 1 ? feasible() : widened_out();
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    REQUIRE(offer(sink, 10.0, incumbent).accepted);
+    owner.drain();
+    REQUIRE(cover.incumbent() == incumbent);
+    owner.stop();
+    owner.carry_pool();
+    owner.resume();
+    REQUIRE(member_tag(*owner.pool(), incumbent) == kSolutionSourceFJ);
+
+    IncumbentSink chain(*cover.mipsolver, kSolutionSourceFPR);
+    REQUIRE(offer(chain, 9.0, rejected()).accepted);
+    const WorkerTrace trace{.worker = 0};
+    std::vector<SolutionSink::Held> held;
+    if (mode == 2) {
+        for (const auto& x : fillers()) {
+            REQUIRE(chain.offer_held(44.0, x, trace, 0, held).accepted);
+        }
+    }
+    REQUIRE(cover.incumbent() == incumbent);
+    owner.seed(chain);
+    REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceFPR);
+    REQUIRE(member_tag(*owner.pool(), incumbent) == kSolutionSourceFJ);
 }
 
 TEST_CASE("crowded: the long-lived drain bounds its failed tries", "[long-lived][radius]") {

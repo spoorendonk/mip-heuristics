@@ -445,7 +445,7 @@ void LongLivedOwner::resume() {
         (long_lived_gpu_requested(options) && !gpu_failed_);
     const double bound = highs_bound(mipsolver_) + model.offset_;
     size_t kept = 0;
-    int origin = kSolutionSourceHeuristic;
+    int origin = kSolutionSourceNone;
     for (const CarriedMember& member : carried_) {
         std::vector<double> x;
         double objective = 0.0;
@@ -453,9 +453,7 @@ void LongLivedOwner::resume() {
             continue;
         }
         ++kept;
-        if (holds_incumbent(objective, x)) {
-            origin = member.source;
-        }
+        note_origin(objective, x, member.source, origin);
         if (producers && clears_margin(objective, member.objective) &&
             clears_margin(objective, bound)) {
             static_cast<void>(
@@ -542,16 +540,26 @@ void LongLivedOwner::feed_incumbent(int origin) {
     }
     fed_bound_ = bound;
     tries_ = kMaxCrowdedTries;
-    const std::vector<double>& incumbent = mipsolver_.mipdata_->incumbent;
-    static_cast<void>(pool_->try_add(pool_objective(mipsolver_, incumbent),
-                                     std::make_shared<const std::vector<double>>(incumbent), origin,
-                                     SolutionPool::Admission::kAlways));
+    admit_incumbent(origin);
 }
 
-bool LongLivedOwner::holds_incumbent(double objective, const std::vector<double>& x) const {
+void LongLivedOwner::admit_incumbent(int origin) {
     const std::vector<double>& incumbent = mipsolver_.mipdata_->incumbent;
-    return pool_->has_radius() && !incumbent.empty() && pool_->same_integers(x, incumbent) &&
-           !clears_margin(pool_objective(mipsolver_, incumbent), objective);
+    static_cast<void>(
+        pool_->try_add(pool_objective(mipsolver_, incumbent),
+                       std::make_shared<const std::vector<double>>(incumbent),
+                       origin == kSolutionSourceNone ? kSolutionSourceHeuristic : origin,
+                       SolutionPool::Admission::kAlways));
+}
+
+void LongLivedOwner::note_origin(double objective, const std::vector<double>& x, int source,
+                                 int& origin) const {
+    const std::vector<double>& incumbent = mipsolver_.mipdata_->incumbent;
+    if (origin == kSolutionSourceNone && pool_->has_radius() && !incumbent.empty() &&
+        pool_->same_integers(x, incumbent) &&
+        !clears_margin(pool_objective(mipsolver_, incumbent), objective)) {
+        origin = source;
+    }
 }
 
 const std::shared_ptr<SolutionPool>& LongLivedOwner::pool() {
@@ -569,16 +577,25 @@ void LongLivedOwner::seed(SolutionSink& chain) {
     sync_epoch();
     // The chain's entries first, so an incumbent the chain found is their
     // twin and keeps its finder's tag.
-    chain.entry_refs(refs_);
-    int origin = kSolutionSourceHeuristic;
+    // With a radius they may also evict the incumbent, so its tag is the one
+    // the shared pool has before them, else the chain's (#434).
+    int origin = kSolutionSourceNone;
+    pool_->entry_refs(refs_);
     for (const SolutionPool::EntryRef& ref : refs_) {
-        if (holds_incumbent(ref.objective, *ref.solution)) {
-            origin = ref.source;
-        }
+        note_origin(ref.objective, *ref.solution, ref.source, origin);
+    }
+    chain.entry_refs(refs_);
+    for (const SolutionPool::EntryRef& ref : refs_) {
+        note_origin(ref.objective, *ref.solution, ref.source, origin);
         static_cast<void>(pool_->try_add(ref.objective, ref.solution, ref.source));
     }
     refs_.clear();
     feed_incumbent(origin);
+    // After a resume the bound has not moved, so that fed nothing; a copy the
+    // pool still holds is refused as a twin.
+    if (pool_->has_radius() && !mipsolver_.mipdata_->incumbent.empty()) {
+        admit_incumbent(origin);
+    }
 }
 
 void LongLivedOwner::log_pool() {

@@ -314,8 +314,9 @@ public:
     [[nodiscard]] RestartSource restart_source(SolutionPool::RestartPolicy policy);
 
     // Copy the chain's final pool into the shared one, each entry under its
-    // own tag, then admit the incumbent, under its chain member's tag if it
-    // has one and the pool a radius.  On the solving thread, when the
+    // own tag, then admit the incumbent: with a radius, whether or not the
+    // bound has fallen since it was last fed, under the tag this pool or
+    // else the chain's holds it under.  On the solving thread, when the
     // presolve chain returns (`run_sequential`).
     void seed(SolutionSink& chain);
 
@@ -393,11 +394,15 @@ private:
     // Admit `mipdata->incumbent` under `origin` if HiGHS's bound is below
     // the one last fed.
     void feed_incumbent(int origin);
-    // With a radius: whether a member HiGHS's incumbent does not beat by the
-    // margin is its twin.  The tag of such a member of a pool being copied is
-    // the one to feed the incumbent under, since the copy may refuse it, or
-    // drop it as it widens (#434).
-    [[nodiscard]] bool holds_incumbent(double objective, const std::vector<double>& x) const;
+    // The same, whatever the bound last fed: there is an incumbent.
+    // `kSolutionSourceNone` stands for the generic tag.
+    void admit_incumbent(int origin);
+    // With a radius: sets `origin`, if it is `kSolutionSourceNone`, to the
+    // `source` of a member that is HiGHS's incumbent's twin and that the
+    // incumbent does not beat by the margin.  Asked of a pool's members, best
+    // first, as they are copied: the copy may refuse that one, or drop it as
+    // it widens, and the incumbent is then fed under its tag (#434).
+    void note_origin(double objective, const std::vector<double>& x, int source, int& origin) const;
 
     HighsMipSolver& mipsolver_;
     SolutionQueue queue_;
