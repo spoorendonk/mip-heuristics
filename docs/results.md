@@ -1,6 +1,6 @@
 # Results
 
-`mipfeas`: 233 MIPLIB 2017 instances, 600 s, one seed, 16 workers, CPU build. Release v0.1.0 on HiGHS v1.15.1 against an unpatched HiGHS v1.15.1 at default options.
+`mipfeas`: 233 MIPLIB 2017 instances, 600 s, one seed, 16 workers, CPU build on an AMD Ryzen 9 3950X (16 cores). Release v0.1.0 on HiGHS v1.15.1 against an unpatched HiGHS v1.15.1 at default options.
 
 - **Metric**: the primal integral, divided by the time limit, so it lies in [0, 2] ([Problem](index.md#problem)), with the benchmark's own reference objectives.
 - **Comparison**: paired per instance on the log ratio at shift 0.001, patched over vanilla, so below 1 means the heuristics are ahead. The interval is the normal 95% one.

@@ -39,8 +39,22 @@ python -c "import mip_heuristics.options as o; print(o.heuristic_options())"
 ## Python
 
 ```python
+import numpy as np
 from mip_heuristics import Highs
 from mip_heuristics.options import heuristic_options
+
+# Solve from arrays: min -x0 - 2 x1 s.t. x0 + x1 <= 3.5, x0 and x1 integer in [0, 3]
+cost, lo, up = np.array([-1.0, -2.0]), np.zeros(2), np.full(2, 3.0)
+row_lo, row_up = np.array([-np.inf]), np.array([3.5])
+start, index, value = np.array([0, 1]), np.array([0, 0]), np.array([1.0, 1.0])
+integer = np.array([1, 1])
+h = Highs()
+# 2 columns, 1 row, 2 nonzeros, the matrix column-wise (1), minimize (1), offset 0
+h.passModel(
+    2, 1, 2, 1, 1, 0.0, cost, lo, up, row_lo, row_up, start, index, value, integer
+)
+h.run()
+print(h.getModelStatus(), h.getSolution().col_value)
 
 # Solve a file, any option: the patch's or HiGHS's
 h = Highs()

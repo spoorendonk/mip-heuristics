@@ -15,6 +15,7 @@ Primal heuristics for mixed-integer programming inside [HiGHS](https://github.co
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/primal-gap-dark.svg">
   <img src="docs/figures/primal-gap-light.svg" alt="Primal gap over time on lectsched-5-obj: with the heuristics a solution comes at 1.6 s and the gap falls in steps to 0.47, primal integral 0.63; HiGHS alone has none until 413 s and ends at 0.76, primal integral 1.62." width="640">
 </picture></p>
+<p align="center"><em>Primal gap over 600 s on the <code>mipfeas</code> instance <code>lectsched-5-obj</code>: the shaded area is each run's primal integral times 600 s.</em></p>
 <!-- figure:end -->
 
 ## Problem
@@ -29,13 +30,13 @@ The heuristics look for a good feasible $x$ early. A run is scored by its primal
 
 ## Method
 
-The chain runs after HiGHS's presolve, before the root LP, each heuristic on parallel workers sharing one solution pool:
+The heuristics follow their papers; new here is the chain: after HiGHS's presolve and before the root LP, each heuristic runs on parallel workers sharing one solution pool, under one budget unit:
 
 1. **FeasibilityJump** (Luteberget and Sartor, 2023): LP-free jump moves on a weighted violation.
 2. **FPR** (Salvagnin, Roberti and Fischetti, 2025): fix, propagate, repair.
 3. **LocalMIP** (Lin, Zou and Cai, 2024): local search with lift and breakthrough moves.
 4. **Scylla** (Mexi et al., 2023): fix-propagate-and-project around a PDLP pump; off by default.
-5. **Ruin-and-repair** and **recombination**: from the pool's best point and from pairs of pool points; off by default.
+5. **Ruin-and-repair** and **recombination** (after NVIDIA cuOpt): from the pool's best point and from pairs of pool points; off by default.
 
 A heuristic's budget is its effort times `nnz << 10`, vanilla HiGHS's own FeasibilityJump limit, and it runs only if its effort is above zero. The defaults run FJ, FPR and LocalMIP; their efforts and patiences were tuned on 90 instances and confirmed on the other 143. Details, pseudocode and the other features: [Method](docs/method.md).
 
@@ -50,9 +51,9 @@ The paired primal integral of the patched HiGHS over vanilla HiGHS on `mipfeas` 
 | Held-out | 143 | 0.871 | [0.782, 0.970] | 63 / 19 / 61 |
 <!-- results:end -->
 
-Setup: the 233 MIPLIB 2017 instances of `mipfeas`, 600 s, one seed, 16 workers, release v0.1.0 on HiGHS v1.15.1; held-out instances were not used for tuning ([Results](docs/results.md) also gives the 95 never seen before the final run).
+Setup: the 233 MIPLIB 2017 instances of `mipfeas`, 600 s, one seed, 16 workers on an AMD Ryzen 9 3950X (16 cores), release v0.1.0 on HiGHS v1.15.1 against unpatched HiGHS v1.15.1 at default options; held-out instances were not used for tuning ([Results](docs/results.md) also gives the 95 never seen before the final run).
 The heuristics reach a good solution sooner; at the time limit the patched solver is slightly ahead.
-Later releases have not been benchmarked yet; from v0.1.10 on they run on HiGHS v1.16.0. [Results](docs/results.md) has the full table and how to reproduce it.
+These are v0.1.0's numbers; from v0.1.10 on, releases run on HiGHS v1.16.0. [Results](docs/results.md) has the full table and how to reproduce it.
 
 ## Usage
 
