@@ -203,17 +203,6 @@ bool IncumbentSink::sync_highs_bound() {
     return fell;
 }
 
-bool IncumbentSink::submit(double objective, const std::vector<double>& solution, int source) {
-    mipsolver_.mipdata_->trySolution(solution, source);
-    const bool fell = sync_highs_bound();
-    if (fell && pool_->has_radius()) {
-        static_cast<void>(pool_->try_add(objective,
-                                         std::make_shared<const std::vector<double>>(solution),
-                                         source, SolutionPool::Admission::kAlways));
-    }
-    return fell;
-}
-
 bool IncumbentSink::beats_solver(const std::vector<double>& solution) const {
     return tries_.load(std::memory_order_relaxed) > 0 &&
            std::cmp_equal(solution.size(), mipsolver_.numCol()) &&
@@ -230,10 +219,14 @@ bool IncumbentSink::on_crowded(double objective, const std::vector<double>& solu
         if (!beats_solver(solution)) {
             return false;
         }
-        if (!submit(objective, solution, source)) {
+        mipsolver_.mipdata_->trySolution(solution, source);
+        if (!sync_highs_bound()) {
             tries_.fetch_sub(1, std::memory_order_relaxed);
             return false;
         }
+        static_cast<void>(pool_->try_add(objective,
+                                         std::make_shared<const std::vector<double>>(solution),
+                                         source, SolutionPool::Admission::kAlways));
     }
     trace_offer(trace, effort_at, objective);
     return true;
@@ -251,7 +244,10 @@ void IncumbentSink::on_accept(double objective, const std::vector<double>& solut
                               const WorkerTrace& trace, size_t effort_at) {
     if (reaches_highs(solution)) {
         std::scoped_lock guard(highs_mtx_);
-        submit(objective, solution, source);
+        mipsolver_.mipdata_->trySolution(solution, source);
+        if (sync_highs_bound() && pool_->has_radius()) {
+            static_cast<void>(pool_->try_add(objective, solution, source));
+        }
     }
     trace_offer(trace, effort_at, objective);
 }

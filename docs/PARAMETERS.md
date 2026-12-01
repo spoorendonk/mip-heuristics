@@ -1493,7 +1493,7 @@ they differ free for FPR to complete.
   ours: cuOpt (f3fe1a5) runs its start value throughout, as mode 1 does, and
   calls its own update functions from nowhere. No clock and no draw, so at
   `threads=1` the radius is a function of the offers and of what HiGHS made
-  of them.
+  of the crowded ones.
 
 ---
 

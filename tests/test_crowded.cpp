@@ -191,8 +191,8 @@ TEST_CASE("crowded: a held crowded offer is tried at its release", "[pool][radiu
     REQUIRE(sink.accepted() == 2);
 }
 
-// #433: the feed of one point may evict a better one that reaches HiGHS only
-// afterwards; that one's install puts it back.  Held offers stand in for the
+// #433: the admission of a crowded point may evict a better one that reaches
+// HiGHS only afterwards; that one's install puts it back.  Held offers stand in for the
 // two threads: the pool has judged them all before the first is submitted.
 TEST_CASE("crowded: an install feeds back a point an earlier one evicted", "[pool][radius]") {
     const Cover cover;
@@ -215,7 +215,37 @@ TEST_CASE("crowded: an install feeds back a point an earlier one evicted", "[poo
     REQUIRE(member_tag(sink, better_feasible()) == kSolutionSourceFJ);
 }
 
-// The same, where the widening the feed triggers is what drops the better one.
+// What an install puts back is only what the pool's rule takes: a point a
+// better one replaced before HiGHS saw either stays out, and evicts nothing.
+TEST_CASE("crowded: an install feeds back no point a better one replaced", "[pool][radius]") {
+    const Cover cover;
+    IncumbentSink sink(*cover.mipsolver, kSolutionSourceFJ);
+    const WorkerTrace trace{.worker = 0};
+    std::vector<SolutionSink::Held> held;
+    // Objective 11, feasible, one column from `feasible`; which is far from
+    // `other`, objective 9.5.
+    std::vector<double> worse = feasible();
+    worse[20] = 1.0;
+    std::vector<double> other = ones(30, 10);
+    other[10] = 1.0;
+    REQUIRE(sink.offer_held(11.0, worse, trace, 0, held).accepted);
+    REQUIRE(sink.offer_held(10.0, feasible(), trace, 0, held).accepted);
+    REQUIRE(sink.offer_held(9.5, other, trace, 0, held).accepted);
+    REQUIRE(member_tag(sink, worse) == kSolutionSourceNone);
+    sink.release(held[0]);
+    REQUIRE(cover.incumbent() == worse);
+    REQUIRE(member_tag(sink, worse) == kSolutionSourceNone);
+    REQUIRE(member_tag(sink, feasible()) == kSolutionSourceFJ);
+    sink.release(held[2]);
+    sink.release(held[1]);
+    REQUIRE(cover.incumbent() == other);
+    REQUIRE(member_tag(sink, other) == kSolutionSourceFJ);
+    REQUIRE(member_tag(sink, feasible()) == kSolutionSourceFJ);
+    REQUIRE(member_tag(sink, worse) == kSolutionSourceNone);
+}
+
+// The same, where the widening the admission triggers is what drops the better
+// one.
 TEST_CASE("crowded: an install feeds back a point an earlier one's widening dropped",
           "[pool][radius]") {
     const Cover cover(2);
@@ -252,8 +282,7 @@ TEST_CASE("crowded: two threads' installs leave HiGHS's incumbent in the pool", 
     bool offered = false;
     bool entered = false;
     // The better point enters the pool while the crowded one is inside
-    // `trySolution`, and waits for the lock that one holds.  Read by the main
-    // thread only once the peer is joined.
+    // `trySolution`, and waits for the lock that one holds.
     cover.cb.user_callback = [&](int callback_type, const std::string& /*message*/,
                                  const HighsCallbackOutput* /*out*/, HighsCallbackInput* /*in*/,
                                  void* /*data*/) {
@@ -264,7 +293,7 @@ TEST_CASE("crowded: two threads' installs leave HiGHS's incumbent in the pool", 
         peer = std::thread([&] { static_cast<void>(offer(*sink, 9.5, better_feasible())); });
         // Bounded so a pool that refuses the point fails the case rather than
         // hangs it: the peer's retry waits for the lock this thread holds.
-        for (int i = 0; i < 10'000'000 && !entered; ++i) {
+        for (int i = 0; i < 1'000'000 && !entered; ++i) {
             entered = member_tag(*sink, better_feasible()) != kSolutionSourceNone;
             std::this_thread::yield();
         }

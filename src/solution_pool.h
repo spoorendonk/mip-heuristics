@@ -209,8 +209,8 @@ public:
     //     not beat.  The best entry is evicted only by an offer that beats
     //     it.
     //   - With `kAdaptive` every admission may widen or narrow the radius
-    //     (`adapt_radius`), from the offers and what HiGHS made of them
-    //     (`kAlways`, #432, #433): no clock and no draw.
+    //     (`adapt_radius`), from the offers and what HiGHS made of the crowded
+    //     ones (`kAlways`, #432): no clock and no draw.
     //
     // Either way, an offer no path can admit on its objective alone is
     // refused under the lock before its point is read, copied or anything is

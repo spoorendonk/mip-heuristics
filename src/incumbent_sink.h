@@ -172,8 +172,12 @@ public:
     }
 
 private:
-    // Submit to HiGHS if it could change anything there, feeding the pool as
-    // `submit` says, then emit the `[HeurSol]` line.
+    // Submit to HiGHS if it could change anything there, then emit the
+    // `[HeurSol]` line.  With a radius, a point that lowered HiGHS's bound is
+    // offered to the pool again, under `highs_mtx_`: a crowded point's
+    // admission may have evicted it since its own (#433).  Under the ordinary
+    // policy, so it comes back by beating what is near it, and stays out
+    // while a better point near it is in the pool.
     void on_accept(double objective, const std::vector<double>& solution, int source,
                    const WorkerTrace& trace, size_t effort_at) override;
 
@@ -181,8 +185,11 @@ private:
     // tries left.  `clears_margin`, not `may_improve`: a tie would spend a try.
     // On `highs_objective`, not the offer's own: FJ's running objective drifts.
     [[nodiscard]] bool beats_solver(const std::vector<double>& solution) const override;
-    // Submit it; on a bound that fell, emit the `[HeurSol]` line, else spend
-    // a try.
+    // Submit it; on a bound that fell, admit it to the pool, whatever is near
+    // it, and emit the `[HeurSol]` line, else spend a try.  The admission is
+    // under `highs_mtx_` (#433): after the mutex it could follow, and evict,
+    // a later install's.  The pool lock is taken under the mutex, never the
+    // reverse.
     bool on_crowded(double objective, const std::vector<double>& solution, int source,
                     const WorkerTrace& trace, size_t effort_at) override;
 
@@ -203,15 +210,6 @@ private:
     // watermark in the worker's objective space, so an offer improving
     // HiGHS's incumbent by less than the margin would be lost.
     [[nodiscard]] bool reaches_highs(const std::vector<double>& solution) const;
-
-    // Under `highs_mtx_`: `trySolution`, and whether HiGHS's bound fell.  If
-    // it did and the pool has a radius, the pool admits the point as the
-    // incumbent it now is: `addIncumbent` stores the very point submitted.
-    // Under the mutex, so admissions come in the order of the installs: a
-    // point crowded out by another's admission before its own install is put
-    // back by that install, and one HiGHS has moved past is never fed
-    // (#433).  The pool lock is taken under the mutex, never the reverse.
-    bool submit(double objective, const std::vector<double>& solution, int source);
 
     // Copy HiGHS's bound into `highs_bound_`, refilling `tries_` if it fell,
     // and return whether it did: on the dispatching thread with every parallel
