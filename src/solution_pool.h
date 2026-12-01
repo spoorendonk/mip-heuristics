@@ -291,6 +291,11 @@ public:
     // Whether admission goes by the radius (#313): a mode other than `kOff`.
     [[nodiscard]] bool has_radius() const { return mode_ != RadiusMode::kOff; }
 
+    // Whether `a` and `b` round alike on every integer column, as twins do;
+    // always, when there is none.  Takes the lock for the mask.
+    [[nodiscard]] bool same_integers(const std::vector<double>& a,
+                                     const std::vector<double>& b) const;
+
     // The members' spread, for a log line at a dispatch's end: with a radius
     // from the distances on record, else measured on pointers taken under the
     // lock, O(members^2 * integer columns).

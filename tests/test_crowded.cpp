@@ -103,10 +103,11 @@ std::vector<double> better_feasible() {
     return ones(0, 11);
 }
 
-// The tag `x` is in the pool under, or `kSolutionSourceNone`.
-int member_tag(SolutionSink& sink, const std::vector<double>& x) {
+// The tag `x` is in the pool (or the sink's) under, or `kSolutionSourceNone`.
+template <typename Members>
+int member_tag(Members& pool, const std::vector<double>& x) {
     std::vector<SolutionPool::EntryRef> members;
-    sink.entry_refs(members);
+    pool.entry_refs(members);
     const auto it = std::ranges::find_if(
         members, [&](const SolutionPool::EntryRef& m) { return *m.solution == x; });
     return it == members.end() ? kSolutionSourceNone : it->source;
@@ -330,6 +331,107 @@ TEST_CASE("crowded: the long-lived drain tries the crowded point after the queue
     REQUIRE(installed != members.end());
     REQUIRE(installed->source == kSolutionSourceFJ);
     owner.stop();
+}
+
+namespace {
+
+// Feasible, objective 44, four columns from each other and more from the rest:
+// with `rejected`, one short of passing the widening's threshold.
+std::vector<std::vector<double>> fillers() {
+    std::vector<std::vector<double>> out;
+    const int count = static_cast<int>(kRadiusWidenFill * kRadiusPoolCapacity) - 1;
+    for (int i = 0; i < count; ++i) {
+        auto x = ones(13, 46);
+        x[13 + (2 * i)] = 0.0;
+        x[14 + (2 * i)] = 0.0;
+        out.push_back(std::move(x));
+    }
+    return out;
+}
+
+// Objective 10, feasible, three columns from `rejected`: not similar to it at
+// radius 2, similar at 4.
+std::vector<double> widened_out() {
+    auto x = feasible();
+    x[11] = 1.0;
+    x[12] = 1.0;
+    return x;
+}
+
+}  // namespace
+
+// #434: a pool rebuilt from another's members refuses the crowded incumbent,
+// or drops it as it widens, and the feed then puts it back; the finder's tag
+// must survive that.
+TEST_CASE("crowded: seed keeps the tag of an incumbent the pool refuses", "[long-lived][radius]") {
+    const Cover cover;
+    LongLivedOwner owner(*cover.mipsolver);
+    IncumbentSink chain(*cover.mipsolver, kSolutionSourceFPR);
+    REQUIRE(offer(chain, 9.0, rejected()).accepted);
+    REQUIRE(offer(chain, 10.0, feasible()).accepted);
+    REQUIRE(cover.incumbent() == feasible());
+    owner.seed(chain);
+    REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceFPR);
+    REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceFPR);
+}
+
+TEST_CASE("crowded: seed keeps the tag of an incumbent the widening drops",
+          "[long-lived][radius]") {
+    const Cover cover(2);
+    LongLivedOwner owner(*cover.mipsolver);
+    IncumbentSink chain(*cover.mipsolver, kSolutionSourceFPR);
+    REQUIRE(offer(chain, 9.0, rejected()).accepted);
+    const WorkerTrace trace{.worker = 0};
+    std::vector<SolutionSink::Held> held;
+    for (const auto& x : fillers()) {
+        REQUIRE(chain.offer_held(44.0, x, trace, 0, held).accepted);
+    }
+    REQUIRE(offer(chain, 10.0, widened_out()).accepted);
+    REQUIRE(cover.incumbent() == widened_out());
+    owner.seed(chain);
+    REQUIRE(owner.pool()->diversity().widened == 1);
+    REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceFPR);
+    REQUIRE(member_tag(*owner.pool(), widened_out()) == kSolutionSourceFPR);
+}
+
+TEST_CASE("crowded: resume keeps the tag of an incumbent the pool refuses",
+          "[long-lived][radius]") {
+    const Cover cover;
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    REQUIRE(offer(sink, 9.0, rejected()).accepted);
+    REQUIRE_FALSE(offer(sink, 10.0, feasible()).accepted);
+    owner.drain();
+    REQUIRE(cover.incumbent() == feasible());
+    owner.stop();
+    owner.carry_pool();
+    // The new presolve's row lets the point HiGHS refused through the crush.
+    cover.mipsolver->mipdata_->presolvedModel.row_lower_[0] = 9.0;
+    owner.resume();
+    REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceFJ);
+    REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceFJ);
+}
+
+TEST_CASE("crowded: resume keeps the tag of an incumbent the widening drops",
+          "[long-lived][radius]") {
+    const Cover cover(2);
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    REQUIRE(offer(sink, 9.0, rejected()).accepted);
+    for (const auto& x : fillers()) {
+        REQUIRE(offer(sink, 44.0, x).accepted);
+        owner.drain();
+    }
+    REQUIRE_FALSE(offer(sink, 10.0, widened_out()).accepted);
+    owner.drain();
+    REQUIRE(cover.incumbent() == widened_out());
+    owner.stop();
+    owner.carry_pool();
+    cover.mipsolver->mipdata_->presolvedModel.row_lower_[0] = 9.0;
+    owner.resume();
+    REQUIRE(owner.pool()->diversity().widened == 1);
+    REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceFJ);
+    REQUIRE(member_tag(*owner.pool(), widened_out()) == kSolutionSourceFJ);
 }
 
 TEST_CASE("crowded: the long-lived drain bounds its failed tries", "[long-lived][radius]") {

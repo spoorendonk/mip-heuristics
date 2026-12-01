@@ -343,6 +343,15 @@ bool SolutionPool::hash_refuses(double obj, std::uint64_t hash) const {
     });
 }
 
+bool SolutionPool::same_integers(const std::vector<double>& a, const std::vector<double>& b) const {
+    MaskPtr mask;
+    {
+        std::scoped_lock lock(mtx_);
+        mask = integer_mask_;
+    }
+    return same_integer_part(mask->index, a, b);
+}
+
 bool SolutionPool::refused_as_twin(double obj, const IntegerColumns& mask,
                                    const std::vector<double>& sol, std::uint64_t& hash) {
     if (mode_ == RadiusMode::kOff) {

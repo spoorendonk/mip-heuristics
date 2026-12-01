@@ -314,7 +314,8 @@ public:
     [[nodiscard]] RestartSource restart_source(SolutionPool::RestartPolicy policy);
 
     // Copy the chain's final pool into the shared one, each entry under its
-    // own tag, then admit the incumbent.  On the solving thread, when the
+    // own tag, then admit the incumbent, under its chain member's tag if it
+    // has one and the pool a radius.  On the solving thread, when the
     // presolve chain returns (`run_sequential`).
     void seed(SolutionSink& chain);
 
@@ -392,6 +393,11 @@ private:
     // Admit `mipdata->incumbent` under `origin` if HiGHS's bound is below
     // the one last fed.
     void feed_incumbent(int origin);
+    // With a radius: whether a member HiGHS's incumbent does not beat by the
+    // margin is its twin.  The tag of such a member of a pool being copied is
+    // the one to feed the incumbent under, since the copy may refuse it, or
+    // drop it as it widens (#434).
+    [[nodiscard]] bool holds_incumbent(double objective, const std::vector<double>& x) const;
 
     HighsMipSolver& mipsolver_;
     SolutionQueue queue_;

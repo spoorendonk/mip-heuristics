@@ -445,6 +445,7 @@ void LongLivedOwner::resume() {
         (long_lived_gpu_requested(options) && !gpu_failed_);
     const double bound = highs_bound(mipsolver_) + model.offset_;
     size_t kept = 0;
+    int origin = kSolutionSourceHeuristic;
     for (const CarriedMember& member : carried_) {
         std::vector<double> x;
         double objective = 0.0;
@@ -452,6 +453,9 @@ void LongLivedOwner::resume() {
             continue;
         }
         ++kept;
+        if (holds_incumbent(objective, x)) {
+            origin = member.source;
+        }
         if (producers && clears_margin(objective, member.objective) &&
             clears_margin(objective, bound)) {
             static_cast<void>(
@@ -462,7 +466,7 @@ void LongLivedOwner::resume() {
     }
     const size_t carried = carried_.size();
     carried_.clear();
-    feed_incumbent(kSolutionSourceHeuristic);
+    feed_incumbent(origin);
     highsLogDev(options.log_options, HighsLogType::kVerbose,
                 "[LongLivedCarry] epoch=%d carried=%zu kept=%zu dropped=%zu\n", pool_epoch_,
                 carried, kept, carried - kept);
@@ -544,6 +548,12 @@ void LongLivedOwner::feed_incumbent(int origin) {
                                      SolutionPool::Admission::kAlways));
 }
 
+bool LongLivedOwner::holds_incumbent(double objective, const std::vector<double>& x) const {
+    const std::vector<double>& incumbent = mipsolver_.mipdata_->incumbent;
+    return pool_->has_radius() && !incumbent.empty() && pool_->same_integers(x, incumbent) &&
+           !clears_margin(pool_objective(mipsolver_, incumbent), objective);
+}
+
 const std::shared_ptr<SolutionPool>& LongLivedOwner::pool() {
     sync_epoch();
     return pool_;
@@ -560,11 +570,15 @@ void LongLivedOwner::seed(SolutionSink& chain) {
     // The chain's entries first, so an incumbent the chain found is their
     // twin and keeps its finder's tag.
     chain.entry_refs(refs_);
+    int origin = kSolutionSourceHeuristic;
     for (const SolutionPool::EntryRef& ref : refs_) {
+        if (holds_incumbent(ref.objective, *ref.solution)) {
+            origin = ref.source;
+        }
         static_cast<void>(pool_->try_add(ref.objective, ref.solution, ref.source));
     }
     refs_.clear();
-    feed_incumbent(kSolutionSourceHeuristic);
+    feed_incumbent(origin);
 }
 
 void LongLivedOwner::log_pool() {
