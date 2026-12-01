@@ -153,9 +153,10 @@ std::set<std::string> heur_names(const std::vector<std::string>& lines) {
 }
 
 // A solve that produces traces: `log_dev_level=3` is what makes them
-// exist, and `egout` is small enough to finish fast while its FPR earns
-// dozens of pool acceptances, so the accepted-offer assertions have
-// something to bite on.
+// exist, and `egout` is small enough to finish fast while its FJ earns
+// several pool acceptances at any thread count, so the accepted-offer
+// assertions have something to bite on.  Not FPR's: whether FPR gets any in
+// the chain depends on what FJ left in the pool (#447, see `kFixtures`).
 std::vector<std::string> traced_solve(int dev_level) {
     return solve_capturing_log("egout.mps", [&](Highs& h) {
         require_option(h, "log_dev_level", dev_level);
@@ -173,8 +174,9 @@ std::vector<std::string> traced_solve(int dev_level) {
 // assertions came from `local_mip` slots.  `egout` emits no Scylla or
 // `fpr_lp` offers at all at the shipped defaults.
 //
-// So: `egout` at defaults for FJ / FPR / LocalMIP, `gt2` with Scylla's
-// effort raised (25 offers against 1 at the default), and `bell5` at
+// So: `egout` at defaults for FJ, `egout` with FPR alone and with LocalMIP
+// alone (#447), `gt2` with Scylla alone and its effort raised (25 offers
+// against 1 at the default), and `bell5` at
 // `suite=fpr_lp` for the dive-time `fpr_lp` — the recipe `test_fpr_lp.cpp`
 // already uses (`reach_fpr_lp_dive`, #275), and the reason it is not `bell5` at defaults: with the
 // whole chain enabled the presolve heuristics usually solve bell5 before
@@ -184,7 +186,7 @@ std::vector<std::string> traced_solve(int dev_level) {
 // token, and `suite=fpr_lp` — which now leaves the presolve chain off
 // entirely — is the same recipe with even less competition for the dive.
 //
-// `kTracedNames` below is asserted against the union of the three, so the
+// `kTracedNames` below is asserted against the union of the five, so the
 // coverage cannot silently lapse again if a default moves.  That assertion
 // is its own `TEST_CASE` since #146 — it is contention-sensitive where the
 // monotonicity check is not, and a starved heuristic should fail a test
@@ -195,8 +197,19 @@ struct Fixture {
     double scylla_effort;  // negative to leave the option alone
 };
 
-constexpr std::array<Fixture, 3> kFixtures = {{
+constexpr std::array<Fixture, 5> kFixtures = {{
     {"egout.mps", "all", -1.0},
+    // FPR and LocalMIP alone, for the reason Scylla is below (#447).  In the
+    // chain FJ fills the pool first, and with FJ's lanes on (#312) FPR had no
+    // offer accepted in at least 177 of 200 solves at each of `threads` 6, 8,
+    // 12 and 16 (0 of 200 with the lanes off, at 6 and 16), and LocalMIP none
+    // in 200 of 200 at 1.  Alone, the pool holds at most HiGHS's incumbent
+    // when the heuristic starts, and a pool that is not full refuses only a
+    // twin: what is left to measurement is that the heuristic finds a
+    // feasible point, as both did in each of 100 solves at every thread count
+    // measured (1 to 32).
+    {"egout.mps", "fpr", -1.0},
+    {"egout.mps", "local_mip", -1.0},
     // Scylla alone, not inside the chain.  Since #113 only *accepted*
     // offers are traced, and at `suite=all` Scylla offers into a pool three
     // predecessors have already filled with better solutions, so its 25
@@ -331,15 +344,16 @@ TEST_CASE("heursol: effort_at is monotone within a worker slot", "[heursol]") {
     size_t checked = 0;
 
     for (const Fixture& fixture : kFixtures) {
-        INFO("fixture " << fixture.instance);
+        INFO("fixture " << fixture.instance << " " << fixture.suite);
         // No per-fixture non-emptiness `REQUIRE` here, deliberately: that is
         // the coverage case's statement and it moved there wholesale with
         // the split (#146).  A fixture starved of accepted offers — `gt2`
         // at `suite=scylla` is the plausible one — would otherwise still
         // fail *this* case, which is precisely the misattribution the split
         // exists to end.  `checked > 0` below is what keeps the case from
-        // going vacuous, and it rests on `egout`, whose FPR earns dozens of
-        // acceptances and did so on 25 of 25 runs under CPU saturation.
+        // going vacuous, and it rests on slots that had two offers accepted:
+        // FJ's on `egout` (the pool is empty when it starts) and those of
+        // the four fixtures that run one heuristic alone.
         const auto parsed = offers(traced_fixture(fixture));
 
         std::map<std::tuple<std::string, unsigned long long, long long>, unsigned long long> last;
@@ -373,37 +387,24 @@ TEST_CASE("heursol: effort_at is monotone within a worker slot", "[heursol]") {
 // fixtures are chosen in.  A starved heuristic should fail a test named for
 // coverage; that is the whole of the split.
 //
-// `[serial]`, and it is worth being exact about what that does and does
-// not buy, because the obvious reading of it is wrong.
+// `[serial]`: these fixtures set no `time_limit` and no `threads`, and
+// every gate they reach is denominated in effort, so CPU starvation does
+// not shorten a dispatch and the tag protects no wall-clock threshold as it
+// does in `test_deadline.cpp`.  Each heuristic has a fixture in which no
+// other fills the pool before it (FJ's is the chain, which it opens), so
+// the workers' race decides neither an acceptance nor this assertion.  The
+// tag keeps the run like the ones the fixtures were measured under, with
+// the cores to itself.
 //
-// These fixtures set no `time_limit` and no `threads`; every gate they
-// reach is denominated in effort.  So CPU starvation does not shorten a
-// dispatch, and the tag is *not* protecting a wall-clock threshold the way
-// it is in `test_deadline.cpp`.  What the case depends on is which worker
-// wins a pool acceptance — a race among the workers of this very process,
-// which serialising ctest cannot remove.
-//
-// What it does buy is the *worker parallelism* the fixtures were chosen
-// under, and that is load-bearing rather than cosmetic.  Measured: pinning
-// `threads=1` here makes this case fail 10 times out of 10, because the
-// `gt2` fixture then produces no accepted Scylla offer at all — one worker
-// gets one entry of the `kFprConfigs` rotation and never reaches the
-// stale-snapshot path that exists only at N>1.  Heavy oversubscription is
-// a softer version of the same deprivation, so keeping the other 160-odd
-// tests off the cores is defending the condition the fixture needs.
-//
-// It follows that pinning `threads` is *not* the mechanism fix it looks
-// like: it does not stabilise coverage, it destroys it.  Nor is there an
-// observable in the log saying "this heuristic was given a fair chance and
-// declined it", so there is no assertion to move to.  And weakening
-// `kTracedNames` to a subset would retire the guard the fixture set exists
-// to provide.  The tag is the honest remaining option, not a pretence that
-// the race is gone.
+// `threads` stays unset: the case holds at any count, and a pinned one would
+// hide what only another count shows, as the loss at 6 and 16 threads was
+// hidden from a gate that runs on 2 (#447).  Weakening `kTracedNames` to a
+// subset would retire the guard the fixture set exists to provide.
 TEST_CASE("heursol: the fixture set covers every heuristic that can offer",
           "[heursol][serial][libstdcxx-stream]") {
     std::set<std::string> covered;
     for (const Fixture& fixture : kFixtures) {
-        INFO("fixture " << fixture.instance);
+        INFO("fixture " << fixture.instance << " " << fixture.suite);
         const auto parsed = offers(traced_fixture(fixture));
         REQUIRE(!parsed.empty());
         for (const auto& offer : parsed) {
