@@ -42,9 +42,6 @@ bool SolutionSink::retry(double objective, const std::vector<double>& solution, 
     if (!on_crowded(objective, solution, source, trace, effort_at)) {
         return false;
     }
-    static_cast<void>(pool_->try_add(objective,
-                                     std::make_shared<const std::vector<double>>(solution), source,
-                                     SolutionPool::Admission::kAlways));
     accepted_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }

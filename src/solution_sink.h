@@ -199,8 +199,8 @@ protected:
     [[nodiscard]] virtual bool beats_solver(const std::vector<double>& /*solution*/) const {
         return false;
     }
-    // Try the solver with it; true when the solver's bound fell, whereupon the
-    // pool admits it.  Under `on_accept`'s threading.
+    // Try the solver with it; true when the solver's bound fell, with the
+    // point admitted to the pool by then.  Under `on_accept`'s threading.
     virtual bool on_crowded(double /*objective*/, const std::vector<double>& /*solution*/,
                             int /*source*/, const WorkerTrace& /*trace*/, size_t /*effort_at*/) {
         return false;
@@ -223,8 +223,8 @@ private:
         return added.crowded && beats_solver(solution);
     }
 
-    // `on_crowded`, and on its word the pool's unconditional admission,
-    // counted in `accepted_`.  Returns its word.
+    // `on_crowded`, counted in `accepted_` when it succeeds.  Returns its
+    // word.
     bool retry(double objective, const std::vector<double>& solution, int source,
                const WorkerTrace& trace, size_t effort_at);
 

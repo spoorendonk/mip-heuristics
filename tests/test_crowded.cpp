@@ -14,6 +14,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <limits>
 #include <memory>
+#include <string>
+#include <thread>
 #include <vector>
 
 using heuristics::LongLivedOwner;
@@ -25,15 +27,16 @@ namespace {
 // one column apart, are similar without being twins.
 constexpr int kNcol = 60;
 
-// Binaries, unit cost except for `kNcol - 1`, and one row asking for ten of
-// the others.  So a point with nine of them is infeasible but may rank better
-// than a feasible one near it.
+// Binaries, and one row asking for ten of all but `kNcol - 1`.  Unit cost,
+// except that the last costs 2, 10 earns 0.5, and 11 and 12 are free.  So a
+// point with nine of the row's columns is infeasible but may rank better than
+// a feasible one near it.
 struct Cover {
     Highs highs;
     HighsCallback cb{&highs};
     std::unique_ptr<HighsMipSolver> mipsolver;
 
-    Cover() {
+    explicit Cover(int radius_mode = 1) {
         highs::parallel::initialize_scheduler(1);
         highs.setOptionValue("output_flag", false);
         std::vector<HighsInt> index;
@@ -41,7 +44,7 @@ struct Cover {
         for (HighsInt j = 0; j < kNcol; ++j) {
             highs.addVar(0.0, 1.0);
             highs.changeColIntegrality(j, HighsVarType::kInteger);
-            highs.changeColCost(j, j == kNcol - 1 ? 2.0 : 1.0);
+            highs.changeColCost(j, 1.0);
             if (j < kNcol - 1) {
                 index.push_back(j);
                 value.push_back(1.0);
@@ -49,9 +52,13 @@ struct Cover {
         }
         highs.addRow(10.0, kHighsInf, static_cast<HighsInt>(index.size()), index.data(),
                      value.data());
+        highs.changeColCost(kNcol - 1, 2.0);
+        highs.changeColCost(10, -0.5);
+        highs.changeColCost(11, 0.0);
+        highs.changeColCost(12, 0.0);
         // `addRow` leaves the matrix row-wise (`build_bare_mipsolver`).
         REQUIRE(highs.passModel(highs.getLp()) == HighsStatus::kOk);
-        require_option(highs, "mip_heuristic_pool_radius", 1);
+        require_option(highs, "mip_heuristic_pool_radius", radius_mode);
         highs.setOptionValue("presolve", "off");
         mipsolver = setup_bare_mipsolver(highs, cb);
     }
@@ -88,6 +95,21 @@ std::vector<double> decoy() {
 // Objective 11, feasible, far from the others.
 std::vector<double> other_feasible() {
     return ones(20, 11);
+}
+
+// Objective 9.5, feasible: `feasible` and column 10, so one column from it and
+// two from `rejected`.
+std::vector<double> better_feasible() {
+    return ones(0, 11);
+}
+
+// The tag `x` is in the pool under, or `kSolutionSourceNone`.
+int member_tag(SolutionSink& sink, const std::vector<double>& x) {
+    std::vector<SolutionPool::EntryRef> members;
+    sink.entry_refs(members);
+    const auto it = std::ranges::find_if(
+        members, [&](const SolutionPool::EntryRef& m) { return *m.solution == x; });
+    return it == members.end() ? kSolutionSourceNone : it->source;
 }
 
 SolutionSink::OfferResult offer(SolutionSink& sink, double objective,
@@ -167,6 +189,94 @@ TEST_CASE("crowded: a held crowded offer is tried at its release", "[pool][radiu
     }
     REQUIRE(cover.incumbent() == feasible());
     REQUIRE(sink.accepted() == 2);
+}
+
+// #433: the feed of one point may evict a better one that reaches HiGHS only
+// afterwards; that one's install puts it back.  Held offers stand in for the
+// two threads: the pool has judged them all before the first is submitted.
+TEST_CASE("crowded: an install feeds back a point an earlier one evicted", "[pool][radius]") {
+    const Cover cover;
+    IncumbentSink sink(*cover.mipsolver, kSolutionSourceFJ);
+    const WorkerTrace trace{.worker = 0};
+    std::vector<SolutionSink::Held> held;
+    REQUIRE(sink.offer_held(9.0, rejected(), trace, 0, held).accepted);
+    REQUIRE_FALSE(sink.offer_held(10.0, feasible(), trace, 0, held).accepted);
+    REQUIRE(sink.offer_held(9.5, better_feasible(), trace, 0, held).accepted);
+    REQUIRE(held.size() == 3);
+    sink.set_source(kSolutionSourceFPR);  // a fed point keeps its finder's tag
+    sink.release(held[0]);
+    sink.release(held[1]);
+    REQUIRE(cover.incumbent() == feasible());
+    REQUIRE(member_tag(sink, feasible()) == kSolutionSourceFJ);
+    REQUIRE(member_tag(sink, better_feasible()) == kSolutionSourceNone);
+
+    sink.release(held[2]);
+    REQUIRE(cover.incumbent() == better_feasible());
+    REQUIRE(member_tag(sink, better_feasible()) == kSolutionSourceFJ);
+}
+
+// The same, where the widening the feed triggers is what drops the better one.
+TEST_CASE("crowded: an install feeds back a point an earlier one's widening dropped",
+          "[pool][radius]") {
+    const Cover cover(2);
+    IncumbentSink sink(*cover.mipsolver, kSolutionSourceFJ);
+    const WorkerTrace trace{.worker = 0};
+    // Objective 9.5, feasible, three columns from `feasible` and four from
+    // `rejected`: not similar to either at radius 2, similar to the first at 4.
+    const std::vector<double> better = ones(0, 13);
+    std::vector<SolutionSink::Held> held;
+    std::vector<SolutionSink::Held> fillers;
+    REQUIRE(sink.offer_held(9.0, rejected(), trace, 0, held).accepted);
+    REQUIRE_FALSE(sink.offer_held(10.0, feasible(), trace, 0, held).accepted);
+    REQUIRE(sink.offer_held(9.5, better, trace, 0, held).accepted);
+    // Up to the widening's threshold, four columns from each other and more
+    // from the rest.  Never submitted, so their objectives are only ranks.
+    const int count = static_cast<int>(kRadiusWidenFill * kRadiusPoolCapacity) - 2;
+    for (int i = 0; i < count; ++i) {
+        REQUIRE(sink.offer_held(20.0 + i, ones(13 + (2 * i), 2), trace, 0, fillers).accepted);
+    }
+    sink.release(held[0]);
+    sink.release(held[1]);
+    REQUIRE(cover.incumbent() == feasible());
+    REQUIRE(member_tag(sink, better) == kSolutionSourceNone);
+
+    sink.release(held[2]);
+    REQUIRE(cover.incumbent() == better);
+    REQUIRE(member_tag(sink, better) == kSolutionSourceFJ);
+}
+
+TEST_CASE("crowded: two threads' installs leave HiGHS's incumbent in the pool", "[pool][radius]") {
+    Cover cover;
+    IncumbentSink* sink = nullptr;
+    std::thread peer;
+    bool offered = false;
+    // The better point enters the pool while the crowded one is inside
+    // `trySolution`, and waits for the lock that one holds.  Read by the main
+    // thread only once the peer is joined.
+    cover.cb.user_callback = [&](int callback_type, const std::string& /*message*/,
+                                 const HighsCallbackOutput* /*out*/, HighsCallbackInput* /*in*/,
+                                 void* /*data*/) {
+        if (callback_type != kCallbackMipSolution || offered) {
+            return;
+        }
+        offered = true;
+        peer = std::thread([&] { static_cast<void>(offer(*sink, 9.5, better_feasible())); });
+        while (member_tag(*sink, better_feasible()) == kSolutionSourceNone) {
+            std::this_thread::yield();
+        }
+    };
+    cover.cb.active[kCallbackMipSolution] = 1;
+    IncumbentSink owned(*cover.mipsolver, kSolutionSourceFJ);
+    sink = &owned;
+    REQUIRE(offer(owned, 9.0, rejected()).accepted);
+    const bool accepted = offer(owned, 10.0, feasible()).accepted;
+    if (peer.joinable()) {
+        peer.join();
+    }
+    REQUIRE(offered);
+    REQUIRE(accepted);
+    REQUIRE(cover.incumbent() == better_feasible());
+    REQUIRE(member_tag(owned, better_feasible()) == kSolutionSourceFJ);
 }
 
 TEST_CASE("crowded: the long-lived drain tries the crowded point after the queue",

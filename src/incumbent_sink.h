@@ -172,8 +172,8 @@ public:
     }
 
 private:
-    // Submit to HiGHS if it could change anything there, then emit the
-    // `[HeurSol]` line.
+    // Submit to HiGHS if it could change anything there, feeding the pool as
+    // `submit` says, then emit the `[HeurSol]` line.
     void on_accept(double objective, const std::vector<double>& solution, int source,
                    const WorkerTrace& trace, size_t effort_at) override;
 
@@ -204,10 +204,20 @@ private:
     // HiGHS's incumbent by less than the margin would be lost.
     [[nodiscard]] bool reaches_highs(const std::vector<double>& solution) const;
 
-    // Copy HiGHS's bound into `highs_bound_`, refilling `tries_` if it fell:
-    // on the dispatching thread with every parallel region joined, or under
-    // `highs_mtx_`, the two places `upper_bound` may be read.
-    void sync_highs_bound();
+    // Under `highs_mtx_`: `trySolution`, and whether HiGHS's bound fell.  If
+    // it did and the pool has a radius, the pool admits the point as the
+    // incumbent it now is: `addIncumbent` stores the very point submitted.
+    // Under the mutex, so admissions come in the order of the installs: a
+    // point crowded out by another's admission before its own install is put
+    // back by that install, and one HiGHS has moved past is never fed
+    // (#433).  The pool lock is taken under the mutex, never the reverse.
+    bool submit(double objective, const std::vector<double>& solution, int source);
+
+    // Copy HiGHS's bound into `highs_bound_`, refilling `tries_` if it fell,
+    // and return whether it did: on the dispatching thread with every parallel
+    // region joined, or under `highs_mtx_`, the two places `upper_bound` may
+    // be read.
+    bool sync_highs_bound();
 
     // Serialises `trySolution`: `HighsMipSolverData::addIncumbent` is not
     // thread-safe and `on_accept` runs on whichever worker thread produced

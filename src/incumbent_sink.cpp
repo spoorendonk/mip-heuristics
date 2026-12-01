@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -190,14 +191,27 @@ IncumbentSink::IncumbentSink(HighsMipSolver& mipsolver, int source) : HighsSink(
     sync_highs_bound();
 }
 
-void IncumbentSink::sync_highs_bound() {
+bool IncumbentSink::sync_highs_bound() {
     // No `IncumbentSink` outlives a restart (one per `run_sequential`, one
     // per `fpr_lp` dive), so between a dispatch boundary and the last
     // `on_accept` only `trySolution`, under `highs_mtx_`, moves the bound.
     const double bound = highs_bound(mipsolver_);
-    if (bound < highs_bound_.exchange(bound, std::memory_order_relaxed)) {
+    const bool fell = bound < highs_bound_.exchange(bound, std::memory_order_relaxed);
+    if (fell) {
         tries_.store(kMaxCrowdedTries, std::memory_order_relaxed);
     }
+    return fell;
+}
+
+bool IncumbentSink::submit(double objective, const std::vector<double>& solution, int source) {
+    mipsolver_.mipdata_->trySolution(solution, source);
+    const bool fell = sync_highs_bound();
+    if (fell && pool_->has_radius()) {
+        static_cast<void>(pool_->try_add(objective,
+                                         std::make_shared<const std::vector<double>>(solution),
+                                         source, SolutionPool::Admission::kAlways));
+    }
+    return fell;
 }
 
 bool IncumbentSink::beats_solver(const std::vector<double>& solution) const {
@@ -216,10 +230,7 @@ bool IncumbentSink::on_crowded(double objective, const std::vector<double>& solu
         if (!beats_solver(solution)) {
             return false;
         }
-        const double before = highs_bound_.load(std::memory_order_relaxed);
-        mipsolver_.mipdata_->trySolution(solution, source);
-        sync_highs_bound();
-        if (!(highs_bound_.load(std::memory_order_relaxed) < before)) {
+        if (!submit(objective, solution, source)) {
             tries_.fetch_sub(1, std::memory_order_relaxed);
             return false;
         }
@@ -240,8 +251,7 @@ void IncumbentSink::on_accept(double objective, const std::vector<double>& solut
                               const WorkerTrace& trace, size_t effort_at) {
     if (reaches_highs(solution)) {
         std::scoped_lock guard(highs_mtx_);
-        mipsolver_.mipdata_->trySolution(solution, source);
-        sync_highs_bound();
+        submit(objective, solution, source);
     }
     trace_offer(trace, effort_at, objective);
 }
