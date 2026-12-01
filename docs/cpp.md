@@ -1,8 +1,8 @@
 # C++ reference
 
 A caller of `highs` sets [options](options.md) and includes nothing of
-ours. The rest of this page is for a caller of `mip_heuristics_core`, the
-heuristics without the solver: build the view with
+ours. The sections after *Using it from CMake* are for a caller of
+`mip_heuristics_core`, the heuristics without the solver: build the view with
 `make_problem`, receive what the workers find through a `SolutionSink`, and
 run one FJ or LocalMIP worker on a thread of your own with `run_until_stopped`.
 The contracts are in the headers' comments, which this page does not render:
