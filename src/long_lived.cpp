@@ -453,7 +453,9 @@ void LongLivedOwner::resume() {
             continue;
         }
         ++kept;
-        note_origin(objective, x, member.source, origin);
+        // By its objective in the space it left: the crush may give several
+        // members the incumbent's.
+        note_origin(member.objective, x, member.source, origin);
         if (producers && clears_margin(objective, member.objective) &&
             clears_margin(objective, bound)) {
             static_cast<void>(
@@ -555,9 +557,12 @@ void LongLivedOwner::admit_incumbent(int origin) {
 void LongLivedOwner::note_origin(double objective, const std::vector<double>& x, int source,
                                  int& origin) const {
     const std::vector<double>& incumbent = mipsolver_.mipdata_->incumbent;
-    if (origin == kSolutionSourceNone && pool_->has_radius() && !incumbent.empty() &&
-        pool_->same_integers(x, incumbent) &&
-        !clears_margin(pool_objective(mipsolver_, incumbent), objective)) {
+    if (origin != kSolutionSourceNone || !pool_->has_radius() || incumbent.empty() ||
+        !pool_->same_integers(x, incumbent)) {
+        return;
+    }
+    const double held = pool_objective(mipsolver_, incumbent);
+    if (!clears_margin(held, objective) && !clears_margin(objective, held)) {
         origin = source;
     }
 }

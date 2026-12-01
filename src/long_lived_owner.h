@@ -398,10 +398,11 @@ private:
     // `kSolutionSourceNone` stands for the generic tag.
     void admit_incumbent(int origin);
     // With a radius: sets `origin`, if it is `kSolutionSourceNone`, to the
-    // `source` of a member that is HiGHS's incumbent's twin and that the
-    // incumbent does not beat by the margin.  Asked of a pool's members, best
-    // first, as they are copied: the copy may refuse that one, or drop it as
-    // it widens, and the incumbent is then fed under its tag (#434).
+    // `source` of a member that is HiGHS's incumbent: its twin, and neither
+    // beats the other by the margin, as a better twin is one HiGHS refused.
+    // Asked of a pool's members as they are copied: the copy may refuse that
+    // one, or drop it as it widens, and the incumbent is then fed under its
+    // tag (#434).
     void note_origin(double objective, const std::vector<double>& x, int source, int& origin) const;
 
     HighsMipSolver& mipsolver_;

@@ -435,9 +435,9 @@ TEST_CASE("crowded: resume keeps the tag of an incumbent the widening drops",
     REQUIRE(member_tag(*owner.pool(), widened_out()) == kSolutionSourceFJ);
 }
 
-// The new presolve may make another member the incumbent's twin: the best of
-// them, in the old space, is the one HiGHS took.
-TEST_CASE("crowded: resume takes the tag of the best member that is the incumbent",
+// The new presolve may make another member the incumbent's twin, a worse one
+// here: the one HiGHS took is the one of its objective in the old space.
+TEST_CASE("crowded: resume takes the tag of the member that is the incumbent",
           "[long-lived][radius]") {
     const Cover cover;
     LongLivedOwner owner(*cover.mipsolver);
@@ -467,8 +467,76 @@ TEST_CASE("crowded: resume takes the tag of the best member that is the incumben
     REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceFJ);
 }
 
-// After a restart the chain runs again, and its pool holds the incumbent under
-// the generic tag.  Its members may evict the one `resume` put in the pool.
+// And a better one, which HiGHS refused, here.
+TEST_CASE("crowded: resume takes no tag from a better member HiGHS refused",
+          "[long-lived][radius]") {
+    const Cover cover;
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    // Objective 7.5, infeasible: nine of the ten.
+    auto best = ones(0, 11);
+    best[7] = 0.0;
+    best[8] = 0.0;
+    // Objective 10, feasible, two columns from `rejected`.
+    auto incumbent = feasible();
+    incumbent[11] = 1.0;
+    REQUIRE(offer(sink, 7.5, best).accepted);
+    REQUIRE(offer(sink, 9.0, rejected()).accepted);
+    owner.drain();
+    REQUIRE(cover.incumbent().empty());
+    // HiGHS's own find.
+    cover.mipsolver->mipdata_->trySolution(incumbent, kSolutionSourceHeuristic);
+    owner.drain();
+    REQUIRE(cover.incumbent() == incumbent);
+    REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceFJ);
+    owner.stop();
+    owner.carry_pool();
+    // Stands in for a presolve that makes `rejected` the incumbent's twin, and
+    // `best` similar to both.
+    HighsLp& model = cover.mipsolver->mipdata_->presolvedModel;
+    model.row_lower_[0] = 9.0;
+    for (const int j : {7, 9, 10, 11}) {
+        model.integrality_[j] = HighsVarType::kContinuous;
+    }
+    owner.resume();
+    REQUIRE(member_tag(*owner.pool(), best) == kSolutionSourceFJ);
+    REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceNone);
+    REQUIRE(member_tag(*owner.pool(), incumbent) == kSolutionSourceHeuristic);
+}
+
+// The chain's copy of the incumbent has the generic tag, the shared pool's its
+// finder's: the latter counts, also when the chain's pool still holds its own.
+TEST_CASE("crowded: seed after a resume takes the shared pool's tag first",
+          "[long-lived][radius]") {
+    const Cover cover(2);
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    REQUIRE(offer(sink, 10.0, widened_out()).accepted);
+    owner.drain();
+    REQUIRE(cover.incumbent() == widened_out());
+    // With `other_feasible`, the members widen the shared pool to 4.
+    REQUIRE(offer(sink, 11.0, other_feasible()).accepted);
+    for (const auto& x : fillers()) {
+        REQUIRE(offer(sink, 44.0, x).accepted);
+        owner.drain();
+    }
+    owner.stop();
+    owner.carry_pool();
+    owner.resume();
+    REQUIRE(owner.pool()->diversity().radius == 4);
+    REQUIRE(member_tag(*owner.pool(), widened_out()) == kSolutionSourceFJ);
+
+    IncumbentSink chain(*cover.mipsolver, kSolutionSourceFPR);
+    REQUIRE(offer(chain, 9.0, rejected()).accepted);
+    REQUIRE(member_tag(chain, widened_out()) == kSolutionSourceHeuristic);
+    owner.seed(chain);
+    REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceFPR);
+    REQUIRE(member_tag(*owner.pool(), widened_out()) == kSolutionSourceFJ);
+}
+
+// After a restart the chain runs again over a pool that starts from the
+// incumbent, under the generic tag.  Its members may evict the one `resume`
+// put in the shared pool.
 TEST_CASE("crowded: seed after a resume keeps the incumbent and its tag", "[long-lived][radius]") {
     const int mode = GENERATE(1, 2);
     CAPTURE(mode);
