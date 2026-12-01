@@ -305,7 +305,7 @@ public:
 
     // The current epoch's shared pool, for a `LongLivedSink`.  A restart's
     // pool is fed the incumbent when it is swapped in, so it is never
-    // empty while HiGHS has one.  Solving thread.
+    // empty while HiGHS has one with a bound.  Solving thread.
     [[nodiscard]] const std::shared_ptr<SolutionPool>& pool();
 
     // A `RestartSource` over the current epoch's pool, by `policy`
@@ -320,8 +320,8 @@ public:
     // own tag, then admit the incumbent: with a radius, whether or not the
     // bound has fallen since it was last fed, both it and the chain's copy
     // under the remembered tag (`incumbent_origin_`), the chain's if its
-    // sink installed it, and neither when it has no bound (#445).  On the
-    // solving thread, when the presolve chain returns (`run_sequential`).
+    // sink installed it.  One without a bound is not admitted (#445).  On
+    // the solving thread, when the presolve chain returns (`run_sequential`).
     void seed(IncumbentSink& chain);
 
     // One `[LongLivedPool]` dev-verbose line: the epoch, the members and

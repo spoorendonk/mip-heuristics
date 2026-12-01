@@ -597,23 +597,17 @@ void LongLivedOwner::seed(IncumbentSink& chain) {
         const bool fell = highs_bound(mipsolver_) < fed_bound_;
         origin = fell ? chain.incumbent_origin() : incumbent_origin_;
     }
-    // Without a bound the incumbent is a point HiGHS refused, never fed, and
-    // the chain's generic copy of it, which its pool starts from, is not its
-    // finder's either (#445).
-    const bool unfed = radius && !(highs_bound(mipsolver_) < kHighsInf);
     chain.entry_refs(refs_);
     for (const SolutionPool::EntryRef& ref : refs_) {
-        if (unfed && ref.source == kSolutionSourceHeuristic) {
-            continue;
-        }
         const bool held = radius && is_incumbent(ref.objective, *ref.solution);
         static_cast<void>(pool_->try_add(ref.objective, ref.solution, held ? origin : ref.source));
     }
     refs_.clear();
     feed_incumbent(origin);
     // After a resume the bound has not moved, so that fed nothing; a copy the
-    // pool still holds is refused as a twin.
-    if (radius && !unfed) {
+    // pool still holds is refused as a twin.  Not without a bound: it is
+    // never fed, and the remembered tag is not its finder's (#445).
+    if (radius && highs_bound(mipsolver_) < kHighsInf) {
         admit_incumbent();
     }
 }
