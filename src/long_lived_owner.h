@@ -234,11 +234,12 @@ public:
     // `kImprovementObjMargin`.  It is fed under the generic tag, or, with a
     // radius and the same incumbent as at `carry_pool`, the remembered one
     // (#438); with a radius a carried twin of equal cost goes in under the
-    // tag the incumbent is fed under, not its own (#444).  The incumbent is fed unchecked, as in
-    // every epoch: HiGHS itself holds it.  When a slot or the GPU race will run, a member the new
-    // presolve made cheaper (it fixed a column at a better value) and better than HiGHS's bound,
-    // both by `kImprovementObjMargin`, is queued too, since the pool would refuse a slot's copy of
-    // it as a twin.  Logs
+    // tag the incumbent is fed under, not its own (#444).  The incumbent is
+    // fed unchecked, as in every epoch: HiGHS itself holds it.  When a slot
+    // or the GPU race will run, a member the new presolve made cheaper (it
+    // fixed a column at a better value) and better than HiGHS's bound, both
+    // by `kImprovementObjMargin`, is queued too, under the same tag, since
+    // the pool would refuse a slot's copy of it as a twin.  Logs
     // `[LongLivedCarry]` at dev-verbose.  Solving thread, every thread
     // joined, the new `runSetup` done.
     void resume();
@@ -403,9 +404,8 @@ private:
     // Admit it under the remembered tag: there is an incumbent.
     void admit_incumbent();
     // Whether a member of objective `value` is HiGHS's incumbent, which must
-    // have a bound: its twin,
-    // and neither beats the other by the margin, as a better twin is one HiGHS
-    // refused.
+    // have a bound: its twin, and neither beats the other by the margin, as a
+    // better twin is one HiGHS refused.
     [[nodiscard]] bool is_incumbent(double value, const std::vector<double>& x) const;
 
     HighsMipSolver& mipsolver_;

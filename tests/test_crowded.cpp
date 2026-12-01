@@ -543,6 +543,40 @@ TEST_CASE("crowded: resume tags a better member made the incumbent's twin as the
     REQUIRE(member_tag(*owner.pool(), rejected()) == (mode == 0 ? kSolutionSourceFJ : origin));
 }
 
+// And queues it under that tag too, or its install would remember the other.
+TEST_CASE("crowded: resume queues a member made the incumbent's twin under the incumbent's tag",
+          "[long-lived][radius]") {
+    const int mode = GENERATE(0, 1);
+    CAPTURE(mode);
+    Cover cover(mode);
+    require_option(cover.highs, "mip_heuristic_long_lived", true);
+    require_option(cover.highs, "mip_heuristic_long_lived_threads", 1);
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    LongLivedSink other(*cover.mipsolver, owner, kSolutionSourceLocalMIP);
+    REQUIRE(offer(sink, 9.0, rejected()).accepted);
+    static_cast<void>(offer(other, 10.0, feasible()));
+    owner.drain();
+    REQUIRE(cover.incumbent() == feasible());
+    owner.stop();
+    owner.carry_pool();
+    // Column 9 is all they differ in; column 0 makes both cheaper.
+    HighsLp& model = cover.mipsolver->mipdata_->presolvedModel;
+    model.row_lower_[0] = 9.0;
+    model.integrality_[9] = HighsVarType::kContinuous;
+    model.col_cost_[9] = 0.0;
+    model.col_cost_[0] = 0.0;
+    owner.resume();
+    std::vector<heuristics::SolutionQueue::Entry> queued;
+    heuristics::SolutionQueue::Entry crowded;
+    REQUIRE_FALSE(owner.queue().take(queued, crowded));
+    const auto it = std::ranges::find(queued, rejected(), &heuristics::SolutionQueue::Entry::x);
+    REQUIRE(it != queued.end());
+    const int tag = mode == 0 ? kSolutionSourceFJ : kSolutionSourceLocalMIP;
+    REQUIRE(it->source == tag);
+    REQUIRE(member_tag(*owner.pool(), rejected()) == tag);
+}
+
 // A twin better by the margin is another point: the pool keeps it, tag and all.
 TEST_CASE("crowded: resume leaves the tag of a twin better than the incumbent",
           "[long-lived][radius]") {

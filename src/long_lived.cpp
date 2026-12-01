@@ -455,14 +455,14 @@ void LongLivedOwner::resume() {
             continue;
         }
         ++kept;
+        // One the new presolve made the incumbent's twin refuses it, so it goes
+        // in, and to HiGHS, as the incumbent (#444).
+        const int source = radius && is_incumbent(objective, x) ? origin : member.source;
         if (producers && clears_margin(objective, member.objective) &&
             clears_margin(objective, bound)) {
             static_cast<void>(
-                queue_.push(pool_epoch_, member.source, highs_objective(model.col_cost_, x), x));
+                queue_.push(pool_epoch_, source, highs_objective(model.col_cost_, x), x));
         }
-        // One the new presolve made the incumbent's twin refuses it, so it goes
-        // in as the incumbent (#444).
-        const int source = radius && is_incumbent(objective, x) ? origin : member.source;
         static_cast<void>(pool_->try_add(
             objective, std::make_shared<const std::vector<double>>(std::move(x)), source));
     }
@@ -565,7 +565,7 @@ void LongLivedOwner::admit_incumbent() {
 
 bool LongLivedOwner::is_incumbent(double value, const std::vector<double>& x) const {
     const std::vector<double>& incumbent = mipsolver_.mipdata_->incumbent;
-    // Without a bound it was never fed, so there is no tag to give (#444).
+    // Without a bound no install gave it a tag to pass on (#444).
     if (!(highs_bound(mipsolver_) < kHighsInf) || !pool_->same_integers(x, incumbent)) {
         return false;
     }
