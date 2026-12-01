@@ -624,6 +624,46 @@ TEST_CASE("crowded: an incumbent without a bound gives no tag", "[long-lived][ra
     REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceFJ);
 }
 
+// Nor does `seed` put it in the pool itself, under the generic tag (#445): not
+// after its finder's copy was evicted, and not from the chain's pool, which
+// starts from it, when the crush dropped that copy.
+TEST_CASE("crowded: seed feeds no incumbent without a bound", "[long-lived][radius]") {
+    const int mode = GENERATE(0, 1, 2);
+    CAPTURE(mode);
+    const Cover cover(mode);
+    HighsMipSolver& mipsolver = *cover.mipsolver;
+    LongLivedOwner owner(mipsolver);
+    LongLivedSink sink(mipsolver, owner, kSolutionSourceFJ);
+    REQUIRE(offer(sink, 9.0, rejected()).accepted);
+    owner.drain();
+    owner.stop();
+    owner.carry_pool();
+    mipsolver.solution_objective_ = 9.0;
+    mipsolver.mipdata_->incumbent = rejected();
+    SECTION("whose finder's copy was evicted") {
+        mipsolver.mipdata_->presolvedModel.row_lower_[0] = 9.0;
+        owner.resume();
+        IncumbentSink chain(mipsolver, kSolutionSourceFPR);
+        // Objective 8, infeasible: one column from `rejected`.
+        REQUIRE(offer(chain, 8.0, ones(0, 8)).accepted);
+        owner.seed(chain);
+        REQUIRE(member_tag(*owner.pool(), ones(0, 8)) == kSolutionSourceFPR);
+        // At 0 nothing evicts, so the finder's copy stays.
+        REQUIRE(member_tag(*owner.pool(), rejected()) ==
+                (mode == 0 ? kSolutionSourceFJ : kSolutionSourceNone));
+    }
+    SECTION("which the crush dropped") {
+        owner.resume();
+        IncumbentSink chain(mipsolver, kSolutionSourceFPR);
+        REQUIRE(member_tag(chain, rejected()) == kSolutionSourceHeuristic);
+        owner.seed(chain);
+        // At 0 the chain's copy goes in, as before the option.
+        REQUIRE(member_tag(*owner.pool(), rejected()) ==
+                (mode == 0 ? kSolutionSourceHeuristic : kSolutionSourceNone));
+    }
+    REQUIRE(mipsolver.mipdata_->upper_bound == kHighsInf);
+}
+
 // A restart that ends the solve runs no `resume`: the pool is swapped at the
 // next poll, the last drain or the `[LongLivedPool]` line (#444).
 TEST_CASE("crowded: a restart that ends the solve keeps the incumbent's tag",
