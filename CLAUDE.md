@@ -25,6 +25,7 @@ ctest --test-dir build -LE 'lint|python' --output-on-failure                # fa
 ./build/mip_heuristics_tests "[mode-matrix]"                                # one Catch2 tag
 ./build/bin/highs build/_deps/highs-src/check/instances/egout.mps           # Objective value 568.1007; patch line third in the header
 ctest --test-dir build -R 'cli_smoke|python_package'                        # the CLI and Python paths
+uv pip install . && uv run python -c "from mip_heuristics import Highs"     # the package into .venv (builds HiGHS, minutes)
 uv run --only-group docs sphinx-build -W -b html docs build/docs/html       # the docs site (doxygen on PATH)
 ```
 

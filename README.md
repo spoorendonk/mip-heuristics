@@ -9,7 +9,7 @@
 <!-- docs:start -->
 A unified open-source reference implementation and empirical evaluation of four primal heuristics — FeasibilityJump, FPR, LocalMIP and Scylla — inside one solver, plus `fpr_lp`, FPR's LP-guided variant, and a set of opt-in additions after NVIDIA cuOpt (among them ruin-and-repair, recombination, early FJ, FJ personas, a GPU FJ race and cuOpt's pump; [below](#opt-in-features-cuopt-programme)). All of them are integrated into [HiGHS](https://github.com/ERGO-Code/HiGHS) v1.16.0 via a patched build, behind a common integration interface with shared budgeting and solution submission, so they can be measured against each other under identical conditions.
 
-The implementation accompanying: S. Spoorendonk, [*Presolve heuristics in HiGHS: implementation and computational study*](https://arxiv.org/abs/2609.22938), arXiv:2609.22938, 2026. The four heuristics are the published ones listed under [References](#references).
+The implementation accompanying: S. Spoorendonk, [*Presolve heuristics in HiGHS: implementation and computational study*](https://arxiv.org/abs/2609.22938), arXiv:2609.22938, 2026. The four heuristics are the published ones listed under [References](docs/method.md#references).
 
 <!-- figure:start -->
 <p align="center"><picture>
@@ -446,25 +446,6 @@ for the one you are referring to, from the list below. The `mipfeas` benchmark,
 its instance set and its metric are Bussieck and Dirkse's
 ([*Expanding the Focus*](https://www.gams.com/blog/2026/03/expanding-the-focus-introducing-the-mipfeas-benchmark/),
 GAMS, 2026).
-
-## References
-
-1. **Salvagnin, Roberti, Fischetti (2025)** — *A fix-propagate-repair heuristic for mixed integer programming*. Mathematical Programming Computation, 17:111–139. DOI: [10.1007/s12532-024-00269-5](https://doi.org/10.1007/s12532-024-00269-5) — FPR and `fpr_lp`.
-
-2. **Lin, Zou, Cai (2024)** — *An Efficient Local Search Solver for Mixed Integer Programming*. Proc. CP 2024, LIPIcs vol. 307, Article 19, pp. 19:1–19:19. DOI: [10.4230/LIPIcs.CP.2024.19](https://doi.org/10.4230/LIPIcs.CP.2024.19) — LocalMIP.
-
-3. **Mexi, Besançon, Bolusani, Chmiela, Hoen, Gleixner (2023)** — *Scylla: a matrix-free fix-propagate-and-project heuristic for mixed-integer optimization*. OR Proceedings 2023, 57–63. DOI: [10.1007/978-3-031-58405-3_9](https://doi.org/10.1007/978-3-031-58405-3_9) — Scylla.
-
-4. **Luteberget, Sartor (2023)** — *Feasibility Jump: an LP-free Lagrangian MIP heuristic*. Mathematical Programming Computation, 15:365–388. DOI: [10.1007/s12532-023-00234-8](https://doi.org/10.1007/s12532-023-00234-8) — FeasibilityJump.
-
-All four are open access under CC BY 4.0 and the PDFs are in
-[`docs/`](https://github.com/spoorendonk/mip-heuristics/tree/main/docs), which maps each paper to the source files that
-implement it.
-
-## Related Projects
-
-- [**HiGHS**](https://github.com/ERGO-Code/HiGHS) — the solver these heuristics are compiled into, via a patched build of v1.16.0
-- [**cuOpt**](https://github.com/NVIDIA/cuopt) — NVIDIA's GPU solver, with variants of LocalMIP and of the Scylla pump (arXiv:2510.20499)
 
 ## License
 

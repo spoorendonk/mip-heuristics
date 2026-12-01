@@ -1,5 +1,9 @@
 # Results
 
+The `mipfeas` benchmark and its harness; then what this project guarantees
+about reproducibility, what it deliberately does not, and how to reproduce
+the recorded results.
+
 ## Benchmarking
 
 `bench/` has scripts for MIPLIB benchmarks — `run_benchmark.py` runs instances, `analyze_results.py` parses results.
@@ -52,7 +56,7 @@ The emitted header records source tree, config, seeds, boundaries, allocation ru
 
 **"Virtual best" in that script is not the oracle** — it is `resolve_reference`'s handling of an observed primal that beats the published `.solu` value, and the module docstring says so; do not merge the two names.
 
-Reference objectives live in `bench/miplib2017-v36.solu`, a verbatim upstream copy. An instance tagged `=inf=`/`=unbd=` is excluded from every table with the exclusion printed, because the gap would otherwise fall back to the best observed primal and enter the SGM as a self-referential zero.
+Under the default `--formula mipfeas` the reference objectives are the benchmark's own, `bench/mipfeas_optimal_objective.csv` ([Exact mipfeas reproduction](#exact-mipfeas-reproduction)); under `--formula campaign` they come from `bench/miplib2017-v36.solu`, a verbatim upstream copy. An instance tagged `=inf=`/`=unbd=` is excluded from every table with the exclusion printed, because the gap would otherwise fall back to the best observed primal and enter the SGM as a self-referential zero.
 
 ### Release archive
 
@@ -63,11 +67,6 @@ The provenance is *derived*, not asserted: which binary produced a config comes 
 `--time-limit` is required because HiGHS takes it on the command line, so it is in no `.opts`. The effective worker count is recorded the same derived way: the harness deliberately does not pin `threads`, so the count appears in no `.opts` and is read from each log's `Thread count` line into `run.workers_observed` (`parse_highs_log` exposes the same three numbers as `thread_count` / `hardware_threads` / `max_workers` — `thread_count` is HiGHS's pool size and therefore `ExecutionContext::num_workers`, `max_workers` is B&B's own cap, and they are different numbers). **Two distinct values across a tree means it mixes machines and its runs are not comparable**, which warns; neither pinned nor observed warns too. The machine block itself is auto-detected on the *archive* host — hence `--machine-note`.
 
 A campaign yields two archives, headline-timing and `--dev-log` attribution; they are different runs. The release process around it is tracked in the release issue (#166) rather than in this repository — including the ordering constraint that Zenodo's GitHub integration must be enabled **before** the release is created (it does not backfill) and the fact that `.zenodo.json` makes Zenodo ignore `CITATION.cff` entirely.
-
-## Reproducibility
-
-What this project guarantees, what it deliberately does not, and how to
-reproduce the recorded results.
 
 ## The reproducible recipe
 

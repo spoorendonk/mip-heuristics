@@ -1,3 +1,5 @@
+# mip-heuristics
+
 ```{include} ../README.md
 :relative-docs: docs/
 :relative-images:
@@ -15,7 +17,7 @@
 
 Primal gap over 600 s on the `mipfeas` instance `blp-ar98`, HiGHS with and
 without the heuristics (v0.1.0, 16 workers): the shaded area is each run's
-primal integral.
+primal integral times 600 s.
 ```
 
 ```{figure} figures/primal-gap-dark.svg
@@ -26,7 +28,7 @@ primal integral.
 
 Primal gap over 600 s on the `mipfeas` instance `blp-ar98`, HiGHS with and
 without the heuristics (v0.1.0, 16 workers): the shaded area is each run's
-primal integral.
+primal integral times 600 s.
 ```
 
 ```{include} ../README.md

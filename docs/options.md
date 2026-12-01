@@ -1,6 +1,18 @@
 # Options
 
-The HiGHS options the patch adds or reads, the patience gates, the wall-clock deadline and the log lines; then every tunable `constexpr` in the code.
+The HiGHS options the patch adds or reads, the patience gates, the wall-clock
+deadline and the log lines; then, from [FPR](#fpr-fix-propagate-and-repair)
+on, every `constexpr` in the code a researcher might want to tune, by
+heuristic or subsystem. **Heuristic selection is the effort options and
+nothing else**: a value at or below zero means the heuristic does not run.
+File paths are relative to the repository root.
+
+Constant entries name **symbols, not line numbers**. `bench/check_docs_refs.py`
+runs as the `docs_parameter_references` ctest test and fails the suite when a
+documented constant or file no longer exists, and rejects a `**File**:`
+reference that carries a line number. Renaming a constant means updating its
+entry in the same commit. For what is and is not reproducible when you change
+these, see [Results](results.md#the-reproducible-recipe).
 
 ## HiGHS options added or touched by the patch
 
@@ -114,31 +126,6 @@ At `log_dev_level=3` `EffortLedger::book` (`src/effort_ledger.cpp`) emits one li
 **The presolve chain is ~4% of a solve, and that number is what retires a performance issue.** At shipped defaults the whole chain (FJ, FPR and LocalMIP; the other three ship off) costs ~1.07 s on `50v-10` and ~1.73 s on `roll3000`, against a 43.6 s optimal solve of the latter — ~0.25% at a 600 s campaign limit — and it is *budget*-bound there rather than clock-bound, so a faster implementation does not search more, it hands the difference back to B&B. One FPR presolve dispatch is ~98 ms. One hotspot larger than anything on the retired perf list is deliberately unfixed, recorded so the next profile does not re-derive it: ~15% is `clock_gettime` from deadline polling. `SolutionPool`'s diversity scan iterates the integer index list with the rounding inlined and stops at the first entry too close (#195); re-profile before quoting its share. (Shares from a sampling profiler at 500 Hz, `perf` being blocked by `perf_event_paranoid` here; read them to one significant figure.) **Before filing or accepting the next micro-optimization, price it against the 4%**: the bar is not "is this redundant work" but "is this worth more than the re-baseline and the verification it forces".
 
 
-## Tunable constants
-
-This document lists every `constexpr` in the codebase that a researcher
-might want to tune. Parameters are organized by heuristic/subsystem.
-File paths are relative to the repository root.
-
-Entries name **symbols, not line numbers**. `bench/check_docs_refs.py` runs as
-the `docs_parameter_references` ctest test and fails the suite when a
-documented constant or file no longer exists — and rejects a `**File**:`
-reference that carries a line number, because those drifted on essentially
-every refactor. Renaming a constant here means updating its entry in the same
-commit.
-
-For the runtime options a user actually sets (the eight
-`mip_heuristic_<name>_effort` budgets, the six
-`mip_heuristic_<name>_patience` gates, `mip_heuristic_presolve_only`,
-`mip_heuristic_skip_submip_chain`, the three rebuild restart options, FJ's
-switches, `mip_heuristic_scylla_cuopt_pump` and upstream's own
-`mip_heuristic_effort`),
-see the closing section of this file
-and `README.md`. **Heuristic selection is those effort options and nothing
-else**: a value at or below zero means the heuristic does not run. For what is and is not reproducible when
-you change these, see `docs/results.md`.
-
----
 
 ## FPR (Fix, Propagate, and Repair)
 
@@ -4704,21 +4691,8 @@ to `0.30` and overloaded as the presolve budget — that overload was split
 out into a presolve-only option, which in turn became the per-heuristic
 options below (four then, six chain entries now).
 
-The custom patch-added options, all registered in `apply_patch.cmake`:
-
-- the effort budgets below: the six chain entries', `fpr_lp`'s and early
-  FJ's (`mip_heuristic_early_fj_effort`);
-- the six `mip_heuristic_<name>_patience` gates documented above;
-- the rebuild restart options: `mip_heuristic_fj_restart`,
-  `mip_heuristic_local_mip_restart`, `mip_heuristic_local_mip_restart_weights`;
-- FJ's switches: `mip_heuristic_fj_personas`, `mip_heuristic_fj_lp_persona`
-  (read by `fpr_lp`), `mip_heuristic_fj_exchange`, `mip_heuristic_fj_gpu`,
-  `mip_heuristic_fj_gpu_grid` (not yet functional);
-- `mip_heuristic_scylla_cuopt_pump`, `mip_heuristic_scylla_pdlp_per_worker`
-  and `mip_heuristic_scylla_objective_cut`;
-- `mip_heuristic_pool_radius`, the solution pool's similarity radius;
-- `mip_heuristic_presolve_only` and `mip_heuristic_skip_submip_chain`.
-
+The custom patch-added options, all registered in `apply_patch.cmake`, are
+listed under [HiGHS options added or touched by the patch](#highs-options-added-or-touched-by-the-patch).
 Every one defaults to what a default run did before it existed, except the
 searched effort and patience defaults and `mip_heuristic_fpr_lp_effort`,
 whose `0` is measured (below). There is no selection option —
