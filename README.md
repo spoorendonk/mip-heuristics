@@ -30,7 +30,7 @@ The heuristics look for a good feasible $x$ early. A run is scored by its primal
 
 ## Method
 
-The heuristics follow their papers; new here is the chain: after HiGHS's presolve and before the root LP, each heuristic runs on parallel workers sharing one solution pool, under one budget unit:
+The heuristics follow their sources, with the departures the Method page lists; new here is the chain: after HiGHS's presolve and before the root LP, each heuristic runs on parallel workers sharing one solution pool, under one budget unit:
 
 1. **FeasibilityJump** (Luteberget and Sartor, 2023): LP-free jump moves on a weighted violation.
 2. **FPR** (Salvagnin, Roberti and Fischetti, 2025): fix, propagate, repair.
