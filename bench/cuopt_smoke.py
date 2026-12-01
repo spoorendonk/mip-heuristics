@@ -36,6 +36,10 @@ against `scylla` and against main.  Main's per-lane counts of FJ's finds
 `s % 16`, one slot per scheduler thread, so a host's `Thread count` caps which
 lanes run.
 
+The long-lived arms (#341) add two slot threads on top of HiGHS's `threads`, so
+a gain is one with those extra threads, not at equal resources.  They need
+`--dev-log` for the finds, GPU steps and join latencies `report` counts.
+
 Smoke only at one seed: a verdict from those runs is a choice of what to measure
 properly, never a default change.  `run_unsolved15.sh` is the measured run (#244).
 """
@@ -52,10 +56,12 @@ import socket
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
+from statistics import median
 
 from analyze_results import (
     SeedPairing,
@@ -70,7 +76,7 @@ from analyze_results import (
     score_integral,
     seed_paired_values,
 )
-from parse_highs_log import SolveResult
+from parse_highs_log import HeuristicSample, SolveResult
 from run_benchmark import existing_log
 
 BENCH = Path(__file__).resolve().parent
@@ -82,6 +88,9 @@ CONFIG = "all"
 # under about a second is not one a 60 s smoke run can tell from noise.
 T_FIRST_SHIFT = 1.0
 
+# The shift of the B&B node ratio, in nodes.
+NODES_SHIFT = 10.0
+
 Results = dict[str, dict[int, dict[str, SolveResult]]]
 
 FJ_GPU = "mip_heuristic_fj_gpu=true"
@@ -90,6 +99,10 @@ FJ_ONLY = ("mip_heuristic_fpr_effort=0", "mip_heuristic_local_mip_effort=0")
 # Scylla ships off; its arms turn it on at one vanilla FJ budget, the unit of
 # every effort option, with the patience gate left at its default (off).
 SCYLLA = ("mip_heuristic_scylla_effort=1.0",)
+# Two slots on top of `threads`: FeasibilityJump and LocalMIP, the first two
+# enabled chain entries, which is the order they are dealt in (#335).
+LONG_LIVED_ON = "mip_heuristic_long_lived=true"
+LONG_LIVED = (LONG_LIVED_ON, "mip_heuristic_long_lived_threads=2")
 
 
 @dataclass(frozen=True)
@@ -137,6 +150,16 @@ ARMS: tuple[Arm, ...] = (
         "scylla_cuopt",
         (*SCYLLA, "mip_heuristic_scylla_cuopt_pump=true"),
         base="scylla",
+        vs_main=True,
+        gpu=True,
+    ),
+    # Long-lived mode (#341): two slots beside B&B, then the same with the
+    # whole-solve GPU race, read against the CPU slots and against main.
+    Arm("long_lived", LONG_LIVED),
+    Arm(
+        "long_lived_gpu",
+        (*LONG_LIVED, FJ_GPU),
+        base="long_lived",
         vs_main=True,
         gpu=True,
     ),
@@ -277,11 +300,13 @@ def run(todo: list[Solve], args: argparse.Namespace, dev_log: bool = False) -> i
     """
     cap = 1.5 * len(todo) * TIME_LIMIT if args.wall_cap is None else args.wall_cap
     # Not for main's lane table: every tree has it, and most runs want no counts.
-    counted = sorted({s.arm.name for s in todo if FJ_GPU in s.arm.options})
+    counted = sorted(
+        {s.arm.name for s in todo if {FJ_GPU, LONG_LIVED_ON} & set(s.arm.options)}
+    )
     if counted and not dev_log:
         print(
             f"Warning: {', '.join(counted)} run without --dev-log, and the tree "
-            "pins that: report will have no GPU-lane counts for them.  For "
+            "pins that: report will have no GPU-lane or long-lived counts for them.  For "
             "counts, stop and use a fresh --output with --dev-log.",
             file=sys.stderr,
         )
@@ -471,7 +496,13 @@ def gpu_lane_rows(
     `[HeurSol]` lines a run counts as one without FJ finds.  Over `seeds`, as
     the table is.
     """
-    gpu_arms = {arm.name for arm in ARMS if FJ_GPU in arm.options}
+    # Not the long-lived arms: their slots and the whole-solve race are numbered
+    # otherwise, and `long_lived_rows` counts them.
+    gpu_arms = {
+        arm.name
+        for arm in ARMS
+        if FJ_GPU in arm.options and LONG_LIVED_ON not in arm.options
+    }
     lines: list[str] = []
     for arm in results:
         if arm not in gpu_arms:
@@ -563,6 +594,77 @@ def fj_lane_rows(results: Results, seeds: list[int], instances: list[str]) -> li
     ]
 
 
+def long_lived_rows(
+    results: Results, seeds: list[int], instances: list[str]
+) -> list[str]:
+    """What long-lived mode did, per long-lived arm, from `[Heur]` and `[HeurSol]`.
+
+    Finds are the accepted offers of the mode's own lines (`phase=longlived`),
+    per heuristic, the GPU race's told apart by `gpu_steps`; incumbents are
+    HiGHS's, by source letter, so B&B's show beside them.  A join is how long a
+    slot outlived its stop, at a restart or at the end.  Nodes are the arm's
+    over main's where both hit the limit: what the extra threads cost B&B.
+    """
+
+    def runs_of(arm: str) -> list[SolveResult]:
+        return [
+            results[arm][seed][instance]
+            for seed in seeds
+            for instance in instances
+            if instance in results[arm].get(seed, {})
+        ]
+
+    def counts(names: list[str]) -> str:
+        tally = Counter(names)
+        return ", ".join(f"{k} {tally[k]}" for k in sorted(tally)) or "none"
+
+    def sources(arm: str) -> str:
+        return counts([inc.source for r in runs_of(arm) for inc in r.incumbents])
+
+    def joins(slots: list[HeuristicSample], reason: str) -> str:
+        ms = [
+            s.join_ms for s in slots if s.join_ms is not None and s.stopped_by == reason
+        ]
+        if not ms:
+            return f"{reason} none"
+        return f"{reason} n={len(ms)} median {median(ms):.1f} max {max(ms):.1f} ms"
+
+    def at_limit(r: SolveResult, _instance: str) -> float | None:
+        return float(r.nodes) if r.solve_time >= 0.95 * TIME_LIMIT else None
+
+    lines: list[str] = []
+    for arm in results:
+        if arm not in {a.name for a in ARMS if LONG_LIVED_ON in a.options}:
+            continue
+        runs = runs_of(arm)
+        slots = [h for r in runs for h in r.heuristic_samples if h.phase == "longlived"]
+        finds: list[str] = []
+        for r in runs:
+            for s in r.heursol_samples:
+                closed = (
+                    None if s.heur_index is None else r.heuristic_samples[s.heur_index]
+                )
+                if s.accepted and closed is not None and closed.phase == "longlived":
+                    finds.append("gpu" if closed.gpu_steps is not None else s.name)
+        nodes = seed_paired_values(
+            results, arm, BASELINE, instances, at_limit, NODES_SHIFT
+        )
+        ratio = (
+            f"{paired(nodes.a, nodes.b, NODES_SHIFT).ratio:.3f} (n={len(nodes.a)})"
+            if len(nodes.a) > 1
+            else "n/a"
+        )
+        lines.append(
+            f"{arm}: {len(runs)} runs; long-lived finds {counts(finds)}; "
+            f"incumbents by source {sources(arm)} (main: {sources(BASELINE)}); "
+            f"GPU steps {sum(h.gpu_steps or 0 for h in slots)}, "
+            f"{sum(h.gpu_context == 'pending' for h in slots)} GPU slots without a "
+            f"context; join at {joins(slots, 'restart')}, {joins(slots, 'end')}; "
+            f"B&B nodes vs main {ratio}"
+        )
+    return lines
+
+
 TABLE_HEADER = (
     "| arm | n | PI ratio | PI median | PI 95% CI | better/tied/worse | "
     "feasible runs (arm vs base) | T1st ratio | T1st median | T1st 95% CI | "
@@ -608,6 +710,12 @@ def report(args: argparse.Namespace) -> int:
     elif gpu_lanes:
         print("\nGPU FJ lanes, from [HeurSol]:\n")
         print("\n".join(gpu_lanes))
+    long_lived = long_lived_rows(results, args.seeds, instances)
+    if long_lived and not dev_log:
+        print("\nNo long-lived counts: the tree ran without --dev-log.")
+    elif long_lived:
+        print("\nLong-lived mode, from [Heur] and [HeurSol]:\n")
+        print("\n".join(long_lived))
     lane_table = fj_lane_rows(results, args.seeds, instances)
     if lane_table and not dev_log:
         print("\nNo FJ lane-table counts: the tree ran without --dev-log.")

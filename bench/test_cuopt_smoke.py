@@ -24,7 +24,7 @@ from cuopt_smoke import (
     t_first,
     tree_dev_log,
 )
-from parse_highs_log import HeurSolSample, Incumbent, SolveResult
+from parse_highs_log import HeuristicSample, HeurSolSample, Incumbent, SolveResult
 
 
 def solved(first: float | None) -> SolveResult:
@@ -372,7 +372,7 @@ def test_a_bad_record_is_an_error_not_a_crash(tmp_path: Path, text: str):
 def test_the_gpu_arms_run_only_when_named():
     default = build_parser().parse_args(["run"]).arms
     assert "fj_only" in default
-    for gpu in ("fj_gpu", "fj_only_gpu", "scylla", "scylla_cuopt"):
+    for gpu in ("fj_gpu", "fj_only_gpu", "scylla", "scylla_cuopt", "long_lived_gpu"):
         assert gpu not in default
 
 
@@ -405,6 +405,87 @@ def test_scylla_cuopt_reads_against_scylla_and_main(monkeypatch):
     rows, notes = report_rows(results, [0], instances, score_by_first_incumbent)
     assert [row.split(" | ")[0] for row in rows][-1] == "| scylla_cuopt"
     assert "scylla_cuopt: no row, its base scylla has no runs" in notes
+
+
+def slot(
+    name: str, reason: str, join_ms: float, gpu_steps: int | None = None
+) -> HeuristicSample:
+    return HeuristicSample(
+        name,
+        "longlived",
+        0.0,
+        1.0,
+        1,
+        1.0,
+        1.0,
+        True,
+        stopped_by=reason,
+        join_ms=join_ms,
+        gpu_steps=gpu_steps,
+    )
+
+
+def test_the_long_lived_arms_pair_as_issue_341_asks():
+    arms = {arm.name: arm for arm in ARMS}
+    assert arms["long_lived"].bases() == (BASELINE,) and not arms["long_lived"].gpu
+    assert arms["long_lived_gpu"].bases() == ("long_lived", BASELINE)
+    assert arms["long_lived_gpu"].gpu
+    assert set(arms["long_lived"].options) < set(arms["long_lived_gpu"].options)
+    # The count of slots is the arm's, since the option's default starts none.
+    assert "mip_heuristic_long_lived_threads=2" in arms["long_lived"].options
+
+
+def test_long_lived_rows_count_the_modes_own_lines(monkeypatch):
+    run_a = solved(1.0)
+    run_a.solve_time, run_a.nodes = TIME_LIMIT, 110
+    chain = HeuristicSample("fj", "presolve", 0.0, 1.0, 1, 1.0, 1.0, True)
+    run_a.heuristic_samples = [
+        chain,
+        slot("fj", "restart", 2.0),
+        slot("local_mip", "end", 8.0),
+        slot("fj", "end", 4.0, gpu_steps=500),
+    ]
+    run_a.heuristic_samples[3].gpu_context = "pending"
+
+    def find(name: str, index: int | None, accepted: bool = True) -> HeurSolSample:
+        return HeurSolSample(name, 1, 0, 0, 1.0, 1.0, accepted, heur_index=index)
+
+    run_a.heursol_samples = [
+        find("fj", 0),  # the chain's
+        find("fj", 1),
+        find("local_mip", 2),
+        find("local_mip", 2, accepted=False),
+        find("fj", 3),  # the GPU race's
+        find("fj", None),  # its line never came
+    ]
+    base = solved(1.0)
+    base.solve_time, base.nodes = TIME_LIMIT, 50
+    short = solved(1.0)  # a solve that ended early has no node count to compare
+    short.solve_time, short.nodes = 1.0, 9999
+    monkeypatch.setattr(cuopt_smoke, "NODES_SHIFT", 0.0)
+    results = {
+        BASELINE: {0: {"a": base, "b": base, "c": short}},
+        "long_lived": {0: {"a": run_a, "b": run_a, "c": short}},
+        "ruin": {0: {"a": run_a}},  # not a long-lived arm
+    }
+    rows = cuopt_smoke.long_lived_rows(results, [0], ["a", "b", "c"])
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.startswith("long_lived: 3 runs; long-lived finds fj 2, gpu 2, ")
+    assert "local_mip 2; " in row
+    assert "GPU steps 1000, 2 GPU slots without a context" in row
+    assert "restart n=2 median 2.0 max 2.0 ms" in row
+    assert "end n=4 median 6.0 max 8.0 ms" in row
+    assert "B&B nodes vs main 2.200 (n=2)" in row
+    assert "incumbents by source J 3 (main: J 3)" in row
+
+
+def test_the_gpu_lane_rows_leave_the_long_lived_arm_out():
+    results = {
+        BASELINE: {0: {"a": solved(1.0)}},
+        "long_lived_gpu": {0: {"a": solved(1.0)}},
+    }
+    assert cuopt_smoke.gpu_lane_rows(results, [0], ["a"]) == []
 
 
 def test_a_core_count_is_positive():
