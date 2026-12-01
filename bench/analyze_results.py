@@ -1121,6 +1121,94 @@ def seed_paired_values(
     return SeedPairing(kept, a, b, differing, unpaired)
 
 
+README_RESULTS_START = "<!-- results:start -->"
+README_RESULTS_END = "<!-- results:end -->"
+# docs/results.md's table: the same, plus the tuning set's row.
+RESULTS_PAGE_START = "<!-- results-full:start -->"
+RESULTS_PAGE_END = "<!-- results-full:end -->"
+
+
+def readme_results_table(runs_csv: str, tuning: str, with_tuning: bool = False) -> str:
+    """README's results table, from a per-run CSV as `--csv` writes it.
+
+    The paired primal integral of the shipped arm (`all`) over `vanilla`, under
+    the formula in effect, with the normal 95% interval that
+    `bench/headline/paired.txt` gives: over every instance both arms ran, over
+    the held-out ones (those not in the tuning set), and, `with_tuning`, over
+    the tuning set.
+    """
+    arms: dict[str, dict[str, float]] = {}
+    with open(runs_csv, newline="") as f:
+        for row in csv.DictReader(f):
+            arms.setdefault(row["config"], {})[row["instance"]] = float(
+                row["primal_integral"]
+            )
+    patched, vanilla = arms["all"], arms["vanilla"]
+    every = sorted(patched.keys() & vanilla.keys())
+    tuned = set(read_instance_list(tuning))
+    sets = [("All", every), ("Held-out", [i for i in every if i not in tuned])]
+    if with_tuning:
+        sets.append(("Tuning", [i for i in every if i in tuned]))
+    lines = [
+        "| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse |",
+        "|---|---|---|---|---|",
+    ]
+    for label, names in sets:
+        st = paired(
+            [patched[i] for i in names], [vanilla[i] for i in names], integral_shift()
+        )
+        lines.append(
+            f"| {label} | {st.n} | {st.ratio:.3f} | "
+            f"[{st.normal_ci_lo:.3f}, {st.normal_ci_hi:.3f}] | "
+            f"{st.better} / {st.tied} / {st.worse} |"
+        )
+    return "\n".join(lines)
+
+
+def check_readme_results(
+    paths: list[str], runs_csv: str, tuning: str, write: bool
+) -> int:
+    """Compare each file's results tables with those `runs_csv` gives; 0 when all equal.
+
+    A file holds README's table between `README_RESULTS_START`/`_END`, the
+    results page's between `RESULTS_PAGE_START`/`_END`, or both.  With
+    `write`, a differing table is rewritten in place.
+    """
+    failed = 0
+    for path in paths:
+        text = Path(path).read_text()
+        found = False
+        for start, end, with_tuning in (
+            (README_RESULTS_START, README_RESULTS_END, False),
+            (RESULTS_PAGE_START, RESULTS_PAGE_END, True),
+        ):
+            head, sep, rest = text.partition(start)
+            current, sep2, tail = rest.partition(end)
+            if not sep:
+                continue
+            found = True
+            if not sep2:
+                print(f"{path}: {start} without {end}")
+                failed = 1
+                continue
+            current = current.strip("\n")
+            table = readme_results_table(runs_csv, tuning, with_tuning)
+            if table == current:
+                print(f"{path}: the results table matches {runs_csv}")
+            elif write:
+                text = f"{head}{start}\n{table}\n{end}{tail}"
+                Path(path).write_text(text)
+                print(f"{path}: results table rewritten from {runs_csv}")
+            else:
+                print(f"{path}: the results table differs from {runs_csv}:")
+                print(f"--- {path}\n{current}\n+++ computed\n{table}")
+                failed = 1
+        if not found:
+            print(f"{path}: no results table markers")
+            failed = 1
+    return failed
+
+
 def print_paired(
     agg_results: dict[str, dict[str, SolveResult]],
     configs: list[str],
@@ -2321,7 +2409,33 @@ def latex_ablation_table(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Analyze HiGHS benchmark results")
     parser.add_argument(
-        "results_dir", help="Directory with config subdirectories of log files"
+        "results_dir",
+        nargs="?",
+        help="Directory with config subdirectories of log files (not with --check)",
+    )
+    parser.add_argument(
+        "--check",
+        nargs="+",
+        metavar="FILE",
+        help=(
+            "Check the results tables in FILEs (README.md between "
+            f"{README_RESULTS_START} and {README_RESULTS_END}, docs/results.md "
+            f"between {RESULTS_PAGE_START} and {RESULTS_PAGE_END}) against "
+            "--runs-csv and exit; with --write, rewrite them. Needs no results tree."
+        ),
+    )
+    parser.add_argument(
+        "--runs-csv",
+        default="bench/headline/runs.csv",
+        help="Per-run CSV (--csv's format) for --check (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--tuning",
+        default="bench/instances_tuning.txt",
+        help="Tuning set; --check's held-out row is its complement (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--write", action="store_true", help="With --check: rewrite the table in place"
     )
     parser.add_argument(
         "--configs",
@@ -2515,6 +2629,12 @@ def main() -> None:
     )
     args = parser.parse_args()
     set_formula(args.formula)
+    if args.check:
+        sys.exit(
+            check_readme_results(args.check, args.runs_csv, args.tuning, args.write)
+        )
+    if args.results_dir is None:
+        parser.error("results_dir is required unless --check is given")
 
     # Parse NAME=DIR config overrides so ablation anchors can be loaded from a
     # different results directory than the positional results_dir.

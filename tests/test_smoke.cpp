@@ -298,7 +298,7 @@ TEST_CASE("Options: pool_radius is off by default and reaches the chain's pool",
 // solve warns once (a bench-contract warning, `CONFIG_IGNORED_WARNINGS`)
 // and FJ still runs on the CPU.  Not a byte comparison against an
 // option-off run: FJ's workers race into one pool, so two multi-worker
-// runs differ (docs/results.md).  A row without FJ does not warn.
+// runs differ (dev/benchmarking.md).  A row without FJ does not warn.
 // A GPU build races instead (#283), without the warning.
 namespace {
 constexpr const char* kBenchWarningCpuOnly = "FeasibilityJump runs on the CPU only";

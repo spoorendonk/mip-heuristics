@@ -118,7 +118,7 @@ The `docs` workflow (`.github/workflows/docs.yml`) builds and deploys the site t
 
 The ctest test `python_package` (label `python`) is the smoke test: `python/tests/run_package_smoke.py` makes a clean venv under the build directory, `pip install`s the source tree into it, which fetches, patches and builds HiGHS a second time, and runs `python/tests/test_python_package.py` there. It adds a HiGHS build to the gate, holding 4 of ctest's slots and capping its build at 4 jobs (`CMAKE_BUILD_PARALLEL_LEVEL`) so it does not starve the timing-sensitive tests beside it; `ctest -LE 'lint|python'` leaves it out of a fast loop. Configure skips it with a warning when the Python it would use has no `venv`/`ensurepip`. The wheel carries HiGHS's `LICENSE.txt` (as `HIGHS_LICENSE.txt`) and `THIRD_PARTY_NOTICES.md` beside this repository's licence, since `_core` contains HiGHS.
 
-The command line has its own smoke test, the ctest test `cli_smoke` (`cmake/cli_smoke.cmake`, run with `cmake -P`, so no Python is needed). It runs the build's `highs` (upstream's `highs-bin`) on `egout` as README *Quick Start* does: bare, which must print the patch's line third in the log header; with an options file asking only for the `[Heur]` trace, which must show FJ, FPR and LocalMIP running in presolve; and with README's own options file (FJ and LocalMIP off) plus the trace, which must show FPR alone. Every run must solve to optimality. A tree with no `highs-bin` (`MIP_HEURISTICS_PYTHON` on, which sets upstream's `HIPO_PYTHON`, or `BUILD_CXX_EXE` off) does not register it, and configure warns. The wheel ships no `highs` executable, so a pip user has the Python API but not this command.
+The command line has its own smoke test, the ctest test `cli_smoke` (`cmake/cli_smoke.cmake`, run with `cmake -P`, so no Python is needed). It runs the build's `highs` (upstream's `highs-bin`) on `egout` as the README's Usage does: bare, which must print the patch's line third in the log header; with an options file asking only for the `[Heur]` trace, which must show FJ, FPR and LocalMIP running in presolve; and with README's own options file (FJ and LocalMIP off) plus the trace, which must show FPR alone. Every run must solve to optimality. A tree with no `highs-bin` (`MIP_HEURISTICS_PYTHON` on, which sets upstream's `HIPO_PYTHON`, or `BUILD_CXX_EXE` off) does not register it, and configure warns. The wheel ships no `highs` executable, so a pip user has the Python API but not this command.
 
 
 ## GPU build
@@ -142,3 +142,63 @@ The same flag builds the GPU feasibility jump's device code (#210): the `mip_heu
 
 That suite tidies the `[gpu]` cases, which a CPU tree compiles out.
 
+## Build Options
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-DCMAKE_BUILD_TYPE=Release` | — | Optimized build. The heuristics are unusable at `-O0`. |
+| `-DMIP_HEURISTICS_REQUIRE_LINT=ON` | `OFF` | Turn a missing or wrong-major-version clang tool into a **configure failure** instead of a warning. CI sets it; so should you — the default failure mode is a gate that silently checks nothing. |
+| `-DMIP_HEURISTICS_INSTRUMENT=OFF` | follows `MIP_HEURISTICS_BUILD_TESTS` | Compile out the LocalMIP warm-start and deadline-poll counters. They are read by five tests, so on a fresh cache they are on wherever the tests are built and off as a subproject; turn them off at top level only when measuring their overhead in a production build. |
+| `-DMIP_HEURISTICS_BUILD_TESTS=ON` | top-level only | Build and register the Catch2 suite, the bench and docs checks and the lint gates. On when this is the top-level project, off as a subproject. |
+| `-DMIP_HEURISTICS_INSTALL_GIT_HOOKS=OFF` | top-level only | Leave this checkout's `core.hooksPath` alone. On when this is the top-level project, off as a subproject. |
+| `-DMIP_HEURISTICS_CUDA=ON` | `OFF` | Build the GPU tree: HiGHS's cuPDLP GPU backend, which Scylla's PDLP uses, and the GPU FeasibilityJump that `mip_heuristic_fj_gpu` races. Requires `CUDA_HOME` exported; **fails the configure** rather than falling back to CPU. See [GPU build](#gpu-build). |
+| `-DMIP_HEURISTICS_CUDA_ARCHITECTURES=<list>` | `native` | The GPU FJ device code's targets, in a `MIP_HEURISTICS_CUDA` build: `native` is the building machine's GPU; pass a list such as `86` to build for another. HiGHS's cuPDLP sets its own. |
+| `-DMIP_HEURISTICS_EXTRA_HIGHS_PATCHES=<a.cmake;b.cmake>` | empty | A parent project's own HiGHS patch scripts (absolute paths), run in list order after the built-in patch in the same fetch patch step, each as `cmake -DSOURCE_DIR=<HiGHS tree> -DPATCH_SCRIPT_SHA=<its SHA-256> -P <script>`. See [As a subproject](#as-a-subproject). |
+
+## As a subproject
+
+A parent project can pull this in with `FetchContent` (or `add_subdirectory`) and link the patched HiGHS library:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(mip_heuristics
+    GIT_REPOSITORY https://github.com/spoorendonk/mip-heuristics.git
+    GIT_TAG        <commit>)
+FetchContent_MakeAvailable(mip_heuristics)
+
+target_link_libraries(my_solver PRIVATE highs)
+```
+
+`highs` (alias `highs::highs`) is the consumer-facing target: HiGHS v1.16.0 with the patch applied and the heuristics' objects compiled into it — both the core and the HiGHS adapter — built static. Installed, it links on its own: `pkg-config --libs highs` or a plain `-lhighs` needs nothing else of ours. Its interface carries HiGHS's include directories, so `#include "Highs.h"` works as is. As a subproject this project registers nothing of its own: no tests, bench or lint checks in the parent's ctest, no `lint` target, the fetched checkout's git hooks config left alone, and the instrumentation counters compiled out. HiGHS's own extra targets still come along as upstream defines them (`highs-bin`, the `highs_extras` library, CPack and install rules). `BUILD_TESTING`, `BUILD_SHARED_LIBS` and the other HiGHS switches are set only in this project's scope, so the parent's own values stand.
+
+`mip_heuristics_core` is the heuristics without the solver: FJ, LocalMIP and FPR's search, the solution pool and the runner scaffold, which need no `HighsMipSolver`. Link it to run those workers on your own threads, on a model you own (for example one read with `Highs::readModel`): `make_problem(const HighsLp&, ProblemStorage&, feastol, epsilon)` in `heuristic_context.h` builds the view they search, or says why it cannot (a malformed model, one infeasible on its face, or a semi-continuous or semi-integer column), rounding integer bounds inward on the way, and a `SolutionSink` subclass receives what they find. To keep one FJ or LocalMIP worker running on a thread you own until you stop it, call `fj::run_until_stopped` or `local_mip::run_until_stopped` with a stop flag in the `ExecutionContext`, a budget from `make_until_stopped_budget`, and an optional `RestartSource` that a stalled worker restarts from before the sink's own pool (contract in `heuristic_context.h`); for FJ, setting the budget's `fj_stall_ends_run` instead ends the run once FJ makes no progress on violations or objective for the worker's patience, one run as in SCIP's feasjump but with HiGHS's own FJ stall rule (any new fewest violated rows restarts it), read at FJ's 500000-effort callback, so no run stalls before 500000 effort units in; for LocalMIP, `local_mip_stall_ends_run` does the same with SCIP localsearch's rule, ending the run once LocalMIP has neither moved the incumbent nor cut its violated rows by 10% for the worker's patience (once a worker is feasible, only the objective counts). The view is always in minimisation form, so for a maximisation model every objective reported is the negated original, offset included. Linking it also links `highs`. Installed (`cmake --install`), it is `highs::mip_heuristics_core` beside `highs::highs` in HiGHS's own `find_package(highs)` package, with its headers under `include/mip_heuristics` (outside CMake, add that directory to the include path and link `-lhighs`, which carries the same objects).
+
+A parent that needs HiGHS changes of its own layers them with `MIP_HEURISTICS_EXTRA_HIGHS_PATCHES`, a list of absolute paths to `.cmake` scripts. They run in list order after this project's patch, inside the same FetchContent patch step, each invoked as `cmake -DSOURCE_DIR=<HiGHS source tree> -DPATCH_SCRIPT_SHA=<its SHA-256> -P <script>`; a failing script fails the configure, and empty list elements are skipped. Each script's SHA-256 is part of the stamped patch command, so editing one re-runs the whole patch step (ours first, then the list). Each script owns its own idempotency and version guard, as `third_party/highs_patch/apply_patch.cmake` does: the step re-runs on an already patched tree. Only the listed file is hashed, not files it includes. Removing or reordering a script does not undo what it already did to the tree; that takes a clean rebuild (delete the build directory). Unset, the patch command is exactly the built-in one. Patching the fetched tree any other way, from outside the patch step, races FetchContent's patch stamp.
+
+Set any of the options above in the parent before `FetchContent_MakeAvailable`. `set(MIP_HEURISTICS_BUILD_TESTS ON)` builds the suite and, on a fresh cache, defaults the counters on, since the tests read them; in an existing build tree also set `MIP_HEURISTICS_INSTRUMENT=ON`, or those tests skip. ctest only picks the tests up if the parent itself enables testing, with `include(CTest)` or `enable_testing()`.
+
+## Tests
+
+```bash
+# Once per checkout — pyproject.toml's dev group into `.venv`, whose `bin`
+# is the exact path the lint gates search.
+uv sync
+
+ctest --test-dir build --output-on-failure -j$(nproc)                     # everything
+ctest --test-dir build -LE 'lint|python' --output-on-failure              # fast loop
+ctest --test-dir build -R "execution-mode: flugpl objective" --output-on-failure
+./build/mip_heuristics_tests "[mode-matrix]"                              # Catch2 tag
+```
+
+Catch2 v3. Characterization tests verify known-optimal objectives against MIPLIB instances bundled with HiGHS.
+
+The benchmark harness has its own Python suite, registered in ctest as `bench_python_tests` and runnable directly:
+
+```bash
+.venv/bin/python -m pytest bench
+.venv/bin/ruff check bench cmake
+```
+
+`clang-format` and `clang-tidy` run over `src/` and `tests/` as ctest tests labelled `lint`, adding roughly 30 s to a full run — hence `ctest -LE 'lint|python'` while iterating (`python` is the package's smoke test, a second HiGHS build). Without the venv above they are **not registered at all** and `ctest` reports green having linted nothing, which is what `-DMIP_HEURISTICS_REQUIRE_LINT=ON` exists to prevent. The versions above are part of the contract: clang-format's output changes between major releases, so a different major fails the gate.
+
+Git hooks live in `.githooks/`, installed by [wcp](https://github.com/spoorendonk/wcp) (Conventional Commits on `commit-msg`; a clang-format and ruff check on `pre-commit`; linear history, a review receipt, then a clean build and the full suite in a fresh worktree on `pre-push`). `cmake -B build` points `core.hooksPath` at them when this is the top-level project; by hand it is `git config core.hooksPath .githooks`.

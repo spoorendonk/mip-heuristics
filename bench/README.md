@@ -37,7 +37,7 @@ logs with a `REGENERATE.sh` that re-derives every table and diffs it — so
 | `analyze_ablation_c.py` | `fpr_lp`'s two readings: `capability` (dispatches, setup bails, accepted yields, and which of three verdicts) and `contribution` (the paired log-ratio, partitioned by the capability run's labels, with the never-fired instances as a null control) |
 | `check_vanilla_equivalence.py` | proves the patch does not perturb HiGHS: every heuristic's effort zeroed plus FeasibilityJump disabled, against a separately built unpatched binary with FeasibilityJump disabled |
 | `make_archive.py` | the release archive, with derived provenance |
-| `check_docs_refs.py` | fails the suite if `docs/options.md` names a constant that no longer exists |
+| `check_docs_refs.py` | fails the suite if `dev/options.md` names a constant that no longer exists |
 
 ## The calibration chain
 
@@ -81,7 +81,7 @@ file in it from a results tree.
 gitignored and runs to several GB. Every number in those four READMEs is
 readable without them, and regenerable from them. The runs are 16-worker and
 non-deterministic by design, so a re-run reproduces the *result*, never the
-logs; `docs/results.md` states that contract and the stage-by-stage
+logs; `dev/benchmarking.md` states that contract and the stage-by-stage
 recipe.
 
 `make_archive.py` packages a results tree with its provenance and a
@@ -178,12 +178,12 @@ The oracle is **additive**: it gets its own row and moves no existing one. It is
 
 This is unrelated to the *virtual best* inside the same script, which is reference-objective handling — when an observed primal beats the published `.solu` value, that observed value becomes the reference so a config is not punished for finding something better.
 
-**Reference objectives.** Under the default `--formula mipfeas` the reference is the benchmark's own z*, `bench/mipfeas_optimal_objective.csv` (its `optimal_objective.csv`, copied verbatim from the September 2026 results archive linked from the GAMS blog post; `docs/results.md` has the hash), whatever the arms found, so a score is the one the benchmark's script would give the same run. Under `--formula campaign` it is the virtual best above, seeded from `bench/miplib2017-v36.solu` (upstream MIPLIB 2017, retrieved 2026-08-20). Under either, an instance the `.solu` file marks `=inf=` or `=unbd=` has no finite objective to measure a gap against, so the script excludes it from every table and says so, rather than folding a self-referential gap into a 233-instance SGM.
+**Reference objectives.** Under the default `--formula mipfeas` the reference is the benchmark's own z*, `bench/mipfeas_optimal_objective.csv` (its `optimal_objective.csv`, copied verbatim from the September 2026 results archive linked from the GAMS blog post; `dev/benchmarking.md` has the hash), whatever the arms found, so a score is the one the benchmark's script would give the same run. Under `--formula campaign` it is the virtual best above, seeded from `bench/miplib2017-v36.solu` (upstream MIPLIB 2017, retrieved 2026-08-20). Under either, an instance the `.solu` file marks `=inf=` or `=unbd=` has no finite objective to measure a gap against, so the script excludes it from every table and says so, rather than folding a self-referential gap into a 233-instance SGM.
 
 **The ablation write-ups were read under the campaign formula.** `bench/ablation_effort/`, `bench/ablation_search/` and `bench/ablation_fprlp/` record numbers in gap-seconds with no incumbent scored 1; to reproduce them, pass `--formula campaign` (`compare_finalists.sh` forwards its arguments). `bench/headline/` is under the published formula, which is what the paper reports.
 
 ## Reader-facing docs
 
-`docs/results.md` (what is reproducible, and the exact protocols),
-`docs/options.md` (every tunable, and where its default came from),
+`dev/benchmarking.md` (what is reproducible, and the exact protocols),
+`dev/options.md` (every tunable, and where its default came from),
 `docs/README.md` (the source papers), `README.md` (build, test, lint).

@@ -27,9 +27,11 @@ ctest --test-dir build -LE 'lint|python' --output-on-failure                # fa
 ctest --test-dir build -R 'cli_smoke|python_package'                        # the CLI and Python paths
 uv venv build/py && uv pip install -p build/py . && build/py/bin/python -c "from mip_heuristics import Highs"  # package (builds HiGHS)
 uv run --only-group docs sphinx-build -W -b html docs build/docs/html       # the docs site (doxygen on PATH)
+.venv/bin/python bench/options_doc.py --dump build/options_dump --doc docs/options.md --patch third_party/highs_patch/apply_patch.cmake --write  # regenerate the options page
+.venv/bin/python bench/analyze_results.py --check README.md docs/results.md --write  # regenerate the results tables
 ```
 
-Results live in `bench/headline/` (the release's paired tables), scored by `bench/analyze_results.py`; `docs/results.md` describes them. To use the solver rather than work on it, read `docs/quickref.md`.
+Results live in `bench/headline/` (`runs.csv`, the release's per-run scores, and the paired tables); `ctest -R 'results_tables|bench_smoke'` checks the README's table against them and runs the harness on two instances. `dev/benchmarking.md` is the protocol. To use the solver rather than work on it, read `docs/quickref.md`.
 
 # CLAUDE.md
 
@@ -45,7 +47,7 @@ Be terse. No preamble. No filler.
 
 ## Code Navigation
 
-Prefer narrow queries over full-file reads: **LSP** for symbol questions (`goToDefinition`, `hover`, `documentSymbol`, `workspaceSymbol`), **Grep** with `-n` and a small `head_limit`, then **Read** with `offset`/`limit` around the hit. What matters is bounding output, not which binary produces it. clangd setup: `docs/development.md`.
+Prefer narrow queries over full-file reads: **LSP** for symbol questions (`goToDefinition`, `hover`, `documentSymbol`, `workspaceSymbol`), **Grep** with `-n` and a small `head_limit`, then **Read** with `offset`/`limit` around the hit. What matters is bounding output, not which binary produces it. clangd setup: `dev/development.md`.
 
 ## C++
 
@@ -72,14 +74,14 @@ When a complexity warning fires, don't extract methods mechanically. Ask what th
 ## CMake
 
 - `set(CMAKE_EXPORT_COMPILE_COMMANDS ON)` for clang-tidy; FetchContent for dependencies; a single root `CMakeLists.txt`.
-- **Consumable as a subproject.** `highs` and `mip_heuristics_core` are the consumer-facing targets and go **above** the early `return()` behind `MIP_HEURISTICS_BUILD_TESTS`; anything development-only goes below it. Set HiGHS's switches as normal variables, never `CACHE FORCE`. A parent's HiGHS patches go through `MIP_HEURISTICS_EXTRA_HIGHS_PATCHES`, and empty must leave the patch command byte-identical. Details: `docs/development.md`.
-- `-Werror=unused-result` and `-Werror=switch` go on every library and test target of ours and stay off HiGHS's (why: `docs/options.md`, Patience: absolute, and read off incumbent improvements; `docs/method.md`, `fpr_lp`).
+- **Consumable as a subproject.** `highs` and `mip_heuristics_core` are the consumer-facing targets and go **above** the early `return()` behind `MIP_HEURISTICS_BUILD_TESTS`; anything development-only goes below it. Set HiGHS's switches as normal variables, never `CACHE FORCE`. A parent's HiGHS patches go through `MIP_HEURISTICS_EXTRA_HIGHS_PATCHES`, and empty must leave the patch command byte-identical. Details: `dev/development.md`.
+- `-Werror=unused-result` and `-Werror=switch` go on every library and test target of ours and stay off HiGHS's (why: `dev/options.md`, Patience: absolute, and read off incumbent improvements; `dev/internals.md`, `fpr_lp`).
 
 ## Testing (Catch2 v3)
 
 - `TEST_CASE("name", "[tag]")` in `tests/`, not GoogleTest. Instances come from HiGHS's own `check/instances/` (`instances_dir()`).
 - Keep `ctest --progress` and `CMAKE_INSTALL_MESSAGE=LAZY`.
-- **A test that flakes under `ctest -j$(nproc)`**: (1) take the clock out of the fixture; (2) assert the mechanism (a one-sided effort bound needs nothing); (3) only then tag it `[serial]`, a reserved tag with its own `catch_discover_tests` call and `RUN_SERIAL`, the two specs partitioning the suite exactly. A *differential* effort bound (`effort(T) < effort(5T)`) is two-sided, so it is a (3) case; record and assert the fact it infers instead (`[Heur] stopped_by=`). **Never widen a constant** to stop a flake. Details: `docs/development.md`.
+- **A test that flakes under `ctest -j$(nproc)`**: (1) take the clock out of the fixture; (2) assert the mechanism (a one-sided effort bound needs nothing); (3) only then tag it `[serial]`, a reserved tag with its own `catch_discover_tests` call and `RUN_SERIAL`, the two specs partitioning the suite exactly. A *differential* effort bound (`effort(T) < effort(5T)`) is two-sided, so it is a (3) case; record and assert the fact it infers instead (`[Heur] stopped_by=`). **Never widen a constant** to stop a flake. Details: `dev/development.md`.
 
 ## Development Workflow
 
@@ -93,13 +95,13 @@ Nothing formats on save or at commit: `pre-commit` (wcp's) only **checks** (clan
 .venv/bin/clang-format -i <files>
 ```
 
-A push is a clean build and the full suite in a fresh worktree under `~/.cache/local-ci`; on a shared machine take the lock and cap it (`xk lock -- git push ...`, `git config hooks.localCiCpus 0-3`; xk is Linux-only). A new Claude Code hook reads its input from the hook JSON on stdin, never `$CLAUDE_FILE_PATH`. Keep path-valued defines off target-wide compile definitions, or ccache misses across worktrees. Details: `docs/development.md`.
+A push is a clean build and the full suite in a fresh worktree under `~/.cache/local-ci`; on a shared machine take the lock and cap it (`xk lock -- git push ...`, `git config hooks.localCiCpus 0-3`; xk is Linux-only). A new Claude Code hook reads its input from the hook JSON on stdin, never `$CLAUDE_FILE_PATH`. Keep path-valued defines off target-wide compile definitions, or ccache misses across worktrees. Details: `dev/development.md`.
 
 ## Git Workflow
 
 Trunk-based, linear history on main. Commit directly to main and push when local gates pass.
 
-**Local gates decide landing**; GitHub Actions is a weekly check-up nothing waits on (`docs/development.md`).
+**Local gates decide landing**; GitHub Actions is a weekly check-up nothing waits on (`dev/development.md`).
 
 Feature branches are optional for larger changes: always branch from main (`git checkout main && git pull` first), never from another feature branch, keep them short-lived, and rebase or squash merge — no merge commits on main.
 
@@ -231,13 +233,13 @@ do not matter; staged and unstaged changes to tracked files do.
 
 ## Working Rules
 
-- **CLAUDE.md discipline.** When Claude gets something wrong, fix CLAUDE.md in the same commit. It's a living document — update it whenever better instructions would have prevented the mistake. Keep it **forward-looking**: rules and current behaviour, not a change log. Post-mortem detail, measurements of a past run, and "it used to be X" belong in the issue that owns them. Keep it under ~25 KB, since every session loads it whole: a mechanism's detail goes in the `docs/*.md` the Architecture map links, with only the rule here.
+- **CLAUDE.md discipline.** When Claude gets something wrong, fix CLAUDE.md in the same commit. It's a living document — update it whenever better instructions would have prevented the mistake. Keep it **forward-looking**: rules and current behaviour, not a change log. Post-mortem detail, measurements of a past run, and "it used to be X" belong in the issue that owns them. Keep it under ~25 KB, since every session loads it whole: a mechanism's detail goes in the `dev/*.md` the Architecture map links, with only the rule here.
 - **Follow the agreed plan.** If a plan should change, stop and discuss — don't silently diverge. Same outside a written plan: if the current approach isn't working, say so rather than quietly switching strategies. Implement everything specified; no TODO placeholders or stubs unless asked.
-- **Match references exactly.** Implementing from papers, pseudocode, or open source: no early exits, iteration limits, size caps, or "optimization" shortcuts that change behaviour. Introduce heuristic approximations only when asked. Implement the edge cases rather than simplifying them away. When in doubt, be faithful and let tests verify. Where the reference is genuinely ambiguous, take a reading, implement it, and record the ambiguity in a comment beside the code (and in `docs/options.md` if it is a parameter) — the deviations recorded in `docs/method.md` are all of this shape.
+- **Match references exactly.** Implementing from papers, pseudocode, or open source: no early exits, iteration limits, size caps, or "optimization" shortcuts that change behaviour. Introduce heuristic approximations only when asked. Implement the edge cases rather than simplifying them away. When in doubt, be faithful and let tests verify. Where the reference is genuinely ambiguous, take a reading, implement it, and record the ambiguity in a comment beside the code (and in `dev/options.md` if it is a parameter) — the deviations recorded in `dev/internals.md` are all of this shape.
 - **Don't invent APIs.** Verify functions, flags, and methods exist before using them.
 - **Don't ignore type errors.** If clang-tidy or ruff flags something, fix the root cause — don't suppress.
 - **Don't use deprecated patterns.** Check current docs, not training data.
-- **Performance matters.** Most of this is solvers: profile before micro-optimizing, but don't sacrifice perf for "clean code". Price any micro-optimization against the 4% anchor in `docs/options.md`.
+- **Performance matters.** Most of this is solvers: profile before micro-optimizing, but don't sacrifice perf for "clean code". Price any micro-optimization against the 4% anchor in `dev/options.md`.
 
 ## Code Hygiene Bar
 
@@ -259,22 +261,25 @@ Every change is held to this list; it is not a one-off checklist.
 
 Custom MIP (Mixed-Integer Programming) heuristics integrated into the HiGHS solver via a patched fork. The heuristics run during HiGHS's presolve phase and are compiled as object files linked directly into the `highs` library target.
 
-**Reader-facing docs**, kept in sync with this file — update both when the behaviour they describe moves:
-- `README.md` — positioning, the heuristic table and how each one is enabled, recorded benchmark results, build options.
+**Reader-facing docs** (the site, `docs/`), kept in sync with this file — update both when the behaviour they describe moves:
+- `README.md` — the landing page: problem, method, the results table, usage, citing. ~150 lines.
+- `docs/quickref.md` — the user's entry points, output lines and silent mistakes, as code blocks and one-line notes.
+- `docs/options.md` — a short intro and the patch's options as the solver writes them. **Generated and checked** (`options_doc`, `bench/options_doc.py`): after changing an option's description or default, rerun its command with `--write`. The descriptions live in `_patch_options` in `apply_patch.cmake` and read as finished text too.
+- `docs/results.md` — setup, known issues, the table, the reproduce commands. Its table and README's are **generated and checked** (`results_tables`, `bench/analyze_results.py --check`) from `bench/headline/runs.csv`.
+- `docs/method.md` — short math and `text` pseudocode per heuristic, and the feature table.
 - `CHANGELOG.md` — notable option and behaviour changes, under `## Unreleased` until a release, grouped by `### Added` / `### Changed` / `### Removed`. **An entry is due in the commit that adds or removes a `mip_heuristic_*` option, changes an option's default, or changes what a default run does**; it links the issues and says what a default run now does. Measurements stay in the issues.
-- `docs/quickref.md` — the user's entry points, output lines and silent mistakes.
-- `docs/results.md` — the benchmark, what is reproducible and what is not, and the exact `mipfeas` reproduction protocol.
-- `docs/options.md` — the options and every tunable `constexpr`. **Verified by ctest** (`docs_parameter_references`, via `bench/check_docs_refs.py`): renaming a documented constant fails the suite. Entries name symbols, **never line numbers** — line numbers drift on essentially every refactor. Don't reintroduce them.
 
-**Every page under `docs/` and the README read as finished at the commit:** no issue or PR numbers, no commit hashes (release tags only), no development status. History goes to `CHANGELOG.md` and the issues. The README never mentions agents or LLMs.
+**Every page under `docs/` and the README read as finished at the commit, and stay short** (bullets, tables and near one-liners; each fact once): no issue or PR numbers, no commit hashes (release tags only), no development status. Every code fence names its language. History goes to `CHANGELOG.md` and the issues; contributor detail to `dev/`. The README never mentions agents or LLMs. The gate skips `docs_build` on a host without doxygen: build the site by hand (Quick reference) before landing a docs change.
+
+**Contributor docs** (`dev/`, off the site): `dev/options.md` — every tunable `constexpr`, **verified by ctest** (`docs_parameter_references`, via `bench/check_docs_refs.py`): renaming a documented constant fails the suite. Entries name symbols, **never line numbers** — line numbers drift on essentially every refactor. Don't reintroduce them. The others are in the Architecture map.
 
 ## Lint gates
 
-The lint gates (`clang_format`, `clang_tidy`, label `lint`) are ctest tests over `src/` and `tests/`; set `MIP_HEURISTICS_REQUIRE_LINT=ON`, since the default failure mode is silent. **Never work around a tidy finding by widening `cmake/clang_tidy_gate.py`'s filter.** ccache, `GIT_SHALLOW` and why the hash checks must not be tightened: `docs/development.md`.
+The lint gates (`clang_format`, `clang_tidy`, label `lint`) are ctest tests over `src/` and `tests/`; set `MIP_HEURISTICS_REQUIRE_LINT=ON`, since the default failure mode is silent. **Never work around a tidy finding by widening `cmake/clang_tidy_gate.py`'s filter.** ccache, `GIT_SHALLOW` and why the hash checks must not be tightened: `dev/development.md`.
 
 ## Build & Test
 
-**`.githooks/pre-push` runs these three fenced blocks by tag** (`clean`, `build`, `test`) as the local CI, after the linear-history and review-receipt checks, in a fresh worktree at the tip being pushed, and skips them for a documentation-only push (README.md and every file under `docs/` count as code: ctest's `docs_build` builds the site from them, and the hook carries that one project edit) — so they are the single definition of a full local run; keep them executable as written and keep the tags. The hook unsets `GIT_DIR` / `GIT_WORK_TREE` around them, which CMake's nested `git clone` inside FetchContent needs: with `GIT_DIR=.git` exported it treats that as the repository it is cloning into and fails checking out the HiGHS tag. The `test` block is the whole suite, lint gates included, rather than wcp's per-source `clang_tidy:<path>` scheme: `clang_tidy` is one gate (`cmake/clang_tidy_gate.py`), so the push re-tidies everything every time.
+**`.githooks/pre-push` runs these three fenced blocks by tag** (`clean`, `build`, `test`) as the local CI, after the linear-history and review-receipt checks, in a fresh worktree at the tip being pushed, and skips them for a documentation-only push (README.md, `dev/options.md` and every file under `docs/` count as code: ctest's `docs_build`, `options_doc`, `results_tables` and `docs_parameter_references` read them, and the hook carries that one project edit) — so they are the single definition of a full local run; keep them executable as written and keep the tags. The hook unsets `GIT_DIR` / `GIT_WORK_TREE` around them, which CMake's nested `git clone` inside FetchContent needs: with `GIT_DIR=.git` exported it treats that as the repository it is cloning into and fails checking out the HiGHS tag. The `test` block is the whole suite, lint gates included, rather than wcp's per-source `clang_tidy:<path>` scheme: `clang_tidy` is one gate (`cmake/clang_tidy_gate.py`), so the push re-tidies everything every time.
 
 ```clean
 rm -rf build
@@ -288,7 +293,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DMIP_HEURISTICS_REQUIRE_LINT=ON && cm
 ctest --test-dir build --output-on-failure -j"$(nproc)"
 ```
 
-GPU build (`-DMIP_HEURISTICS_CUDA=ON`, requires `CUDA_HOME`, fails rather than falling back to CPU, separate tree): `docs/development.md`. **A commit touching `src/gpu/`, a `.cu`/`.cuh` file or the CUDA CMake runs the GPU tree's suite before review** (pre-push is CPU-only; command there) and says so in its body.
+GPU build (`-DMIP_HEURISTICS_CUDA=ON`, requires `CUDA_HOME`, fails rather than falling back to CPU, separate tree): `dev/development.md`. **A commit touching `src/gpu/`, a `.cu`/`.cuh` file or the CUDA CMake runs the GPU tree's suite before review** (pre-push is CPU-only; command there) and says so in its body.
 
 ## Architecture map
 
@@ -305,10 +310,10 @@ Rules no change may break: workers read `problem.incumbent`, never `mipdata->inc
 
 | Doc | Covers |
 |---|---|
-| `docs/method.md` | integration model and core boundary; bumping the HiGHS tag (silently rejected option names); `fpr`, `fpr_lp`, `fj`, `local_mip`, `scylla`, `ruin_repair`, `recombine`; dispatch and its threading rules; `contested_pdlp`; shared utilities |
-| `docs/options.md` | the patch's HiGHS options and their defaults; patience; the wall-clock deadline; `[Sequential]` / `[Heur]` / `[HeurSol]`; the ~4% anchor a micro-optimization is priced against; every tunable `constexpr` (checked by ctest) |
-| `docs/results.md` | `mipfeas`, the vanilla baseline, killed runs, configs, tuning subsets, the oracle, the release archive; reproducibility |
-| `docs/development.md` | the long form of the CMake, testing, workflow and build rules; the documentation site; the GPU build |
+| `dev/internals.md` | integration model and core boundary; bumping the HiGHS tag (silently rejected option names); `fpr`, `fpr_lp`, `fj`, `local_mip`, `scylla`, `ruin_repair`, `recombine`; dispatch and its threading rules; `contested_pdlp`; shared utilities |
+| `dev/options.md` | the patch's HiGHS options and their defaults; patience; the wall-clock deadline; `[Sequential]` / `[Heur]` / `[HeurSol]`; the ~4% anchor a micro-optimization is priced against; every tunable `constexpr` (checked by ctest) |
+| `dev/benchmarking.md` | `mipfeas`, the vanilla baseline, killed runs, configs, tuning subsets, the oracle, the release archive; reproducibility |
+| `dev/development.md` | the long form of the CMake, testing, workflow and build rules; the documentation site; the GPU build |
 
 ## Testing
 
@@ -316,4 +321,4 @@ Catch2 v3. Tests use `.mps` instances from HiGHS's own `check/instances/` direct
 
 ## Benchmarking
 
-`bench/run_benchmark.py` runs instances and `bench/analyze_results.py` scores them. The benchmark is **`mipfeas`** (233 MIPLIB 2017 instances, primal integral); `PLATO` is the results host, not a name for it. **Don't pass `--threads`** unless asked. **The vanilla baseline is always a separately built unpatched binary** (`--vanilla-binary`); zeroing every effort is an ablation, never a baseline. Never edit a byte of a generated output (instance lists, captured tables). Everything else: `docs/results.md`.
+`bench/run_benchmark.py` runs instances and `bench/analyze_results.py` scores them. The benchmark is **`mipfeas`** (233 MIPLIB 2017 instances, primal integral); `PLATO` is the results host, not a name for it. **Don't pass `--threads`** unless asked. **The vanilla baseline is always a separately built unpatched binary** (`--vanilla-binary`); zeroing every effort is an ablation, never a baseline. Never edit a byte of a generated output (instance lists, captured tables). Everything else: `dev/benchmarking.md`.

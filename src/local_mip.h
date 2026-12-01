@@ -27,7 +27,7 @@ namespace local_mip {
 // finding nothing else, because the gate it was measured against grew
 // with the budget.  0 disables the gate entirely.  The default is
 // registered in `third_party/highs_patch/apply_patch.cmake` and pinned
-// by `tests/test_smoke.cpp`; `docs/options.md` carries the
+// by `tests/test_smoke.cpp`; `dev/options.md` carries the
 // calibration notes.
 
 // Compile-time instrumentation switch (R3-1 round-4 review).  Driven
@@ -88,7 +88,7 @@ WarmStartCounters warm_start_counters();
 // work, so a poll comes at the first loop pass that starts `kTermCheckWork`
 // units past the previous one, and the contract is
 // `max_gap < kTermCheckWork + max_iteration` (#173) -- the same residual
-// `docs/options.md` gives, one step plus `kTermCheckWork` units.  It is
+// `dev/options.md` gives, one step plus `kTermCheckWork` units.  It is
 // not `polls * kTermCheckWork >= effort`: every gap overshoots
 // `kTermCheckWork` by up to one pass, and those overshoots add up.  Under
 // the retired step cadence a gap was 1000 steps, which on any instance

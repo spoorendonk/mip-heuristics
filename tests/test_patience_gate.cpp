@@ -67,7 +67,7 @@
 // fpr/p0548 seed 0's `+ #116` column reads 5.48x post-#125/#127, not
 // 2.26x -- see the `kMaxGrowth` comment below for the reproduction and
 // why the gate still binds. #125 and #127 are new entries in the list of
-// "code issues affecting the calibration" the `docs/options.md`
+// "code issues affecting the calibration" the `dev/options.md`
 // patience section already tracks; they do not by themselves justify
 // re-running #113's probe (that is still the documented overnight job),
 // but the fpr row above should not be read as current.

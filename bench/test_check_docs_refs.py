@@ -109,5 +109,5 @@ def test_prose_heading_without_symbol_still_checks_the_file(tmp_path):
 
 
 def test_real_parameters_doc_has_no_stale_references():
-    """Guards the checked-in docs/options.md itself."""
+    """Guards the checked-in dev/options.md itself."""
     assert check() == []

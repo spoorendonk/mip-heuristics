@@ -527,7 +527,7 @@ TEST_CASE("RepairSearch: the progress threshold decides the search",
     CHECK(jumping.stats.nodes_visited < dfs.stats.nodes_visited);
     REQUIRE(jumping.feasible);
 
-    // The value itself, which `docs/options.md` documents and nothing
+    // The value itself, which `dev/options.md` documents and nothing
     // else checks: the two runs below agree by construction whatever it
     // is, so without this a retune would move production's search
     // silently.  Same reason `tests/test_smoke.cpp` pins the four effort

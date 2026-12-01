@@ -134,7 +134,7 @@ constexpr double kSlack = 0.20;
 //
 // Its deadline guard sits between pump iterations, and one iteration
 // charges a whole PDLP solve that `attempt_cap` does not govern once
-// started — the granularity floor `docs/options.md` documents and that
+// started — the granularity floor `dev/options.md` documents and that
 // no constant can cross.  The floor is exactly reproducible in *effort*,
 // and its *wall time* is not: 127 ms, 284 ms and 367 ms were measured for
 // the same work, and during a clean-rebuild push gate it exceeded 700 ms.
@@ -512,7 +512,7 @@ TEST_CASE("deadline: LocalMIP stops at the time limit, not at its effort budget"
 // first loop pass that starts `kTermCheckWork` units past the previous one,
 // so no attempt charges more than `kTermCheckWork` plus one pass between two
 // polls, or between its last poll and its end -- the residual
-// `docs/options.md` gives.  The retired cadence polled every 1000 steps,
+// `dev/options.md` gives.  The retired cadence polled every 1000 steps,
 // a gap the model sets: `gesa2`'s average step charges far more than
 // `kTermCheckWork / 1000` units, which is why a small bundled instance
 // suffices here where it did not for the wall-clock form.

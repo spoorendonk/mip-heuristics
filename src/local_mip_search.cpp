@@ -455,7 +455,7 @@ Candidate infeasible_step(WorkerCtx& ctx, Rng& rng, HighsInt step, bool best_fea
     // `sample_idxs(..., m_bms_con, ...)` and `sample_op(m_bms_op, ...)`).
     // The same applies to the analogous caps in the satisfied-constraint
     // and boolean-flip phases below.  Reference-faithful, not
-    // paper-faithful; see docs/options.md `kBmsConstraints`.
+    // paper-faithful; see dev/options.md `kBmsConstraints`.
     HighsInt num_to_sample = std::min(kBmsConstraints * 3, ctx.violated.size());
     HighsInt num_to_keep = std::min(kBmsConstraints, ctx.violated.size());
 

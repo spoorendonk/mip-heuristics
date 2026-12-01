@@ -1,4 +1,4 @@
-# The command line as README.md's Quick Start gives it (#419).  Run via
+# The command line as README.md's Usage gives it (#419).  Run via
 # `cmake -P`, so the check needs no Python; registered on every tree that
 # builds the tests and has a `highs` executable.
 #

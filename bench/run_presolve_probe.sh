@@ -83,7 +83,7 @@
 #
 # Read a finished tree with bench/analyze_presolve_probe.py, never with
 # analyze_results.py: a presolve-only run computes no dual bound, so its
-# gap is meaningless (docs/results.md).
+# gap is meaningless (dev/benchmarking.md).
 
 set -euo pipefail
 

@@ -1,56 +1,47 @@
 # Quick reference
 
-How to run HiGHS with the heuristics, as a command or from Python, and what it prints.
+```bash
+# Build the highs command line (fetches and patches HiGHS v1.16.0)
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j$(nproc)
+# Install for Python (compiles the patched HiGHS)
+pip install git+https://github.com/spoorendonk/mip-heuristics
+# Solve a file at the shipped defaults
+./build/bin/highs model.mps
+# Solve with options: an options file, as the options are not command-line flags
+printf 'mip_heuristic_fj_effort = 0\n' > run.opts
+./build/bin/highs --options_file run.opts model.mps
+# Every option and its default: the Options page, or from Python
+python -c "import mip_heuristics.options as o; print(o.heuristic_options())"
+```
 
-| Need | Entry point |
-|---|---|
-| Build the CLI | `cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j$(nproc)`, then `./build/bin/highs` (CMake 3.25+ and a C++23 compiler, such as GCC 13+; the first build fetches and patches HiGHS; [Development](development.md)) |
-| Install for Python | `pip install git+https://github.com/spoorendonk/mip-heuristics` (compiles the patched HiGHS: a few minutes, C++23 compiler), then `from mip_heuristics import Highs`; highspy's API under another name |
-| Solve a file | `./build/bin/highs model.mps`: the shipped heuristic defaults |
-| Set a heuristic option | an options file, `./build/bin/highs --options_file run.opts model.mps`; the options are not command-line flags |
-| Set it from Python | `h.setOptionValue("mip_heuristic_fj_effort", 0.0)`, as any HiGHS option |
-| List the options and defaults | `mip_heuristics.options.heuristic_options()`, read from the solver; [Options](options.md) says what each does |
-| Use from C++ | link the `highs` target this build makes (`add_subdirectory` or `FetchContent`); the core library and its headers: [C++ reference](cpp.md) |
-| All the docs as text | <https://spoorendonk.dk/mip-heuristics/llms.txt>, <https://spoorendonk.dk/mip-heuristics/llms-full.txt> |
+```python
+from mip_heuristics import Highs
 
-- **Selection is the budget.** A heuristic runs only if its
-  `mip_heuristic_<name>_effort` is above zero; there is no other switch.
-  FeasibilityJump also needs upstream's `mip_heuristic_run_feasibility_jump`
-  left at `true`. The defaults run FJ, FPR and LocalMIP.
-- **Units.** Effort and patience are multiples of `nnz << 10`, vanilla
-  HiGHS's own FeasibilityJump limit: `effort = 1.0` is one vanilla FJ budget.
-  `mip_heuristic_fpr_lp_effort` is the exception: a share of B&B's RENS/RINS
-  LP-iteration envelope.
-  Patience is the improvement-free effort a heuristic tolerates; `0` means no
-  patience gate.
-- **Patched or not.** A patched binary prints
-  `mip-heuristics patch active (custom MIP presolve heuristics; spoorendonk/mip-heuristics)`
-  as the third line of its log header. Nothing else tells it from an
-  unpatched build of the same tag.
-- **What a run prints.** At `log_dev_level = 3` each heuristic of the
-  presolve chain, and `fpr_lp`, writes one `[Heur]` line per dispatch (its effort, its stop reason, the
-  incumbents it found), and each accepted solution a `[HeurSol]` line;
-  [Options](options.md#observability) has their fields. Incumbents found by
-  the heuristics show on HiGHS's usual display lines.
-- **Exit status.** HiGHS's own. An options file with a key HiGHS does not
-  know stops the run with exit 255, before solving.
-  `mip_heuristic_presolve_only = true` stops after the heuristics, reports
-  `Solution limit reached` with no dual bound, and exits `1` (or `0`, when
-  presolve alone solves the model).
+h = Highs()
+h.setOptionValue("mip_heuristic_fj_effort", 0.0)  # any HiGHS option
+h.readModel("model.mps")
+h.run()
+print(h.getModelStatus(), h.getInfo().objective_function_value)
+```
 
-## Mistakes that pass silently
+```cmake
+# Use from C++: link the patched highs target
+include(FetchContent)
+FetchContent_Declare(mip_heuristics
+    GIT_REPOSITORY https://github.com/spoorendonk/mip-heuristics.git
+    GIT_TAG        v0.1.12)
+FetchContent_MakeAvailable(mip_heuristics)
+target_link_libraries(my_solver PRIVATE highs)
+```
 
-- **The same options file on vanilla HiGHS.** An unpatched HiGHS knows no
-  `mip_heuristic_<name>_effort` and stops; one that sets only upstream's own
-  options runs, without the heuristics. The log header's third line says
-  which binary ran.
-- **Zeroing every effort is not vanilla HiGHS.** It also turns off
-  FeasibilityJump, which upstream runs; compare against a separately built
-  unpatched HiGHS.
-- **Two runs differ.** The heuristics run on HiGHS's worker pool without a
-  barrier, so two runs of one command differ even at one seed. `threads = 1`
-  with a fixed `random_seed` makes a run repeatable on one binary, unless
-  early FJ, the GPU race, long-lived slots or a binding time limit is in play
-  ([Results](results.md#the-reproducible-recipe)).
-- **Scylla, ruin-and-repair, recombination, `fpr_lp` and early FJ ship off.**
-  Leaving their options alone runs none of them; each takes a positive effort.
+- **Formats**: whatever HiGHS reads: MPS (`.mps`, `.mps.gz`) and CPLEX LP (`.lp`).
+- **Patched or not**: a patched binary prints `mip-heuristics patch active` as the third line of its log.
+- **Trace**: `log_dev_level = 3` prints one `[Heur]` line per heuristic dispatch and one `[HeurSol]` line per accepted solution.
+- **Exit status**: HiGHS's own. An unknown option key stops the run with exit 255. `mip_heuristic_presolve_only = true` stops after the heuristics with `Solution limit reached` and exits 1, or 0 when presolve solves the model.
+- **Silent mistake: an unpatched HiGHS.** An options file that sets only HiGHS's own options runs there without the heuristics; check the log's third line.
+- **Silent mistake: zeroing every effort.** That also turns off FeasibilityJump, which vanilla HiGHS runs, so it is not vanilla HiGHS.
+- **Silent mistake: comparing two runs.** The heuristics run on parallel workers, so two runs differ even at one seed. `threads = 1` with a fixed `random_seed` repeats a run, unless early FJ, long-lived threads, the GPU race or a binding time limit is on.
+- **Silent mistake: expecting the extras.** Scylla, ruin-and-repair, recombination, `fpr_lp` and early FJ are off until their effort is set above zero.
+
+[C++ reference](cpp.md) · [llms.txt](https://spoorendonk.dk/mip-heuristics/llms.txt) · [llms-full.txt](https://spoorendonk.dk/mip-heuristics/llms-full.txt)

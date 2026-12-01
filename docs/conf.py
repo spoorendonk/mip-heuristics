@@ -1,6 +1,6 @@
 """Sphinx configuration for the mip-heuristics documentation site.
 
-Build it from the repository root (see development.md, Documentation site):
+Build it from the repository root (dev/development.md, Documentation site):
 
     uv run --only-group docs sphinx-build -W -b html docs build/docs/html
 
@@ -27,13 +27,21 @@ ROOT = Path(__file__).resolve().parent.parent
 def _describe() -> str:
     """The version the site is built from, for the sidebar and llms.txt.
 
-    A tag deploy names its tag (v0.2.0); a build from main names the tag it
-    follows and its commit: main (after v0.1.11, abc1234). The docs workflow
+    On a release tag, the tag (v0.2.0); after one, the last tag, a "+" and
+    git's 7-character short commit: v0.2.0+ (ef3532a). The docs workflow
     checks out the full history, without which git knows no tags.
     """
     try:
         described = subprocess.run(
-            ["git", "describe", "--tags", "--match", "v[0-9]*", "--always"],
+            [
+                "git",
+                "describe",
+                "--tags",
+                "--match",
+                "v[0-9]*",
+                "--always",
+                "--abbrev=7",
+            ],
             cwd=ROOT,
             capture_output=True,
             text=True,
@@ -42,7 +50,7 @@ def _describe() -> str:
     except (OSError, subprocess.CalledProcessError):
         described = ""
     if after := re.fullmatch(r"(.+)-\d+-g([0-9a-f]+)", described):
-        return f"main (after {after[1]}, {after[2]})"
+        return f"{after[1]}+ ({after[2]})"
     if re.fullmatch(r"[0-9a-f]+", described):  # no tag in the history
         return f"main ({described})"
     return described or "unknown version"
@@ -56,8 +64,8 @@ DOXYGEN_OUT = Path(
     os.environ.get("MIP_HEURISTICS_DOXYGEN_OUT") or ROOT / "build" / "docs" / "doxygen"
 )
 
-# The headers a caller of `mip_heuristics_core` includes (README, As a
-# subproject); the rest of src/ is internal, and a caller of `highs` sets
+# The headers a caller of `mip_heuristics_core` includes (dev/development.md,
+# As a subproject); the rest of src/ is internal, and a caller of `highs` sets
 # options rather than including anything of ours. The push paths in
 # .github/workflows/docs.yml list them too, so a change to one redeploys.
 CPP_HEADERS = [
@@ -89,7 +97,7 @@ project = "mip-heuristics"
 author = "Simon Spoorendonk"
 copyright = "2026, Simon Spoorendonk"
 release = _describe()
-# The short form: the release's number, or that of the tag main follows.
+# The short form: the release's number, or that of the tag the commit follows.
 _number = re.search(r"\d+\.\d+\.\d+", release)
 version = _number[0] if _number else release
 

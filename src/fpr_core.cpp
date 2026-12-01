@@ -35,7 +35,7 @@ namespace {
 // `kPropagateDeadlinePollWork` counted accesses and the loop below breaks
 // out on `PropResult::kDeadlineExpired`, so the residual floor there is
 // part of one fixpoint rather than sixteen whole ones — see
-// `docs/options.md`, "What bounds the deadline's tightness".
+// `dev/options.md`, "What bounds the deadline's tightness".
 constexpr HighsInt kDeadlinePollNodes = 16;
 
 // Bundle the per-call references that begin/step/finish all need to

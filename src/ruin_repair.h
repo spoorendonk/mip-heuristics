@@ -38,7 +38,7 @@ class SolutionSink;
 //
 // Deviations from cuOpt, each because HiGHS's FJ or this runner differs:
 //   - the repair is bounded by FJ effort, not seconds, so a run is
-//     reproducible under `threads=1` (constants in `docs/options.md`);
+//     reproducible under `threads=1` (constants in `dev/options.md`);
 //   - the objective bound is a hard row in FJ's model, not cuOpt's
 //     objective-weighted scoring against its best, which HiGHS's FJ lacks;
 //   - cuOpt's bound-aware "geometric" repair for disjunctive models
@@ -73,7 +73,7 @@ inline constexpr size_t kRuinGrowthMax = 6;
 
 // The repair's FJ effort past FJ's setup: cuOpt's
 // `min(2 s, 0.15 s + 0.02 s * ruined)` at `kRepairEffortPerSecond`, laptop-measured FJ effort per
-// second on one thread (see `docs/options.md`).
+// second on one thread (see `dev/options.md`).
 inline constexpr double kRepairSecondsBase = 0.15;
 inline constexpr double kRepairSecondsPerRuined = 0.02;
 inline constexpr double kRepairSecondsMax = 2.0;

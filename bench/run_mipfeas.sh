@@ -72,7 +72,7 @@
 # NOTE: Do NOT set MIPFEAS_THREADS — HiGHS uses its default (all cores).
 #       Forcing a thread count collapses opportunistic parallelism, and for a
 #       tuning run it *moves* the objective's distribution rather than
-#       narrowing it (docs/results.md).  The one legitimate use is a
+#       narrowing it (dev/benchmarking.md).  The one legitimate use is a
 #       trajectory trace, where a reproducible effort timeline is the point.
 
 set -euo pipefail

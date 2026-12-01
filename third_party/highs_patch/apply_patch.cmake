@@ -94,7 +94,7 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # Version 11 replaces all eight effort and patience defaults with the
 # values #113's calibration probe measured.  They are record defaults, so
 # they are inserted text.  See `bench/ablation_effort/` for the derivation
-# and `docs/options.md` for the rule; the short version is that effort
+# and `dev/options.md` for the rule; the short version is that effort
 # is the median budget that reached a dispatch's last incumbent
 # improvement, and patience is the measured wait for the next one, clamped
 # to a quarter of the ceiling so a barren dispatch cannot spend the whole
@@ -327,7 +327,7 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 #
 # Version 73 adds Patch F (#430): a device failure in cuPDLP-C ends the solve
 # with an error.
-set(PATCH_VERSION "73")
+set(PATCH_VERSION "74")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -676,10 +676,10 @@ set(_patch_options
     "mip_heuristic_fj_effort:double:0.3317:${kEffortMax}:Per-worker effort budget multiplier for the FeasibilityJump presolve heuristic"
     "mip_heuristic_fpr_effort:double:3.161:${kEffortMax}:Effort budget multiplier for the FPR presolve heuristic"
     "mip_heuristic_local_mip_effort:double:3.2865:${kEffortMax}:Effort budget multiplier for the LocalMIP presolve heuristic"
-    "mip_heuristic_scylla_effort:double:0.0:${kEffortMax}:Effort budget multiplier for the Scylla presolve heuristic. The default 0 disables it, on the evidence in #107: it produced zero accepted incumbents across ~380 runs on 233 instances while dispatching on every solve, and it is absent from all 14 survivors of that issue's configuration search. Raise it to re-enable the heuristic, which needs no rebuild"
+    "mip_heuristic_scylla_effort:double:0.0:${kEffortMax}:Effort budget multiplier for the Scylla presolve heuristic. The default 0 disables it, since on the 233-instance benchmark it produced no accepted incumbent while dispatching on every solve. Raising it runs Scylla with no rebuild"
     "mip_heuristic_ruin_effort:double:0.0:${kEffortMax}:Effort budget multiplier for the ruin-and-repair LNS presolve heuristic, after Scylla in the chain, which ruins the pool's best point and repairs it with FeasibilityJump under an objective cutoff. The default 0 disables it"
     "mip_heuristic_recombine_effort:double:0.0:${kEffortMax}:Effort budget multiplier for the recombination presolve heuristic, last in the chain, which recombines pairs of pool points and runs FeasibilityJump from the offspring. The default 0 disables it"
-    "mip_heuristic_fpr_lp_effort:double:0.0:${kEffortMax}:Effort budget multiplier for the dive-time fpr_lp heuristic, as a share of the lesser of the remaining RENS/RINS LP-iteration headroom and heuristic_effort_budget(nnz, mip_heuristic_effort). The default 0 disables fpr_lp, which ships off because Ablation C measured it: it is dominated by RENS/RINS inside the shared envelope, costing primal integral on the instances where it engages without producing a solution. 1.0 takes the whole slice and larger values take more"
+    "mip_heuristic_fpr_lp_effort:double:0.0:${kEffortMax}:Effort budget multiplier for the dive-time fpr_lp heuristic, as a share of the lesser of the remaining RENS/RINS LP-iteration headroom and heuristic_effort_budget(nnz, mip_heuristic_effort). The default 0 disables fpr_lp, since RENS/RINS dominate it inside the shared envelope and it costs primal integral where it engages without finding a solution. 1.0 takes the whole slice and larger values take more"
     "mip_heuristic_fj_patience:double:0.0:${kEffortMax}:Per-worker patience for the FeasibilityJump presolve heuristic: improvement-free effort tolerated before it gives up, as a multiple of nnz<<10, the same unit as this heuristic's effort option, clamped to a quarter of it (0 disables the gate)"
     "mip_heuristic_fpr_patience:double:0.3372:${kEffortMax}:Patience for the FPR presolve heuristic: improvement-free effort tolerated before it gives up, as a multiple of nnz<<10, the same unit as this heuristic's effort option, clamped to a quarter of it (0 disables the gate)"
     "mip_heuristic_local_mip_patience:double:3.1943:${kEffortMax}:Patience for the LocalMIP presolve heuristic: improvement-free effort tolerated before it gives up, as a multiple of nnz<<10, the same unit as this heuristic's effort option, clamped to a quarter of it (0 disables the gate)"
@@ -697,8 +697,8 @@ set(_patch_options
     "mip_heuristic_scylla_cuopt_pump:bool:false:-:Run the Scylla presolve heuristic's pump as cuOpt's: an L1 distance projection blended with the objective, its weight reset on each improvement, a PDLP tolerance set by how integral the last LP point is, a warm start from the rounding, and fix-and-propagate with repair on every chain. Needs mip_heuristic_scylla_effort above 0"
     "mip_heuristic_scylla_pdlp_per_worker:bool:false:-:Give each Scylla presolve worker a PDLP of its own, so no worker waits for another's LP solve or rounds a peer's last LP point, at one copy of the LP per worker. A build with the GPU PDLP ignores it and keeps one shared instance. Needs mip_heuristic_scylla_effort above 0"
     "mip_heuristic_scylla_objective_cut:bool:false:-:Keep the Scylla presolve heuristic's pump going after the first incumbent, as cuOpt does: its projection LP takes the row objective <= best - max(0.1% of |best|, 1e-7), moved down as the incumbent improves, and a pump whose LP is infeasible under the cut stops. Needs mip_heuristic_scylla_effort above 0"
-    "mip_heuristic_fj_gpu:bool:false:-:Race GPU FeasibilityJump climbers against the CPU FeasibilityJump presolve workers. Needs a MIP_HEURISTICS_CUDA build. Any other build warns and runs FeasibilityJump on the CPU only"
-    "mip_heuristic_fj_gpu_grid:bool:false:-:Not yet functional and read by nothing: setting it changes no run. Reserved to make mip_heuristic_fj_gpu race one cuOpt-style grid climber, which scores many candidate moves in parallel per step, in place of today's batch of GPU climbers"
+    "mip_heuristic_fj_gpu:bool:false:-:Race GPU FeasibilityJump workers against the CPU FeasibilityJump presolve workers. Needs a MIP_HEURISTICS_CUDA build. Any other build warns and runs FeasibilityJump on the CPU only"
+    "mip_heuristic_fj_gpu_grid:bool:false:-:Reserved. Read by nothing, so setting it changes no run"
     "mip_heuristic_pool_radius:int:0:2:Similarity radius of the heuristics' shared solution pool. 0 none. 1 cuOpt's, 1 to 10 integer columns by model size. 2 starting there, widened as the pool fills and narrowed as it empties. With a radius, a solution within it of pool members replaces all of them when it is better and is refused otherwise, a new incumbent always enters, and the pool holds up to 32 solutions instead of 10"
     "mip_heuristic_early_fj_effort:double:0.0:${kEffortMax}:Effort budget multiplier for FeasibilityJump on the original model while presolve runs, one worker on a thread of its own, as a multiple of the original model's nnz<<10. It stops when presolve returns, and its best solution becomes the MIP start, kept in original space as the answer unless the solve finds better. The default 0 disables it"
     "mip_heuristic_long_lived:bool:false:-:Keep an owner for heuristics that run on threads of their own beside branch and bound for the main MIP's whole solve, whose solutions the solving thread installs at HiGHS's external-solution poll points and once more at the end. mip_heuristic_long_lived_threads sets how many such threads run. The default false allocates nothing and starts no thread"
@@ -985,7 +985,7 @@ if(_src_cpp_found EQUAL -1)
     # `bench/check_vanilla_equivalence.py` diffs against an unpatched binary
     # — compare whole logs rather than a filtered subset of them.  (Zeroing
     # our seven is the ablation with our heuristics disabled, not a vanilla
-    # baseline; see docs/results.md.)
+    # baseline; see dev/benchmarking.md.)
     #
     # The literal {4, 9, 14, 19} is deliberate — reusing `last_enum` here
     # would print [14, 24) and list the seven custom sources in the *third*

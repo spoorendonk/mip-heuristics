@@ -509,6 +509,11 @@ else()
     catch_discover_tests(mip_heuristics_core_tests TEST_LIST mip_heuristics_core_tests_ALL)
 endif()
 
+# Every option as HiGHS writes it to an options file, for `options_doc`
+# below: docs/options.md lists the patch's options from it.
+add_executable(options_dump tests/options_dump.cpp)
+target_link_libraries(options_dump PRIVATE highs)
+
 # No executable links the core against a libhighs with the MIP solver
 # taken out: since v1.16, `HighsLp`'s own constructor reaches `Highs.cpp`
 # (through `HighsSolution`, `HEkk` and `HighsCallback`), and so the MIP
@@ -639,7 +644,7 @@ if(_bench_py)
         )
     endif()
 
-    # docs/options.md documents ~50 tuning constants by name; this fails the
+    # dev/options.md documents ~50 tuning constants by name; this fails the
     # suite when one is renamed or deleted without the entry following it (a
     # `kWeightFj` entry outlived its constant that way, default value and all).
     # Registered outside the pytest gate above because it needs only the
@@ -648,6 +653,37 @@ if(_bench_py)
         NAME docs_parameter_references
         COMMAND ${_bench_py} ${CMAKE_CURRENT_SOURCE_DIR}/bench/check_docs_refs.py
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+
+    # README's and docs/results.md's results tables, recomputed from the
+    # committed per-run CSV (bench/headline/runs.csv); --write regenerates.
+    add_test(
+        NAME results_tables
+        COMMAND ${_bench_py} ${CMAKE_CURRENT_SOURCE_DIR}/bench/analyze_results.py
+                --check README.md docs/results.md
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+
+    # Two bundled instances, presolve-only, through the benchmark harness and
+    # its scorer: seconds, so the harness behind bench/headline/ keeps working.
+    if(TARGET highs-bin)
+        add_test(
+            NAME bench_smoke
+            COMMAND ${_bench_py} ${CMAKE_CURRENT_SOURCE_DIR}/bench/smoke_benchmark.py
+                    --binary $<TARGET_FILE:highs-bin>
+                    --instances-dir ${highs_SOURCE_DIR}/check/instances
+                    --work ${CMAKE_CURRENT_BINARY_DIR}/bench_smoke
+        )
+    endif()
+
+    # docs/options.md lists the patch's options as the solver writes them,
+    # defaults included; regenerate with the same command plus --write.
+    add_test(
+        NAME options_doc
+        COMMAND ${_bench_py} ${CMAKE_CURRENT_SOURCE_DIR}/bench/options_doc.py
+                --dump $<TARGET_FILE:options_dump>
+                --doc ${CMAKE_CURRENT_SOURCE_DIR}/docs/options.md
+                --patch ${CMAKE_CURRENT_SOURCE_DIR}/third_party/highs_patch/apply_patch.cmake
     )
 
     # The documentation site builds warning-free (docs_build, label `docs`):
@@ -744,7 +780,7 @@ if(_bench_py)
     endif()
 endif()
 
-# The `highs` command line as README.md's Quick Start gives it (#419): the
+# The `highs` command line as README.md's Usage gives it (#419): the
 # patch's header line, and an options file that takes effect.  A CMake script,
 # so it needs no Python.  HiGHS builds no `highs-bin` with `HIPO_PYTHON` on
 # (MIP_HEURISTICS_PYTHON) or BUILD_CXX_EXE off: skipped there, with a warning.

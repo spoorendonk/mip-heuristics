@@ -266,7 +266,7 @@ inline size_t heuristic_effort_budget(size_t nnz, double effort) {
 // LocalMIP at `0.972x` (above it, so the applied threshold is
 // `effort / 4 = 0.8216`), and Scylla moot with the heuristic disabled.
 // `tests/test_smoke.cpp` pins exactly that and deliberately asserts no
-// fixed ratio; `docs/options.md` carries the same warning.
+// fixed ratio; `dev/options.md` carries the same warning.
 inline constexpr size_t kPatienceCeilingDivisor = 4;
 
 // Absolute, instance-scaled patience: the improvement-free effort a

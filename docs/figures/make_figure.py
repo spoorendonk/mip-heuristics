@@ -262,7 +262,7 @@ def main() -> None:
             draw_mark(steps, pal, pal.accent, 64.0, 4.0)
         )
     (HERE / "favicon.svg").write_text(
-        draw_mark(steps, LIGHT, FAVICON_ACCENT, 32.0, 3.0)
+        draw_mark(steps, LIGHT, FAVICON_ACCENT, 32.0, 5.0)
     )
     draw_card(steps, LIGHT).save(HERE / "primal-gap-card.png", optimize=True)
 
