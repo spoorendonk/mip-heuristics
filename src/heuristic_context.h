@@ -438,13 +438,15 @@ struct HeuristicBudget {
     // restart weight draw, on LocalMIP's integer weights.
     bool randomize_restart_weights = false;
 
-    // FJ only, default off (#206, #365): each slot is cuOpt's lane
+    // FJ only, off in a budget built by hand, though the solver option is on
+    // by default (#206, #365, #312): each slot is cuOpt's lane
     // `slot % 16`, and its first worker starts as that lane does
     // (`lane_persona`, `apply_lane_start`), in the chain and in a
     // long-lived slot alike.
     bool fj_personas = false;
 
-    // FJ only, default off (#218): the slots on cuOpt's exchange lanes
+    // FJ only, off in a budget built by hand, though the solver option is on
+    // by default (#218, #312): the slots on cuOpt's exchange lanes
     // (`is_exchange_slot`) search with its cardinality exchange over the
     // model's exact-k rows, in the chain and in a long-lived slot alike.
     bool fj_exchange = false;

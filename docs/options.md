@@ -137,8 +137,8 @@ mip_heuristic_local_mip_restart_weights = false
 # midpoint after it on lane 15), and on every lane but 0 and 8, on a
 # fixed-charge flow network, cuOpt's network start after those and before the
 # affine start
-# [type: bool, advanced: false, range: {false, true}, default: false]
-mip_heuristic_fj_personas = false
+# [type: bool, advanced: false, range: {false, true}, default: true]
+mip_heuristic_fj_personas = true
 
 # Give the last worker of the dive-time fpr_lp heuristic, when it has two or
 # more, to FeasibilityJump started from the dive's LP solution rounded at
@@ -152,8 +152,8 @@ mip_heuristic_fj_lp_persona = false
 # and 15 mod 16, long-lived ones included) cuOpt's cardinality exchange, a
 # compound move that sets one member of a uniform binary equality row from 1
 # to 0 and another from 0 to 1 so the row's count is kept
-# [type: bool, advanced: false, range: {false, true}, default: false]
-mip_heuristic_fj_exchange = false
+# [type: bool, advanced: false, range: {false, true}, default: true]
+mip_heuristic_fj_exchange = true
 
 # Run the Scylla presolve heuristic's pump as cuOpt's: an L1 distance
 # projection blended with the objective, its weight reset on each improvement,
@@ -197,10 +197,12 @@ mip_heuristic_fj_gpu_grid = false
 mip_heuristic_pool_radius = 0
 
 # Effort budget multiplier for FeasibilityJump on the original model while
-# presolve runs, one worker on a thread of its own, as a multiple of the
-# original model's nnz<<10. It stops when presolve returns, and its best
-# solution becomes the MIP start, kept in original space as the answer unless
-# the solve finds better. The default 0 disables it
+# presolve runs, per worker (one on a thread of its own, and with
+# mip_heuristic_fj_personas, FeasibilityJump in the chain and at least 7
+# threads a second on lane 6), as a multiple of the original model's nnz<<10.
+# It stops when presolve returns, and its best solution becomes the MIP start,
+# kept in original space as the answer unless the solve finds better. The
+# default 0 disables it
 # [type: double, advanced: false, range: [0, 1e+06], default: 0]
 mip_heuristic_early_fj_effort = 0
 

@@ -33,7 +33,7 @@ FJ(x0, seed)
     if x is feasible and better:  offer x
 ```
 
-- It is HiGHS's own FJ (`feasibilityjump.hh`), on N workers with distinct seeds. A worker starts from the pool's best point, else HiGHS's incumbent, else FJ's bound start; a worker that finishes or stalls is rebuilt from the pool.
+- It is HiGHS's own FJ (`feasibilityjump.hh`), on N workers with distinct seeds. By default every worker but those of lane 0 takes its lane's start, weights and moves ([FJ personas](#fj-personas)); the pseudocode above and the start rule here are lane 0's, and every worker's with `mip_heuristic_fj_personas` and `mip_heuristic_fj_exchange` both `false`. A worker starts from the pool's best point, else HiGHS's incumbent, else FJ's bound start; a worker that finishes or stalls is rebuilt from the pool.
 - The patch makes FJ's `solve()` resumable, so the budget, patience and deadline are read at upstream's progress callback, every 500000 effort units.
 - A worker's patience reads FJ's own effort since its last improvement, which also restarts at a new fewest-violated-rows count, so falling violations keep a worker alive before its first feasible point.
 
@@ -194,8 +194,8 @@ Recombination worker
 | Early FJ over presolve | `0` | `mip_heuristic_early_fj_effort` |
 | Long-lived threads beside branch and bound | `false`, `0` | `mip_heuristic_long_lived`, `mip_heuristic_long_lived_threads` |
 | Solution pool radius | `0` | `mip_heuristic_pool_radius` |
-| FJ personas | `false` | `mip_heuristic_fj_personas` |
-| FJ cardinality exchange | `false` | `mip_heuristic_fj_exchange` |
+| FJ personas | `true` | `mip_heuristic_fj_personas` |
+| FJ cardinality exchange | `true` | `mip_heuristic_fj_exchange` |
 | FJ LP persona | `false` | `mip_heuristic_fj_lp_persona` |
 | Scylla's cuOpt-style pump | `false` | `mip_heuristic_scylla_cuopt_pump` |
 | Per-worker PDLP | `false` | `mip_heuristic_scylla_pdlp_per_worker` |
@@ -225,8 +225,8 @@ $$
 
 ### Early FJ over presolve
 
-- One FJ worker on the original model, on a thread of its own, while HiGHS presolves; its best point becomes the MIP start if it is feasible in the presolved space too.
-- Off by default. With effort `1.0` on 3 instances with a slow presolve (7.8 to 17.4 s), 60 s and 3 seeds, the default run's primal integral was 2.19 [1.68, 2.86] times early FJ's; final bounds were unchanged.
+- One FJ worker on the original model, on a thread of its own, while HiGHS presolves, and with `mip_heuristic_fj_personas`, FJ in the chain and at least 7 threads a second one on lane 6; the best point becomes the MIP start if it is feasible in the presolved space too.
+- Off by default. With effort `1.0` on 3 instances with a slow presolve (7.8 to 17.4 s), 60 s and 3 seeds, with one worker and the lane table off, the default run's primal integral was 2.19 [1.68, 2.86] times early FJ's; final bounds were unchanged.
 
 ### Long-lived threads beside branch and bound
 
@@ -273,7 +273,7 @@ $$
 ### Restart points
 
 - What a rebuilt FJ or LocalMIP worker restarts from: `0` the default (FJ the pool's best, LocalMIP a perturbed pool draw), `1` the pool's best unperturbed, `2` Local-MIP v2's hybrid (each column the best's value or a random one, 50/50). The LocalMIP weight draw starts a rebuilt worker's weights at draws from {1, 2} half the time.
-- LocalMIP's three arms showed no gap difference outside noise on 90 instances, presolve-only. At FJ's default patience of 0 a presolve FJ worker is rebuilt only when its search runs out of moves.
+- LocalMIP's three arms showed no gap difference outside noise on 90 instances, presolve-only. At FJ's default patience of 0 a presolve FJ worker is rebuilt only when its search runs out of moves or, on lanes 4, 8 and 12, when a find's lift from the equality-reduced model is rejected.
 
 ### Sub-MIP chain skip
 

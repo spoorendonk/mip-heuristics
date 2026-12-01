@@ -424,7 +424,7 @@ TEST_CASE("early FJ: with personas at 7 threads, slot 6 keeps the unit-commitmen
     const std::vector<std::string> lines = lane_slot_lines(/*personas=*/true, /*threads=*/7);
     REQUIRE(std::ranges::any_of(
         lines, [](const std::string& line) { return line.contains(" unit_commitment=kept "); }));
-    // Opt-in: no lane slot without the option, nor without a chain slot 6.
+    // No lane slot with the option off, nor without a chain slot 6.
     CHECK(lane_slot_lines(/*personas=*/false, /*threads=*/7).empty());
     CHECK(lane_slot_lines(/*personas=*/true, /*threads=*/6).empty());
 }

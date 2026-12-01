@@ -10,7 +10,6 @@ from cuopt_smoke import (
     ARMS,
     BASELINE,
     CONFIG,
-    PERSONA_INSTANCES,
     TIME_LIMIT,
     Arm,
     build_parser,
@@ -52,13 +51,6 @@ def test_several_seeds_add_no_noise_seed():
     arms = by_arm(plan(["a"], [0, 1, 2], (*ARMS[:1], Arm("x"))))
     assert [s.seed for s in arms[BASELINE]] == [0, 1, 2]
     assert [s.seed for s in arms["x"]] == [0, 1, 2]
-
-
-def test_personas_run_only_where_a_persona_fires():
-    fires = next(iter(sorted(PERSONA_INSTANCES)))
-    arms = by_arm(plan([fires, "no-persona"], [0], ARMS))
-    assert [s.instance for s in arms["personas"]] == [fires]
-    assert len(arms["ruin"]) == 2
 
 
 def test_pending_skips_a_nonempty_log_and_keeps_an_empty_one(tmp_path: Path):
@@ -244,19 +236,13 @@ def test_a_pairing_too_small_to_compare_says_so():
     ]
 
 
-def test_a_planned_run_without_a_pair_is_named_and_an_unplanned_one_is_not():
-    outside = "no-persona"
-    fires = min(PERSONA_INSTANCES)
+def test_a_run_without_a_pair_is_named():
     results = {
-        BASELINE: {0: {outside: solved(1.0), fires: solved(1.0)}},
-        "personas": {0: {"other": solved(1.0)}},
-        "ruin": {0: {outside: solved(1.0)}},
+        BASELINE: {0: {"a": solved(1.0), "b": solved(1.0)}},
+        "ruin": {0: {"a": solved(1.0)}},
     }
-    _rows, notes = report_rows(results, [0], [outside, fires], lambda r, i: 1.0)
-    assert notes == [
-        f"personas: no paired run on {fires}",
-        f"ruin: no paired run on {fires}",
-    ]
+    _rows, notes = report_rows(results, [0], ["a", "b"], lambda r, i: 1.0)
+    assert notes == ["ruin: no paired run on b"]
 
 
 def fj_find(worker: int, dispatch: int = 1, wall_ms: float = 1.0) -> HeurSolSample:
@@ -309,50 +295,45 @@ def test_the_lane_table_counts_runs_finds_and_first_finds_per_lane():
     later.thread_count = 8
     later.heursol_samples = [lane_find(6, dispatch=2), lane_find(3, dispatch=3)]
     results = {
-        BASELINE: {0: {"a": solved(1.0)}},
-        "lanes": {0: {"a": early, "b": later, "c": solved(1.0), "off": early}},
-        "personas": {0: {"a": later}},
-        "ruin": {0: {"a": early}},
+        BASELINE: {0: {"a": early, "b": later, "c": solved(1.0), "off": early}},
+        "ruin": {0: {"a": early}},  # main's alone is counted
     }
-    header = "| lane | runs with finds | accepted finds | first FJ find |"
     assert cuopt_smoke.fj_lane_rows(results, [0], ["a", "b", "c"]) == [
-        "lanes: 3 runs, 2 with FJ finds; thread count 8-16 (1 runs without one)",
+        "main: 3 runs, 2 with FJ finds; thread count 8-16 (1 runs without one)",
         "",
-        header,
+        "| lane | runs with finds | accepted finds | first FJ find |",
         "|---|---|---|---|",
         "| 3 | 2 | 3 | 1 |",
         "| 6 | 2 | 2 | 1 |",
-        "",
-        "personas: 1 runs, 1 with FJ finds; thread count 8-8",
-        "",
-        header,
-        "|---|---|---|---|",
-        "| 3 | 1 | 1 | 0 |",
-        "| 6 | 1 | 1 | 1 |",
     ]
-    # An arm without a run at the seed prints no empty table.
+    # Main without a run at the seed prints no empty table.
     assert cuopt_smoke.fj_lane_rows(results, [1], ["a", "b", "c"]) == []
 
 
-def test_the_lanes_arm_runs_the_table_and_exchange_on_every_instance():
-    lanes = next(arm for arm in ARMS if arm.name == "lanes")
-    assert lanes.instances is None and lanes.base == BASELINE and not lanes.gpu
-    assert set(lanes.options) == {cuopt_smoke.FJ_PERSONAS, cuopt_smoke.FJ_EXCHANGE}
+def test_the_no_lanes_arm_turns_the_table_and_exchange_off():
+    no_lanes = next(arm for arm in ARMS if arm.name == "no_lanes")
+    assert no_lanes.base == BASELINE and not no_lanes.gpu
+    assert set(no_lanes.options) == {
+        "mip_heuristic_fj_personas=false",
+        "mip_heuristic_fj_exchange=false",
+    }
 
 
-def test_a_lane_counted_arm_without_dev_logs_warns(tmp_path: Path, monkeypatch, capsys):
+def test_a_gpu_arm_without_dev_logs_warns(tmp_path: Path, monkeypatch, capsys):
     monkeypatch.setattr(cuopt_smoke.subprocess, "call", lambda _command: 0)
     binary = tmp_path / "highs"
     binary.write_text("build")
     args = build_parser().parse_args(
         ["run", "--output", str(tmp_path / "out"), "--binary", str(binary)]
     )
-    lanes = next(arm for arm in ARMS if arm.name == "lanes")
-    run(plan(["a"], [0], (Arm("x"), lanes)), args)
-    assert "Warning: lanes run without --dev-log" in capsys.readouterr().err
-    run(plan(["a"], [0], (Arm("x"),)), args)
+    gpu = next(arm for arm in ARMS if arm.name == "fj_gpu")
+    main, no_lanes = (a for a in ARMS if a.name in (BASELINE, "no_lanes"))
+    run(plan(["a"], [0], (Arm("x"), gpu)), args)
+    assert "Warning: fj_gpu run without --dev-log" in capsys.readouterr().err
+    # Main's lane table is no reason to warn: every tree has it.
+    run(plan(["a"], [0], (main, no_lanes)), args)
     args.output = tmp_path / "dev-log"  # a tree pinned with dev logs
-    run(plan(["a"], [0], (lanes,)), args, dev_log=True)
+    run(plan(["a"], [0], (gpu,)), args, dev_log=True)
     assert "Warning" not in capsys.readouterr().err
 
 

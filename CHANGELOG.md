@@ -165,6 +165,18 @@ linked from each entry.
 
 ### Changed
 
+- **`mip_heuristic_fj_personas` and `mip_heuristic_fj_exchange` are on by
+  default** (#312, from #206 and #218): a default run's FeasibilityJump runs
+  cuOpt's 16-lane table, slot `s` being lane `s % 16` with its own start,
+  weights and moves, and the cardinality exchange on lanes 1, 7, 11 and 15.
+  Lane 0 stays vanilla FJ, so a default run on one thread is unchanged. A
+  default run has as many lanes as it has threads, up to 16. Setting both options to
+  `false` gives the previous default. This release's other entries on FJ's
+  lanes, above and below, say a default run is unchanged: that was before
+  this change. The long-lived slots and early FJ (both off by default; early
+  FJ's second worker on lane 6 needs at least 7 threads) and the GPU race's
+  CPU side follow the same defaults.
+
 - **Scylla charges the PDLP solve that ends a chain** (#412): a solve that
   errs, is infeasible or hands back no usable point used to stop the chain
   uncharged; its iterations now count toward the dispatch's effort, as

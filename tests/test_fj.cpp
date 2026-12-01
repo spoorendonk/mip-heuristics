@@ -10,7 +10,7 @@ TEST_CASE("FJ standalone: flugpl", "[heuristic][fj]") {
     REQUIRE(solve_suite("flugpl.mps", "fj") == Catch::Approx(1201500.0).epsilon(1e-6));
 }
 
-// ── FJ personas (#206): behind `mip_heuristic_fj_personas`, default off ──
+// ── FJ personas (#206): behind `mip_heuristic_fj_personas`, default on ──
 
 TEST_CASE("FJ personas: p0548 keeps its optimum and logs its row structure",
           "[heuristic][fj][fj_personas]") {
@@ -58,6 +58,7 @@ TEST_CASE("FJ exchange: a partitioning model gets an exchange slot without perso
     const ScopedThreadPin pin;
     const auto lines = solve_capturing_log("issue-2095.mps", [](Highs& h) {
         select_heuristics(h, "fj");
+        require_option(h, "mip_heuristic_fj_personas", false);
         require_option(h, "mip_heuristic_fj_exchange", true);
         require_option(h, "log_dev_level", 3);
         require_option(h, "threads", 4);
@@ -66,11 +67,25 @@ TEST_CASE("FJ exchange: a partitioning model gets an exchange slot without perso
     CHECK(log_contains(lines, "slots_covering=0 slots_exact_k=0 slots_exchange=1"));
 }
 
-TEST_CASE("FJ personas: off by default, with no detection pass", "[heuristic][fj][fj_personas]") {
-    const auto lines = solve_capturing_log("p0548.mps", [](Highs& h) {
-        select_heuristics(h, "fj");
-        require_option(h, "log_dev_level", 3);
-    });
-    CHECK(heuristic_reported_effort(lines, "fj"));
-    CHECK_FALSE(log_contains(lines, "[FjPersonas]"));
+TEST_CASE("FJ personas and exchange: on by default, no detection pass with both off",
+          "[heuristic][fj][fj_personas][fj_exchange]") {
+    const ScopedThreadPin pin;
+    const auto solve = [](bool off) {
+        return solve_capturing_log("issue-2095.mps", [off](Highs& h) {
+            select_heuristics(h, "fj");
+            if (off) {
+                require_option(h, "mip_heuristic_fj_personas", false);
+                require_option(h, "mip_heuristic_fj_exchange", false);
+            }
+            require_option(h, "log_dev_level", 3);
+            require_option(h, "threads", 4);
+            require_option(h, "mip_max_nodes", 1);
+        });
+    };
+    // Four workers: lane 1 the completion and an exchange lane, lane 3 covering.
+    const auto on = solve(false);
+    CHECK(log_contains(on, "slots_covering=1 slots_exact_k=0 slots_exchange=1"));
+    const auto off = solve(true);
+    CHECK(heuristic_reported_effort(off, "fj"));
+    CHECK_FALSE(log_contains(off, "[FjPersonas]"));
 }

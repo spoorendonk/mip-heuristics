@@ -40,7 +40,7 @@ The chain runs after HiGHS's presolve, before the root LP, each heuristic on par
 4. **Scylla** (Mexi et al., 2023): fix-propagate-and-project around a PDLP pump; off by default.
 5. **Ruin-and-repair** and **recombination**: from the pool's best point and from pairs of pool points; off by default.
 
-A heuristic's budget is its effort times `nnz << 10`, vanilla HiGHS's own FeasibilityJump limit, and it runs only if its effort is above zero. The defaults run FJ, FPR and LocalMIP, tuned on 90 instances and confirmed on the other 143. Details, pseudocode and the opt-in features: [Method](docs/method.md).
+A heuristic's budget is its effort times `nnz << 10`, vanilla HiGHS's own FeasibilityJump limit, and it runs only if its effort is above zero. The defaults run FJ, FPR and LocalMIP; their efforts and patiences were tuned on 90 instances and confirmed on the other 143. Details, pseudocode and the other features: [Method](docs/method.md).
 
 ## Results
 
