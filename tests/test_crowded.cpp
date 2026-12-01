@@ -250,6 +250,7 @@ TEST_CASE("crowded: two threads' installs leave HiGHS's incumbent in the pool", 
     IncumbentSink* sink = nullptr;
     std::thread peer;
     bool offered = false;
+    bool entered = false;
     // The better point enters the pool while the crowded one is inside
     // `trySolution`, and waits for the lock that one holds.  Read by the main
     // thread only once the peer is joined.
@@ -261,7 +262,10 @@ TEST_CASE("crowded: two threads' installs leave HiGHS's incumbent in the pool", 
         }
         offered = true;
         peer = std::thread([&] { static_cast<void>(offer(*sink, 9.5, better_feasible())); });
-        while (member_tag(*sink, better_feasible()) == kSolutionSourceNone) {
+        // Bounded so a pool that refuses the point fails the case rather than
+        // hangs it: the peer's retry waits for the lock this thread holds.
+        for (int i = 0; i < 10'000'000 && !entered; ++i) {
+            entered = member_tag(*sink, better_feasible()) != kSolutionSourceNone;
             std::this_thread::yield();
         }
     };
@@ -273,7 +277,7 @@ TEST_CASE("crowded: two threads' installs leave HiGHS's incumbent in the pool", 
     if (peer.joinable()) {
         peer.join();
     }
-    REQUIRE(offered);
+    REQUIRE(entered);
     REQUIRE(accepted);
     REQUIRE(cover.incumbent() == better_feasible());
     REQUIRE(member_tag(owned, better_feasible()) == kSolutionSourceFJ);
