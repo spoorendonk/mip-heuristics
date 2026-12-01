@@ -145,11 +145,9 @@ HighsSink::HighsSink(HighsMipSolver& mipsolver, int source)
     // constructed on the solving thread before any worker starts;
     // workers read the dispatch snapshot instead (`ProblemView::incumbent`,
     // issue #98).  Tagged with the generic kSolutionSourceHeuristic so
-    // nothing downstream misattributes it.  With a radius not one without a
-    // bound, which HiGHS never accepted: the generic copy would outlast its
-    // finder's and refuse one found again as a twin (#445).
+    // nothing downstream misattributes it.
     const std::vector<double>& incumbent = mipsolver.mipdata_->incumbent;
-    if (!incumbent.empty() && (!pool_->has_radius() || highs_bound(mipsolver) < kHighsInf)) {
+    if (!incumbent.empty()) {
         static_cast<void>(pool_->try_add(pool_objective(mipsolver, incumbent), incumbent,
                                          kSolutionSourceHeuristic));
     }
@@ -189,7 +187,8 @@ void HighsSink::begin_dispatch(int source) {
     callback_sees_all_ = callback_sees_all(mipsolver_);
 }
 
-IncumbentSink::IncumbentSink(HighsMipSolver& mipsolver, int source) : HighsSink(mipsolver, source) {
+IncumbentSink::IncumbentSink(HighsMipSolver& mipsolver, int source)
+    : HighsSink(mipsolver, source), starts_bounded_(highs_bound(mipsolver) < kHighsInf) {
     sync_highs_bound(kSolutionSourceHeuristic);
 }
 

@@ -597,8 +597,14 @@ void LongLivedOwner::seed(IncumbentSink& chain) {
         const bool fell = highs_bound(mipsolver_) < fed_bound_;
         origin = fell ? chain.incumbent_origin() : incumbent_origin_;
     }
+    // The chain's generic copy of an incumbent without a bound is of a point
+    // HiGHS refused, no find, and stays there (#445).
+    const bool skip_copy = radius && !chain.starts_bounded();
     chain.entry_refs(refs_);
     for (const SolutionPool::EntryRef& ref : refs_) {
+        if (skip_copy && ref.source == kSolutionSourceHeuristic) {
+            continue;
+        }
         const bool held = radius && is_incumbent(ref.objective, *ref.solution);
         static_cast<void>(pool_->try_add(ref.objective, ref.solution, held ? origin : ref.source));
     }

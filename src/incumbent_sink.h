@@ -172,6 +172,11 @@ public:
     // HiGHS has no bound.  On the dispatching thread, every parallel region joined.
     [[nodiscard]] int incumbent_origin() const { return incumbent_origin_; }
 
+    // Whether HiGHS's incumbent, if any, had a bound when the pool started
+    // from it.  Without one it is a point HiGHS refused, and the generic copy
+    // is no find (#445).
+    [[nodiscard]] bool starts_bounded() const { return starts_bounded_; }
+
 private:
     // Submit to HiGHS if it could change anything there, then emit the
     // `[HeurSol]` line.  With a radius, a point that lowered HiGHS's bound is
@@ -231,4 +236,5 @@ private:
     std::atomic<int> tries_{kMaxCrowdedTries};
     // Written as `highs_bound_` is.
     int incumbent_origin_ = 0;
+    const bool starts_bounded_;
 };

@@ -320,8 +320,9 @@ public:
     // own tag, then admit the incumbent: with a radius, whether or not the
     // bound has fallen since it was last fed, both it and the chain's copy
     // under the remembered tag (`incumbent_origin_`), the chain's if its
-    // sink installed it.  One without a bound is not admitted (#445).  On
-    // the solving thread, when the presolve chain returns (`run_sequential`).
+    // sink installed it, and an incumbent without a bound, or the chain's
+    // generic copy of one, is left out (#445).  On the solving thread, when
+    // the presolve chain returns (`run_sequential`).
     void seed(IncumbentSink& chain);
 
     // One `[LongLivedPool]` dev-verbose line: the epoch, the members and

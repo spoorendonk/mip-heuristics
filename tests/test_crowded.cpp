@@ -626,7 +626,8 @@ TEST_CASE("crowded: an incumbent without a bound gives no tag", "[long-lived][ra
 
 // Nor does `seed` put it in the pool itself, under the generic tag (#445): not
 // after its finder's copy was evicted, and not from the chain's pool, which
-// with a radius does not start from it, when the crush dropped that copy.
+// starts from it, when the crush dropped that copy.  The chain still finds it
+// in its pool, so its workers' unchanged start is no find of theirs.
 TEST_CASE("crowded: seed feeds no incumbent without a bound", "[long-lived][radius]") {
     const int mode = GENERATE(0, 1, 2);
     CAPTURE(mode);
@@ -651,32 +652,24 @@ TEST_CASE("crowded: seed feeds no incumbent without a bound", "[long-lived][radi
         // At 0 nothing evicts, so the finder's copy stays.
         REQUIRE(member_tag(*owner.pool(), rejected()) ==
                 (mode == 0 ? kSolutionSourceFJ : kSolutionSourceNone));
+        REQUIRE(mipsolver.mipdata_->upper_bound == kHighsInf);
     }
     SECTION("which the crush dropped") {
         owner.resume();
         IncumbentSink chain(mipsolver, kSolutionSourceFPR);
-        // At 0 the chain's pool starts from it, as before the option.
-        REQUIRE(member_tag(chain, rejected()) ==
-                (mode == 0 ? kSolutionSourceHeuristic : kSolutionSourceNone));
-        SECTION("and nothing found again") {
-            owner.seed(chain);
-            REQUIRE(member_tag(*owner.pool(), rejected()) ==
-                    (mode == 0 ? kSolutionSourceHeuristic : kSolutionSourceNone));
+        REQUIRE(member_tag(chain, rejected()) == kSolutionSourceHeuristic);
+        SECTION("and the chain offers back") {
+            REQUIRE_FALSE(offer(chain, 9.0, rejected()).accepted);
+            REQUIRE(mipsolver.mipdata_->upper_bound == kHighsInf);
         }
-        SECTION("and the chain found again") {
-            REQUIRE(offer(chain, 9.0, rejected()).accepted == (mode != 0));
-            owner.seed(chain);
-            REQUIRE(member_tag(*owner.pool(), rejected()) ==
-                    (mode == 0 ? kSolutionSourceHeuristic : kSolutionSourceFPR));
-        }
-        SECTION("before the chain found a feasible point") {
+        SECTION("before the chain finds a feasible point") {
             REQUIRE(offer(chain, 11.0, other_feasible()).accepted);
             REQUIRE(cover.incumbent() == other_feasible());
-            owner.seed(chain);
-            REQUIRE(member_tag(*owner.pool(), other_feasible()) == kSolutionSourceFPR);
-            REQUIRE(member_tag(*owner.pool(), rejected()) ==
-                    (mode == 0 ? kSolutionSourceHeuristic : kSolutionSourceNone));
         }
+        owner.seed(chain);
+        // At 0 the chain's copy goes in, as before the option.
+        REQUIRE(member_tag(*owner.pool(), rejected()) ==
+                (mode == 0 ? kSolutionSourceHeuristic : kSolutionSourceNone));
     }
 }
 
