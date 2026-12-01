@@ -113,12 +113,13 @@ inline double solve_default(const char* inst) {
 // the capture primitive the whole suite shares.  Declaration order below is
 // load-bearing: `capture` outlives `h`, so the callback can never fire
 // against a destroyed buffer.
-// `inspect` runs on the same `Highs` object after a successful `run()`,
+// `inspect` runs on the same `Highs` object after a `run()` that returned `want`,
 // which is the only point where both the captured log and the solve's
 // info values are reachable — `Highs` is destroyed on return.
 template <typename Configure, typename Inspect>
 inline std::vector<std::string> solve_capturing_log(const char* inst, Configure&& configure,
-                                                    Inspect&& inspect) {
+                                                    Inspect&& inspect,
+                                                    HighsStatus want = HighsStatus::kOk) {
     struct LogCapture {
         std::mutex mtx;
         std::vector<std::string> lines;
@@ -144,7 +145,7 @@ inline std::vector<std::string> solve_capturing_log(const char* inst, Configure&
     REQUIRE(h.startCallback(kCallbackLogging) == HighsStatus::kOk);
     std::forward<Configure>(configure)(h);
     REQUIRE(h.readModel(instances_dir() + "/" + inst) == HighsStatus::kOk);
-    REQUIRE(h.run() == HighsStatus::kOk);
+    REQUIRE(h.run() == want);
     std::forward<Inspect>(inspect)(h);
 
     std::scoped_lock lock(capture.mtx);
@@ -211,6 +212,40 @@ inline bool heuristic_reported_effort(const std::vector<std::string>& lines,
 // are about a line being emitted at all, not about its column 0.
 inline bool log_contains(const std::vector<std::string>& lines, const std::string& tag) {
     return std::ranges::any_of(lines, [&](const std::string& line) { return line.contains(tag); });
+}
+
+// The `[Heur]` lines of long-lived slots (#356) among `lines`.
+inline std::vector<std::string> slot_lines(const std::vector<std::string>& lines) {
+    std::vector<std::string> out;
+    for (const std::string& line : lines) {
+        if (line.contains("[Heur] ") && line.contains(" phase=longlived ")) {
+            out.push_back(line);
+        }
+    }
+    return out;
+}
+
+// The value of `key` on a `key=value` trace line, empty when it is absent.
+inline std::string field(const std::string& line, const std::string& key) {
+    const std::string tag = " " + key + "=";
+    const size_t pos = line.find(tag);
+    if (pos == std::string::npos) {
+        return {};
+    }
+    const size_t begin = pos + tag.size();
+    return line.substr(begin, line.find_first_of(" \n", begin) - begin);
+}
+
+// The GPU race's lines (#340) among the long-lived slots'.
+inline std::vector<std::string> gpu_lines(const std::vector<std::string>& lines) {
+    std::vector<std::string> out;
+    for (const std::string& line : slot_lines(lines)) {
+        // FJ's name, told from a CPU FJ slot's line by its `gpu_steps`.
+        if (field(line, "name") == "fj" && !field(line, "gpu_steps").empty()) {
+            out.push_back(line);
+        }
+    }
+    return out;
 }
 
 // The five heuristics, in selection order — the presolve chain in dispatch

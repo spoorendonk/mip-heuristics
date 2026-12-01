@@ -4383,8 +4383,8 @@ endif()
 # would do the same to a GPU FJ climber.  On success, `PDHG_Destroy` and
 # `problem_clear` above it release the solve's own buffers and its
 # cuBLAS/cuSPARSE handles, so the reset frees nothing a solve still holds
-# (only a failed handle destroy, which returns early from `PDHG_Clear`,
-# leaks).  The block's last CUDA error check
+# (a failed handle destroy only leaks that handle: Patch F takes out its
+# early return from `PDHG_Clear`).  The block's last CUDA error check
 # stays, as `cudaGetLastError()`.  The text is the same in a CPU tree (the
 # block is `#if !defined(CUPDLP_CPU)`), so it is patched in both.
 set(PDLP_DIR "${SOURCE_DIR}/highs/pdlp")
@@ -4558,14 +4558,26 @@ endif()
 # The C files' other `exit` calls cannot be reached from `solveLpCupdlp` (they
 # need a matrix format, device, norm, alpha or line search it never sets).
 # The flag exists in GPU trees only; CPU trees get the zeroed structs and the
-# reading of the two return codes.
+# reading of the two return codes.  The marker is in the last replacement: a
+# run that stops half way leaves none, so the next run fails too.
+#
+# Replaces `old`, which must occur once, or as often as the optional fourth
+# argument says.
 function(pdlp_replace file old new)
     file(READ "${PDLP_DIR}/${file}" content)
-    string(FIND "${content}" "${old}" at)
-    if(at EQUAL -1)
+    set(want 1)
+    if(ARGC GREATER 3)
+        set(want ${ARGV3})
+    endif()
+    string(REPLACE "${old}" "" without "${content}")
+    string(LENGTH "${content}" length)
+    string(LENGTH "${without}" length_without)
+    string(LENGTH "${old}" length_old)
+    math(EXPR hits "(${length} - ${length_without}) / ${length_old}")
+    if(NOT hits EQUAL want)
         message(FATAL_ERROR
-            "${file} patch failed: the text '${old}' was not found (upstream "
-            "changed it?). "
+            "${file} patch failed: the text '${old}' was found ${hits} times, "
+            "not ${want} (upstream changed it?). "
             "Please update Patch F in third_party/highs_patch/apply_patch.cmake. "
             "${CLEAN_REBUILD}")
     endif()
@@ -4577,11 +4589,11 @@ file(READ "${PDLP_DIR}/CupdlpWrapper.cpp" CUPDLP_CONTENT)
 string(FIND "${CUPDLP_CONTENT}" "mip-heuristics: device failure" _device_failure_found)
 if(_device_failure_found EQUAL -1)
     set(_kernels "cupdlp/cuda/cupdlp_cuda_kernels.cuh")
-    pdlp_replace(${_kernels} "exit(EXIT_FAILURE); }" "return; }")
-    pdlp_replace(${_kernels} "goto exit_cleanup;" "CUPDLP_DEVICE_BAIL;")
+    pdlp_replace(${_kernels} "exit(EXIT_FAILURE); }" "return; }" 3)
+    pdlp_replace(${_kernels} "goto exit_cleanup;" "CUPDLP_DEVICE_BAIL;" 9)
     pdlp_replace(${_kernels}
         "  if (status != cudaSuccess) {\n    printf("
-        "  if (status != cudaSuccess) {\n    cupdlp_note_device_failure();\n    printf(")
+        "  if (status != cudaSuccess) {\n    cupdlp_note_device_failure();\n    printf(" 2)
     pdlp_replace(${_kernels}
         "  if (status != CUSPARSE_STATUS_SUCCESS) {\n"
         "  if (status != CUSPARSE_STATUS_SUCCESS) {\n    cupdlp_note_device_failure();\n")
@@ -4648,7 +4660,7 @@ cupdlp_int cuda_alloc_MVbuffer(]=])
     set(_utils "cupdlp/cupdlp_utils.c")
     pdlp_replace(${_utils}
         "CHECK_CUSPARSE(cusparseDestroySpMat("
-        "CHECK_CUSPARSE_IGNORE(cusparseDestroySpMat(")
+        "CHECK_CUSPARSE_IGNORE(cusparseDestroySpMat(" 2)
     pdlp_replace(${_utils}
         "    CHECK_CUSPARSE(cusparseDestroyDnVec(vec->cuda_vec))\n"
         "    if (vec->cuda_vec) CHECK_CUSPARSE_IGNORE(cusparseDestroyDnVec(vec->cuda_vec))\n")
@@ -4660,7 +4672,7 @@ cupdlp_int cuda_alloc_MVbuffer(]=])
         "  if (w->cusparsehandle) CHECK_CUSPARSE_IGNORE(cusparseDestroy(w->cusparsehandle))\n")
     pdlp_replace(${_utils}
         "  CHECK_CUDA(cudaFree(w->dBuffer_"
-        "  CHECK_CUDA_IGNORE(cudaFree(w->dBuffer_")
+        "  CHECK_CUDA_IGNORE(cudaFree(w->dBuffer_" 2)
     pdlp_replace(${_utils}
         "  timers->FreeDeviceMemTime += getTimeStamp() - begin;\n#endif\n\n  // Call timers_clear"
         "  if (timers) timers->FreeDeviceMemTime += getTimeStamp() - begin;\n#endif\n\n  // Call timers_clear")
@@ -4693,7 +4705,7 @@ cupdlp_int cuda_alloc_MVbuffer(]=])
 
     pdlp_replace("CupdlpWrapper.cpp"
         "#ifdef CUPDLP_GPU\n  cupdlp_float cuda_prepare_time"
-        "#ifdef CUPDLP_GPU\n  // mip-heuristics: device failure (#430).  The flag is this solve's, and an\n  // error another user of the device left pending is not.\n  cupdlp_clear_device_failure();\n  cudaGetLastError();\n  cupdlp_float cuda_prepare_time")
+        "#ifdef CUPDLP_GPU\n  // mip-heuristics (#430): the flag is this solve's, and an\n  // error another user of the device left pending is not.\n  cupdlp_clear_device_failure();\n  cudaGetLastError();\n  cupdlp_float cuda_prepare_time")
     pdlp_replace("CupdlpWrapper.cpp"
         "  if (status_cusparse != CUSPARSE_STATUS_SUCCESS) {\n"
         "  if (status_cusparse != CUSPARSE_STATUS_SUCCESS) {\n    cupdlp_note_device_failure();\n")
@@ -4731,7 +4743,7 @@ cupdlp_int cuda_alloc_MVbuffer(]=])
     pdlp_replace("CupdlpWrapper.cpp"
         "  if (check_cuda_call(cudaGetLastError(), __FILE__, __LINE__) != cudaSuccess) {\n"
         [=[
-  // mip-heuristics (#430): any failed device call of this solve, cleanup
+  // mip-heuristics: device failure (#430).  Any failed device call of this solve, cleanup
   // included, makes its result an error.
   check_cuda_call(cudaGetLastError(), __FILE__, __LINE__);
   if (cupdlp_device_failed()) {

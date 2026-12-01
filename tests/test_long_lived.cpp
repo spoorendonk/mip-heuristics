@@ -646,28 +646,6 @@ TEST_CASE("long-lived: a full queue gives an older epoch's entry up for a newer 
 
 namespace {
 
-// The `[Heur]` lines of long-lived slots (#356) among `lines`.
-std::vector<std::string> slot_lines(const std::vector<std::string>& lines) {
-    std::vector<std::string> out;
-    for (const std::string& line : lines) {
-        if (line.contains("[Heur] ") && line.contains(" phase=longlived ")) {
-            out.push_back(line);
-        }
-    }
-    return out;
-}
-
-// The value of `key` on a `key=value` trace line, empty when it is absent.
-std::string field(const std::string& line, const std::string& key) {
-    const std::string tag = " " + key + "=";
-    const size_t pos = line.find(tag);
-    if (pos == std::string::npos) {
-        return {};
-    }
-    const size_t begin = pos + tag.size();
-    return line.substr(begin, line.find_first_of(" \n", begin) - begin);
-}
-
 size_t count_field(const std::vector<std::string>& lines, const std::string& key,
                    const std::string& value) {
     return static_cast<size_t>(
@@ -1603,17 +1581,6 @@ namespace {
 void gpu_on(Highs& h, int threads) {
     slots_on(h, threads);
     require_option(h, "mip_heuristic_fj_gpu", true);
-}
-
-std::vector<std::string> gpu_lines(const std::vector<std::string>& lines) {
-    std::vector<std::string> out;
-    for (const std::string& line : slot_lines(lines)) {
-        // FJ's name, told from a CPU FJ slot's line by its `gpu_steps`.
-        if (field(line, "name") == "fj" && !field(line, "gpu_steps").empty()) {
-            out.push_back(line);
-        }
-    }
-    return out;
 }
 
 }  // namespace
