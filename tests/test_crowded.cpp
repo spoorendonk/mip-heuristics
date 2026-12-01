@@ -543,6 +543,53 @@ TEST_CASE("crowded: resume tags a better member made the incumbent's twin as the
     REQUIRE(member_tag(*owner.pool(), rejected()) == (mode == 0 ? kSolutionSourceFJ : origin));
 }
 
+// A twin better by the margin is another point: the pool keeps it, tag and all.
+TEST_CASE("crowded: resume leaves the tag of a twin better than the incumbent",
+          "[long-lived][radius]") {
+    const Cover cover;
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    LongLivedSink other(*cover.mipsolver, owner, kSolutionSourceLocalMIP);
+    REQUIRE(offer(sink, 9.0, rejected()).accepted);
+    static_cast<void>(offer(other, 10.0, feasible()));
+    owner.drain();
+    REQUIRE(cover.incumbent() == feasible());
+    owner.stop();
+    owner.carry_pool();
+    HighsLp& model = cover.mipsolver->mipdata_->presolvedModel;
+    model.row_lower_[0] = 9.0;
+    model.integrality_[9] = HighsVarType::kContinuous;
+    owner.resume();
+    REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceFJ);
+}
+
+// After a restart HiGHS may hold a point it refused as its incumbent, without
+// a bound: never fed, it has no tag to give (#444).
+TEST_CASE("crowded: an incumbent without a bound gives no tag", "[long-lived][radius]") {
+    const Cover cover;
+    HighsMipSolver& mipsolver = *cover.mipsolver;
+    LongLivedOwner owner(mipsolver);
+    SECTION("resume") {
+        LongLivedSink sink(mipsolver, owner, kSolutionSourceFJ);
+        REQUIRE(offer(sink, 9.0, rejected()).accepted);
+        owner.drain();
+        mipsolver.solution_objective_ = 9.0;
+        owner.stop();
+        owner.carry_pool();
+        mipsolver.mipdata_->incumbent = rejected();
+        mipsolver.mipdata_->presolvedModel.row_lower_[0] = 9.0;
+        owner.resume();
+    }
+    SECTION("seed") {
+        IncumbentSink chain(mipsolver, kSolutionSourceFJ);
+        REQUIRE(offer(chain, 9.0, rejected()).accepted);
+        mipsolver.mipdata_->incumbent = rejected();
+        owner.seed(chain);
+    }
+    REQUIRE(mipsolver.mipdata_->upper_bound == kHighsInf);
+    REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceFJ);
+}
+
 // A restart that ends the solve runs no `resume`: the pool is swapped at the
 // next poll, the last drain or the `[LongLivedPool]` line (#444).
 TEST_CASE("crowded: a restart that ends the solve keeps the incumbent's tag",

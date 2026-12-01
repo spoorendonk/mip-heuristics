@@ -233,13 +233,12 @@ public:
     // carried twin keeps its tag unless the incumbent is better by
     // `kImprovementObjMargin`.  It is fed under the generic tag, or, with a
     // radius and the same incumbent as at `carry_pool`, the remembered one
-    // (#438); with a radius a carried twin of equal cost goes in under that
-    // tag, not its own (#444).  The incumbent is fed unchecked, as in every
-    // epoch: HiGHS itself holds it.  When a slot or the GPU race
-    // will run, a member the new presolve made cheaper (it fixed a column at
-    // a better value) and better than HiGHS's bound, both by
-    // `kImprovementObjMargin`, is queued too, since the pool would refuse a
-    // slot's copy of it as a twin.  Logs
+    // (#438); with a radius a carried twin of equal cost goes in under the
+    // tag the incumbent is fed under, not its own (#444).  The incumbent is fed unchecked, as in
+    // every epoch: HiGHS itself holds it.  When a slot or the GPU race will run, a member the new
+    // presolve made cheaper (it fixed a column at a better value) and better than HiGHS's bound,
+    // both by `kImprovementObjMargin`, is queued too, since the pool would refuse a slot's copy of
+    // it as a twin.  Logs
     // `[LongLivedCarry]` at dev-verbose.  Solving thread, every thread
     // joined, the new `runSetup` done.
     void resume();
@@ -395,14 +394,16 @@ private:
     // Replace the pool, the carried members left out, if HiGHS has restarted
     // since it was built: no `resume` ran, so the solve is ending.
     void sync_epoch();
-    // The tag a restart's pool is fed the incumbent under (`resume`).
+    // The tag a restart's pool is fed the incumbent under (`resume`,
+    // `sync_epoch`).
     [[nodiscard]] int restart_origin() const;
     // Admit `mipdata->incumbent` under `origin`, and remember it, if HiGHS's
     // bound is below the one last fed.
     void feed_incumbent(int origin);
     // Admit it under the remembered tag: there is an incumbent.
     void admit_incumbent();
-    // Whether a member of objective `value` is HiGHS's incumbent: its twin,
+    // Whether a member of objective `value` is HiGHS's incumbent, which must
+    // have a bound: its twin,
     // and neither beats the other by the margin, as a better twin is one HiGHS
     // refused.
     [[nodiscard]] bool is_incumbent(double value, const std::vector<double>& x) const;

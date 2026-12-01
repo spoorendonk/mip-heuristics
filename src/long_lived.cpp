@@ -565,7 +565,8 @@ void LongLivedOwner::admit_incumbent() {
 
 bool LongLivedOwner::is_incumbent(double value, const std::vector<double>& x) const {
     const std::vector<double>& incumbent = mipsolver_.mipdata_->incumbent;
-    if (incumbent.empty() || !pool_->same_integers(x, incumbent)) {
+    // Without a bound it was never fed, so there is no tag to give (#444).
+    if (!(highs_bound(mipsolver_) < kHighsInf) || !pool_->same_integers(x, incumbent)) {
         return false;
     }
     const double held = pool_objective(mipsolver_, incumbent);
