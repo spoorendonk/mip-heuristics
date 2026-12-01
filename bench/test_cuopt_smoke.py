@@ -443,7 +443,7 @@ def test_long_lived_rows_count_the_modes_own_lines(monkeypatch):
         chain,
         slot("fj", "restart", 2.0),
         slot("local_mip", "end", 8.0),
-        slot("fj", "end", 4.0, gpu_steps=500),
+        slot("fj", "deadline", 4.0, gpu_steps=500),
     ]
     run_a.heuristic_samples[3].gpu_context = "pending"
 
@@ -475,7 +475,9 @@ def test_long_lived_rows_count_the_modes_own_lines(monkeypatch):
     assert "local_mip 2; " in row
     assert "GPU steps 1000, 2 GPU slots without a context" in row
     assert "restart n=2 median 2.0 max 2.0 ms" in row
-    assert "end n=4 median 6.0 max 8.0 ms" in row
+    assert "end n=2 median 8.0 max 8.0 ms" in row
+    # A slot still running at the time limit is stopped by it, not by the end.
+    assert "deadline n=2 median 4.0 max 4.0 ms" in row
     assert "B&B nodes vs main 2.200 (n=2)" in row
     assert "incumbents by source J 3 (main: J 3)" in row
 

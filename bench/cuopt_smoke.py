@@ -91,6 +91,10 @@ T_FIRST_SHIFT = 1.0
 # The shift of the B&B node ratio, in nodes.
 NODES_SHIFT = 10.0
 
+# What stops a long-lived slot: a B&B restart, the end of the solve, or the time
+# limit, which is how it ends in a run that hits it.
+JOIN_REASONS = ("restart", "end", "deadline")
+
 Results = dict[str, dict[int, dict[str, SolveResult]]]
 
 FJ_GPU = "mip_heuristic_fj_gpu=true"
@@ -602,8 +606,8 @@ def long_lived_rows(
     Finds are the accepted offers of the mode's own lines (`phase=longlived`),
     per heuristic, the GPU race's told apart by `gpu_steps`; incumbents are
     HiGHS's, by source letter, so B&B's show beside them.  A join is how long a
-    slot outlived its stop, at a restart or at the end.  Nodes are the arm's
-    over main's where both hit the limit: what the extra threads cost B&B.
+    slot outlived its stop, by what stopped it (`JOIN_REASONS`).  Nodes are the
+    arm's over main's where both hit the limit: what the extra threads cost B&B.
     """
 
     def runs_of(arm: str) -> list[SolveResult]:
@@ -659,7 +663,7 @@ def long_lived_rows(
             f"incumbents by source {sources(arm)} (main: {sources(BASELINE)}); "
             f"GPU steps {sum(h.gpu_steps or 0 for h in slots)}, "
             f"{sum(h.gpu_context == 'pending' for h in slots)} GPU slots without a "
-            f"context; join at {joins(slots, 'restart')}, {joins(slots, 'end')}; "
+            f"context; join at {', '.join(joins(slots, r) for r in JOIN_REASONS)}; "
             f"B&B nodes vs main {ratio}"
         )
     return lines
