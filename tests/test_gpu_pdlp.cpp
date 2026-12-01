@@ -25,7 +25,7 @@ namespace {
 
 constexpr int kCudaOutOfMemory = 2;  // `cudaErrorMemoryAllocation`
 constexpr int kSparseFailed = 2;     // `CUSPARSE_STATUS_ALLOC_FAILED`
-constexpr int kBlasFailed = 5;       // `CUBLAS_STATUS_ALLOC_FAILED`
+constexpr int kBlasFailed = 3;       // `CUBLAS_STATUS_ALLOC_FAILED`
 
 enum Call : std::uint8_t { kMalloc, kCopyAsync, kCopy, kSpmv, kNorm, kCalls };
 

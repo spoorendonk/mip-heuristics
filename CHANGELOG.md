@@ -343,8 +343,10 @@ linked from each entry.
   `MIP_HEURISTICS_CUDA` build, a failed CUDA, cuBLAS or cuSPARSE call of a
   PDLP solve makes that solve return an error, so Scylla's chain retires
   and the MIP solve goes on. Upstream's cuPDLP-C could exit, crash or
-  report a wrong model status instead. A run without such a failure, and
-  every CPU build, are unchanged.
+  report a wrong model status instead. In every build, a set-up
+  failure that `problem_alloc` or `PDHG_Alloc` reports, such as a failed
+  host allocation in `PDHG_Alloc`, returns that error too. A run without a
+  device or host allocation failure is unchanged.
 - **Early FJ checks its point in the presolved space** (#306): with
   `mip_heuristic_early_fj_effort` on, the point handed to HiGHS as the MIP
   start must also be feasible once crushed into the presolved model, since
