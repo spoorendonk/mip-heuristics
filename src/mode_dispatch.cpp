@@ -29,7 +29,7 @@ namespace {
 // Per-heuristic effort options (#110).  Each presolve
 // heuristic reads its own `mip_heuristic_<name>_effort` multiplier —
 // registered by `third_party/highs_patch/apply_patch.cmake`, defaults
-// documented in `docs/PARAMETERS.md` — and turns it into a budget with
+// documented in `docs/options.md` — and turns it into a budget with
 // `heuristic_effort_budget(nnz, value)`: `nnz << 10` effort units per
 // unit of the option, linear in it, so a budget still scales with model
 // size.

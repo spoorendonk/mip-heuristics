@@ -136,7 +136,7 @@ size_t run_until_stopped(const Setup& setup, const ProblemView& problem,
 // below the cost of one solve, whatever the option says.  0 disables the
 // gate entirely.  The default is registered in
 // `third_party/highs_patch/apply_patch.cmake` and pinned by
-// `tests/test_smoke.cpp`; `docs/PARAMETERS.md` carries the calibration
+// `tests/test_smoke.cpp`; `docs/options.md` carries the calibration
 // notes.
 
 // Scylla feasibility-pump heuristic (Mexi et al. 2023, Algorithm 1.1):

@@ -29,7 +29,7 @@ namespace fj {
 // worker-level gate reads FJ's own `effortSinceLastImprovement`, not
 // effort since the incumbent moved (#191; see fj_worker.cpp).  The default is registered in
 // `third_party/highs_patch/apply_patch.cmake` and pinned by
-// `tests/test_smoke.cpp`; `docs/PARAMETERS.md` carries the calibration
+// `tests/test_smoke.cpp`; `docs/options.md` carries the calibration
 // notes.
 
 // Runs N continuous `parallel::for_each` FjWorkers with per-worker

@@ -42,7 +42,7 @@ issue's decision to make, not one to take by accident here.
 
 A patience of 0 means "no staleness gate at all", not "give up immediately",
 and any patience at or above a quarter of its own effort is clamped to that
-quarter — see `docs/PARAMETERS.md` and the option records in
+quarter — see `docs/options.md` and the option records in
 `third_party/highs_patch/apply_patch.cmake`.  So the effective patience range
 is `(0, effort/4]` plus the disabling zero; a sampler is free to propose more,
 it simply buys nothing.
@@ -134,7 +134,7 @@ reasoning matters more than the default:
   does not improve with budget.  It also changes what the parameter vector
   *means*, though not in the blunt way an earlier version of this note claimed.
   Track A worked the algebra out of `make_budget` and measured it (the table and
-  the numbers are in `docs/PARAMETERS.md`, "These options do not mean the same
+  the numbers are in `docs/options.md`, "These options do not mean the same
   thing at every worker count"): for the three whole-dispatch heuristics both
   aggregates — total spend and the runner-level patience gate — are **N-invariant**,
   and only the per-worker slicing moves; FJ is the exact mirror, per-worker

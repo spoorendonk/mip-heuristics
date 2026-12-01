@@ -140,3 +140,10 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = ["matplotlib", "matplotlib.*"]
 ignore_missing_imports = true
+
+# docs/figures/make_figure.py: Pillow comes with `uv run --with` for the one
+# run that draws the card, and `extract` imports bench/'s modules from their
+# directory, which mypy does not search for a file under docs/.
+[[tool.mypy.overrides]]
+module = ["PIL", "PIL.*", "analyze_results", "parse_highs_log"]
+ignore_missing_imports = true

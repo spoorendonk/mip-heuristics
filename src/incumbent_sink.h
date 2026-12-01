@@ -63,7 +63,7 @@ struct HighsObjective {
 // `mip_heuristic_pool_radius`.
 [[nodiscard]] RadiusMode radius_mode(const HighsMipSolver& mipsolver);
 
-// The fields of the `[Pool]` and `[LongLivedPool]` log lines (docs/RUNTIME.md):
+// The fields of the `[Pool]` and `[LongLivedPool]` log lines (docs/options.md):
 // the members, their origins best first as HiGHS's display-line source codes,
 // their spread, and the pool's capacity and radius mode.
 [[nodiscard]] std::string pool_fields(const HighsMipSolver& mipsolver, SolutionPool& pool);
@@ -205,7 +205,7 @@ private:
     // not change: `highs_bound_` is never below HiGHS's bound, only stale
     // above it, and a stale value just lets a call through.  This mirrors
     // `addIncumbent`'s decision, so a HiGHS tag bump re-reads it
-    // (docs/ARCHITECTURE.md, bumping the tag).
+    // (docs/method.md, bumping the tag).
     //
     // Not the pool's `improved_best`: that clears a margin, against a
     // watermark in the worker's objective space, so an offer improving

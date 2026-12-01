@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="286" viewBox="0 0 640 286" role="img">
+<title>Primal gap over time on blp-ar98</title>
+<g fill="none" stroke="#9ca3af" stroke-width="1"><line x1="52.0" y1="244.0" x2="624.0" y2="244.0"/><line x1="52.0" y1="244.0" x2="52.0" y2="14.0"/></g>
+<line x1="52.0" y1="244.0" x2="52.0" y2="248.0" stroke="#9ca3af"/>
+<line x1="147.3" y1="244.0" x2="147.3" y2="248.0" stroke="#9ca3af"/>
+<line x1="242.7" y1="244.0" x2="242.7" y2="248.0" stroke="#9ca3af"/>
+<line x1="338.0" y1="244.0" x2="338.0" y2="248.0" stroke="#9ca3af"/>
+<line x1="433.3" y1="244.0" x2="433.3" y2="248.0" stroke="#9ca3af"/>
+<line x1="528.7" y1="244.0" x2="528.7" y2="248.0" stroke="#9ca3af"/>
+<line x1="624.0" y1="244.0" x2="624.0" y2="248.0" stroke="#9ca3af"/>
+<line x1="48.0" y1="244.0" x2="52.0" y2="244.0" stroke="#9ca3af"/>
+<line x1="48.0" y1="129.0" x2="52.0" y2="129.0" stroke="#9ca3af"/>
+<line x1="48.0" y1="14.0" x2="52.0" y2="14.0" stroke="#9ca3af"/>
+<polygon points="52.0,244.0 52.0,14.0 519.2,14.0 519.2,242.6 532.3,242.6 532.3,242.8 624.0,242.8 624.0,244.0" fill="#6b7280" fill-opacity="0.12" stroke="none"/>
+<polyline points="52.0,14.0 519.2,14.0 519.2,242.6 532.3,242.6 532.3,242.8 624.0,242.8" fill="none" stroke="#6b7280" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="52.0,244.0 52.0,14.0 53.2,14.0 53.2,181.1 53.2,181.1 53.2,181.2 53.2,181.2 53.2,181.3 130.5,181.3 130.5,241.7 145.2,241.7 145.2,241.8 183.2,241.8 183.2,242.7 433.7,242.7 433.7,243.0 549.4,243.0 549.4,243.3 624.0,243.3 624.0,244.0" fill="#be123c" fill-opacity="0.22" stroke="none"/>
+<polyline points="52.0,14.0 53.2,14.0 53.2,181.1 53.2,181.1 53.2,181.2 53.2,181.2 53.2,181.3 130.5,181.3 130.5,241.7 145.2,241.7 145.2,241.8 183.2,241.8 183.2,242.7 433.7,242.7 433.7,243.0 549.4,243.0 549.4,243.3 624.0,243.3" fill="none" stroke="#be123c" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+<line x1="185.5" y1="77.2" x2="207.5" y2="77.2" stroke="#be123c" stroke-width="2.5"/>
+<line x1="185.5" y1="97.2" x2="207.5" y2="97.2" stroke="#6b7280" stroke-width="2.5"/>
+<g fill="#111827" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12"><text x="52.0" y="261.0" text-anchor="middle">0</text><text x="147.3" y="261.0" text-anchor="middle">100</text><text x="242.7" y="261.0" text-anchor="middle">200</text><text x="338.0" y="261.0" text-anchor="middle">300</text><text x="433.3" y="261.0" text-anchor="middle">400</text><text x="528.7" y="261.0" text-anchor="middle">500</text><text x="624.0" y="261.0" text-anchor="middle">600</text><text x="44.0" y="248.0" text-anchor="end">0</text><text x="44.0" y="133.0" text-anchor="end">1</text><text x="44.0" y="18.0" text-anchor="end">2</text><text x="624.0" y="278.0" text-anchor="end">time (s)</text><text transform="translate(14 129.0) rotate(-90)" text-anchor="middle">primal gap (2: no solution)</text><text x="215.5" y="81.2">with mip-heuristics: primal integral 0.09</text><text x="215.5" y="101.2">HiGHS alone: primal integral 1.64</text></g>
+</svg>

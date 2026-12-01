@@ -188,7 +188,7 @@ bool repair_walk(PropEngine& E, HighsInt max_steps, double noise, Rng& rng, size
     // set is then maintained incrementally, one column at a time.
     //
     // O(`nrow`), at every refuted node, where a refuted node used to cost
-    // O(1) -- see `docs/PARAMETERS.md`.  A soft restart pays it again, so
+    // O(1) -- see `docs/options.md`.  A soft restart pays it again, so
     // a 200-step walk can pay it up to 1 + 200/`kSoftRestartPeriod` times.
     // An earlier version repaired the set incrementally there instead,
     // from the columns the restart had undone; that was measurably cheaper
@@ -365,7 +365,7 @@ bool repair_walk(PropEngine& E, HighsInt max_steps, double noise, Rng& rng, size
             // among moves none of which satisfies the row outright, and for
             // consistency with `walksat_select_move`, which has made the
             // same choice at the leaf since before this existed.  Recorded
-            // in `docs/PARAMETERS.md` beside `repair_noise`.
+            // in `docs/options.md` beside `repair_noise`.
             const HighsInt cbeg = csc_start[j];
             const HighsInt cend = csc_start[j + 1];
             effort += static_cast<size_t>(cend - cbeg);

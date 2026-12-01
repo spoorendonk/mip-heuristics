@@ -85,7 +85,7 @@ namespace heuristics {
 // shorter than the creation ends when the creation does.
 //
 // Not reproducible: the worker stops when presolve returns, so what it finds
-// depends on timing even at `threads=1` (docs/REPRODUCIBILITY.md).
+// depends on timing even at `threads=1` (docs/results.md).
 //
 // C++11, like the other headers inserted into HiGHS's own sources:
 // `apply_patch.cmake` includes it into `HighsMipSolver.cpp`.

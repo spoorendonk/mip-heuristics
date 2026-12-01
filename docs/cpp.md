@@ -1,6 +1,6 @@
 # C++ reference
 
-A caller of `highs` sets [options](PARAMETERS.md) and includes nothing of
+A caller of `highs` sets [options](options.md) and includes nothing of
 ours. This page is for a caller of `mip_heuristics_core`, the heuristics
 without the solver (the README's *As a subproject*): build the view with
 `make_problem`, receive what the workers find through a `SolutionSink`, and

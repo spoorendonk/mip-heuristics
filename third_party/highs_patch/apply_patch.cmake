@@ -94,7 +94,7 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # Version 11 replaces all eight effort and patience defaults with the
 # values #113's calibration probe measured.  They are record defaults, so
 # they are inserted text.  See `bench/ablation_effort/` for the derivation
-# and `docs/PARAMETERS.md` for the rule; the short version is that effort
+# and `docs/options.md` for the rule; the short version is that effort
 # is the median budget that reached a dispatch's last incumbent
 # improvement, and patience is the measured wait for the next one, clamped
 # to a quarter of the ceiling so a barren dispatch cannot spend the whole
@@ -985,7 +985,7 @@ if(_src_cpp_found EQUAL -1)
     # `bench/check_vanilla_equivalence.py` diffs against an unpatched binary
     # — compare whole logs rather than a filtered subset of them.  (Zeroing
     # our seven is the ablation with our heuristics disabled, not a vanilla
-    # baseline; see docs/REPRODUCIBILITY.md.)
+    # baseline; see docs/results.md.)
     #
     # The literal {4, 9, 14, 19} is deliberate — reusing `last_enum` here
     # would print [14, 24) and list the seven custom sources in the *third*

@@ -639,7 +639,7 @@ if(_bench_py)
         )
     endif()
 
-    # docs/PARAMETERS.md documents ~50 tuning constants by name; this fails the
+    # docs/options.md documents ~50 tuning constants by name; this fails the
     # suite when one is renamed or deleted without the entry following it (a
     # `kWeightFj` entry outlived its constant that way, default value and all).
     # Registered outside the pytest gate above because it needs only the

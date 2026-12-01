@@ -18,7 +18,7 @@
 class HighsMipSolver;
 
 // The floor on one solve's PDLP iteration limit, whatever cap a caller
-// derived (`docs/PARAMETERS.md`).
+// derived (`docs/options.md`).
 inline constexpr HighsInt kMinPdlpIterCap = 100;
 
 // Thread-safe wrapper around a single PDLP `Highs` instance shared by N

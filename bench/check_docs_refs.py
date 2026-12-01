@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that docs/PARAMETERS.md still describes constants that exist.
+"""Verify that docs/options.md still describes constants that exist.
 
 The parameter reference documents ~50 tuning constants, each as a
 `### \\`kName\\`` heading followed by a `- **File**: \\`src/x.h\\`` line.  Two
@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DOC_PATH = REPO_ROOT / "docs" / "PARAMETERS.md"
+DOC_PATH = REPO_ROOT / "docs" / "options.md"
 
 # `### `kFoo`` or `### `kFoo`, `kBar`` — a heading naming one or more constants.
 # Headings with no backticked symbol (prose headings such as "### FeasibilityJump

@@ -396,7 +396,7 @@ fi
 # Skipped when the push changes only documentation: `*.md` other than
 # CLAUDE.md (its blocks are this CI's commands), README.md and those under
 # docs/ (ctest's `docs_build` builds the site from them, and
-# `docs_parameter_references` checks docs/PARAMETERS.md; a project edit to
+# `docs_parameter_references` checks docs/options.md; a project edit to
 # wcp's hook), LICENSE, .gitignore.
 
 #: The test-name prefix of a project's per-source clang-tidy tests.

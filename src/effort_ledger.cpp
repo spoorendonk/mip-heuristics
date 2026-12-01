@@ -147,7 +147,7 @@ void EffortLedger::book(const char* name, const char* phase, size_t effort, bool
     // offers to the rerun chain's line.  `join_ms` (#356), on a slot's line
     // only and after it, is how long the slot ran past the stop or the time
     // limit, the bound a stop's latency is documented against
-    // (docs/RUNTIME.md).  `gpu_context=pending`, last, on the long-lived GPU
+    // (docs/options.md).  `gpu_context=pending`, last, on the long-lived GPU
     // race's line only (#340), is a race that ended while the CUDA context
     // was still being created: `gpu_steps=0` alone cannot tell it from a
     // race whose climbers never stepped for another reason, and it warns

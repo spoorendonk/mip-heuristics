@@ -27,7 +27,7 @@ namespace fpr {
 // = 1810 x nnz, and 2048 is the neighbouring power of two (1.13x).  0
 // disables the gate entirely.  The default is registered in
 // `third_party/highs_patch/apply_patch.cmake` and pinned by
-// `tests/test_smoke.cpp`; `docs/PARAMETERS.md` carries the calibration
+// `tests/test_smoke.cpp`; `docs/options.md` carries the calibration
 // notes.
 
 // Runs N continuous `parallel::for_each` FprWorkers with per-worker

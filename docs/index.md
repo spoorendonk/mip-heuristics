@@ -1,19 +1,47 @@
-# mip-heuristics
-
 ```{include} ../README.md
-:start-after: "<!-- docs/index.md includes the README from here. -->"
 :relative-docs: docs/
 :relative-images:
+:start-after: <!-- docs:start -->
+:end-before: <!-- figure:start -->
+```
+
+% Drawn by figures/make_figure.py from the v0.1.0 headline runs; one copy per colour mode.
+
+```{figure} figures/primal-gap-light.svg
+:figclass: only-light
+:align: center
+:width: 640px
+:alt: Primal gap over time on blp-ar98: with the heuristics a solution comes at 1.3 s and a gap near 2% at 82 s; HiGHS alone has none until 490 s.
+
+Primal gap over 600 s on the `mipfeas` instance `blp-ar98`, HiGHS with and
+without the heuristics (v0.1.0, 16 workers): the shaded area is each run's
+primal integral.
+```
+
+```{figure} figures/primal-gap-dark.svg
+:figclass: only-dark
+:align: center
+:width: 640px
+:alt: Primal gap over time on blp-ar98: with the heuristics a solution comes at 1.3 s and a gap near 2% at 82 s; HiGHS alone has none until 490 s.
+
+Primal gap over 600 s on the `mipfeas` instance `blp-ar98`, HiGHS with and
+without the heuristics (v0.1.0, 16 workers): the shaded area is each run's
+primal integral.
+```
+
+```{include} ../README.md
+:relative-docs: docs/
+:relative-images:
+:start-after: <!-- figure:end -->
 ```
 
 ```{toctree}
 :hidden:
 
-PARAMETERS
-ARCHITECTURE
-RUNTIME
-BENCHMARKING
-REPRODUCIBILITY
-DEVELOPMENT
+quickref
+options
+results
+method
 cpp
+development
 ```

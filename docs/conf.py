@@ -1,6 +1,6 @@
 """Sphinx configuration for the mip-heuristics documentation site.
 
-Build it from the repository root (see DEVELOPMENT.md, Documentation site):
+Build it from the repository root (see development.md, Documentation site):
 
     uv run --only-group docs sphinx-build -W -b html docs build/docs/html
 
@@ -14,6 +14,7 @@ import html
 import os
 import re
 import shutil
+import struct
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -100,8 +101,7 @@ extensions = [
 ]
 
 # docs/README.md lists the source papers beside their PDFs, a page of the
-# repository rather than of the site; the README links docs/ on GitHub, which
-# shows it.
+# repository rather than of the site; method.md's references link it on GitHub.
 exclude_patterns = ["README.md"]
 
 html_theme = "furo"
@@ -109,6 +109,12 @@ html_theme = "furo"
 html_title = f"mip-heuristics {release}"
 html_baseurl = "https://spoorendonk.dk/mip-heuristics/"
 
+# The site's identity: an accent colour (rose), and a logo and favicon cut from
+# the landing page's figure. figures/make_figure.py draws the figure and the
+# logos in these colours, and the favicon in a rose between them; change them
+# there too.
+ACCENT_LIGHT = "#be123c"
+ACCENT_DARK = "#fb7185"
 # The GitHub mark (Octicons' mark-github).
 GITHUB_ICON = (
     '<svg stroke="currentColor" fill="currentColor" stroke-width="0" '
@@ -153,21 +159,53 @@ html_theme_options = {
             "class": "",
         },
     ],
+    "light_css_variables": {
+        "color-brand-primary": ACCENT_LIGHT,
+        "color-brand-content": ACCENT_LIGHT,
+    },
+    "dark_css_variables": {
+        "color-brand-primary": ACCENT_DARK,
+        "color-brand-content": ACCENT_DARK,
+    },
+    "light_logo": "logo-light.svg",
+    "dark_logo": "logo-dark.svg",
 }
+# The logos and the link-preview card are named one by one, so that _static
+# gets no copy of the script or its data.
+html_static_path = [
+    "figures/logo-light.svg",
+    "figures/logo-dark.svg",
+    "figures/primal-gap-card.png",
+]
+html_favicon = "figures/favicon.svg"
 
 # The site in a sentence: the landing page's description in link previews and
-# search results, and llms.txt's summary. The page's own first paragraph,
-# which they would take otherwise, is the README's badge row.
+# search results, and llms.txt's summary: one sentence, where the page's own
+# first paragraph, which they would take otherwise, is the README's intro.
 SUMMARY = (
-    "mip-heuristics is an open reference implementation and evaluation of four "
-    "primal heuristics for mixed-integer programming (FeasibilityJump, FPR, "
-    "LocalMIP and Scylla), compiled into HiGHS through a patched build."
+    "mip-heuristics adds a chain of primal heuristics for mixed-integer "
+    "programming (FeasibilityJump, FPR, LocalMIP, Scylla, ruin-and-repair and "
+    "recombination) to HiGHS through a patched build, so that it finds good "
+    "solutions sooner: a command-line solver, a C++ library and Python bindings."
 )
 
 # Open Graph tags, so that a link to the site shows a card on LinkedIn and
-# elsewhere.
+# elsewhere. The image is a PNG, as they render no SVG; figures/make_figure.py
+# draws it, and its size is read from its PNG header.
+CARD = ROOT / "docs" / "figures" / "primal-gap-card.png"
+CARD_WIDTH, CARD_HEIGHT = struct.unpack(">II", CARD.read_bytes()[16:24])
 ogp_site_url = html_baseurl
 ogp_site_name = "mip-heuristics"
+ogp_image = "_static/primal-gap-card.png"
+ogp_image_alt = (
+    "Primal gap over time on one MIPLIB instance: HiGHS with the heuristics "
+    "has a solution within seconds, HiGHS alone after 490 seconds."
+)
+ogp_custom_meta_tags = (
+    f'<meta property="og:image:width" content="{CARD_WIDTH}" />',
+    f'<meta property="og:image:height" content="{CARD_HEIGHT}" />',
+    '<meta name="twitter:card" content="summary_large_image" />',
+)
 
 
 def _describe_landing_page(

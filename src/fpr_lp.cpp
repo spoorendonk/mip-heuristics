@@ -437,7 +437,7 @@ public:
             // than per arm, and the trigger re-rolls `arm_idx_` uniformly
             // over the whole pool, so the six dive/diveprop arms' higher
             // odds of reaching a leaf cannot starve any arm.  Reasoning in
-            // `docs/PARAMETERS.md` under `kStaleAttemptThreshold`.
+            // `docs/options.md` under `kStaleAttemptThreshold`.
             // `effort_at`: this worker's cumulative charge including the
             // attempt that just produced the solution.  `LpFprWorker` keeps
             // no `WorkerBudgetState`, so `total_effort_` below is the

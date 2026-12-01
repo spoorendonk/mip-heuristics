@@ -10,7 +10,7 @@ def _write(tmp_path: Path, doc: str, sources: dict[str, str]) -> tuple[Path, Pat
     (root / "src").mkdir(parents=True, exist_ok=True)
     for name, body in sources.items():
         (root / name).write_text(body)
-    doc_path = root / "PARAMETERS.md"
+    doc_path = root / "options.md"
     doc_path.write_text(doc)
     return doc_path, root
 
@@ -109,5 +109,5 @@ def test_prose_heading_without_symbol_still_checks_the_file(tmp_path):
 
 
 def test_real_parameters_doc_has_no_stale_references():
-    """Guards the checked-in docs/PARAMETERS.md itself."""
+    """Guards the checked-in docs/options.md itself."""
     assert check() == []

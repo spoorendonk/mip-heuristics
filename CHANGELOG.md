@@ -257,7 +257,7 @@ linked from each entry.
   (longer on a large model) restarts at random: from the checkpoint with
   30% of its columns redrawn on an even seed, from scratch on an odd one.
   cuOpt's restart can never fire as written; this follows its evident
-  intent, recorded as a deviation in `docs/PARAMETERS.md`. A default run is
+  intent, recorded as a deviation in `docs/options.md`. A default run is
   unchanged: the option stays off.
 - **FJ's lanes perturb a stalled feasible search** (#382, part of #368):
   with `mip_heuristic_fj_personas` on, a worker on any lane but 0 that sits

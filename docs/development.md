@@ -1,6 +1,6 @@
-# Development details
+# Development
 
-Moved from CLAUDE.md (#202): the long form of its CMake, testing, development-workflow, code-navigation and build sections. CLAUDE.md keeps the short rules; the reasons and mechanisms are here.
+Building, testing and working on the code: CMake, the tests, the workflow, the documentation site, the Python package and the GPU build.
 
 ## Code Navigation
 
