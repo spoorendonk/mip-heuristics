@@ -188,8 +188,7 @@ std::vector<std::string> traced_solve(int dev_level) {
 //
 // `kTracedNames` below is asserted against the union of the five, so the
 // coverage cannot silently lapse again if a default moves.  That assertion
-// is its own `TEST_CASE` since #146 — it is contention-sensitive where the
-// monotonicity check is not, and a starved heuristic should fail a test
+// is its own `TEST_CASE` since #146: a starved heuristic should fail a test
 // named for coverage rather than one named for an invariant it kept.
 struct Fixture {
     const char* instance;
@@ -202,9 +201,9 @@ constexpr std::array<Fixture, 5> kFixtures = {{
     // FPR and LocalMIP alone, for the reason Scylla is below (#447).  In the
     // chain FJ fills the pool first, and with FJ's lanes on (#312) FPR had no
     // offer accepted in at least 177 of 200 solves at each of `threads` 6, 8,
-    // 12 and 16 (0 of 200 with the lanes off, at 6 and 16), and LocalMIP none
-    // in 200 of 200 at 1.  Alone, the pool holds at most HiGHS's incumbent
-    // when the heuristic starts, and a pool that is not full refuses only a
+    // 12 and 16 (0 of 200 with the lanes off, at 6 and 16).  LocalMIP had none
+    // in 200 of 200 at `threads` 1.  Alone, the pool holds at most HiGHS's
+    // incumbent when the heuristic starts, and a pool that is not full refuses only a
     // twin: what is left to measurement is that the heuristic finds a
     // feasible point, as both did in each of 100 solves at every thread count
     // measured (1 to 32).
@@ -392,9 +391,9 @@ TEST_CASE("heursol: effort_at is monotone within a worker slot", "[heursol]") {
 // not shorten a dispatch and the tag protects no wall-clock threshold as it
 // does in `test_deadline.cpp`.  Each heuristic has a fixture in which no
 // other fills the pool before it (FJ's is the chain, which it opens), so
-// the workers' race decides neither an acceptance nor this assertion.  The
-// tag keeps the run like the ones the fixtures were measured under, with
-// the cores to itself.
+// the workers' race decides which offers are accepted and how many, but not
+// whether a first one that is no twin is.  The tag is kept; nothing measured
+// shows that the case needs it.
 //
 // `threads` stays unset: the case holds at any count, and a pinned one would
 // hide what only another count shows, as the loss at 6 and 16 threads was
