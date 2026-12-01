@@ -233,8 +233,9 @@ public:
     // carried twin keeps its tag unless the incumbent is better by
     // `kImprovementObjMargin`.  It is fed under the generic tag, or, with a
     // radius and the same incumbent as at `carry_pool`, the remembered one
-    // (#438).  The incumbent is fed unchecked,
-    // as in every epoch: HiGHS itself holds it.  When a slot or the GPU race
+    // (#438); with a radius a carried twin of equal cost goes in under that
+    // tag, not its own (#444).  The incumbent is fed unchecked, as in every
+    // epoch: HiGHS itself holds it.  When a slot or the GPU race
     // will run, a member the new presolve made cheaper (it fixed a column at
     // a better value) and better than HiGHS's bound, both by
     // `kImprovementObjMargin`, is queued too, since the pool would refuse a
@@ -394,6 +395,8 @@ private:
     // Replace the pool, the carried members left out, if HiGHS has restarted
     // since it was built: no `resume` ran, so the solve is ending.
     void sync_epoch();
+    // The tag a restart's pool is fed the incumbent under (`resume`).
+    [[nodiscard]] int restart_origin() const;
     // Admit `mipdata->incumbent` under `origin`, and remember it, if HiGHS's
     // bound is below the one last fed.
     void feed_incumbent(int origin);
@@ -417,7 +420,7 @@ private:
     // generic tag from the constructor: after a restart HiGHS may hold an
     // incumbent without a bound, which is never fed.
     int incumbent_origin_ = 0;
-    // Between `carry_pool` and `resume`: the incumbent's original objective.
+    // At the last `carry_pool`: the incumbent's original objective.
     double carried_objective_ = 0.0;
     // Crowded points HiGHS may still refuse before its bound falls or an
     // epoch ends (#432).

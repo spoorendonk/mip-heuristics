@@ -445,6 +445,8 @@ void LongLivedOwner::resume() {
         !long_lived_slot_specs(options, mipsolver_.mipdata_->ARindex_.size()).empty() ||
         (long_lived_gpu_requested(options) && !gpu_failed_);
     const double bound = highs_bound(mipsolver_) + model.offset_;
+    const bool radius = pool_->has_radius();
+    const int origin = restart_origin();
     size_t kept = 0;
     for (const CarriedMember& member : carried_) {
         std::vector<double> x;
@@ -458,15 +460,15 @@ void LongLivedOwner::resume() {
             static_cast<void>(
                 queue_.push(pool_epoch_, member.source, highs_objective(model.col_cost_, x), x));
         }
+        // One the new presolve made the incumbent's twin refuses it, so it goes
+        // in as the incumbent (#444).
+        const int source = radius && is_incumbent(objective, x) ? origin : member.source;
         static_cast<void>(pool_->try_add(
-            objective, std::make_shared<const std::vector<double>>(std::move(x)), member.source));
+            objective, std::make_shared<const std::vector<double>>(std::move(x)), source));
     }
     const size_t carried = carried_.size();
     carried_.clear();
-    // The new presolve moves the bound's reference, so the objective in the
-    // original space, untouched by it, says whether HiGHS found a new one.
-    const bool same = mipsolver_.solution_objective_ == carried_objective_;
-    feed_incumbent(pool_->has_radius() && same ? incumbent_origin_ : kSolutionSourceHeuristic);
+    feed_incumbent(origin);
     highsLogDev(options.log_options, HighsLogType::kVerbose,
                 "[LongLivedCarry] epoch=%d carried=%zu kept=%zu dropped=%zu\n", pool_epoch_,
                 carried, kept, carried - kept);
@@ -524,7 +526,14 @@ void LongLivedOwner::sync_epoch() {
     // epoch's does from the constructor: a sink built over an empty one
     // would count every offer as an improvement, and a restart source would
     // find no best member.
-    feed_incumbent(kSolutionSourceHeuristic);
+    feed_incumbent(restart_origin());
+}
+
+int LongLivedOwner::restart_origin() const {
+    // The new presolve moves the bound's reference, so the objective in the
+    // original space, untouched by it, says whether HiGHS found a new one.
+    const bool same = mipsolver_.solution_objective_ == carried_objective_;
+    return pool_->has_radius() && same ? incumbent_origin_ : kSolutionSourceHeuristic;
 }
 
 void LongLivedOwner::swap_pool() {

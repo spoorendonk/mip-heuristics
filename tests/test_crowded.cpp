@@ -504,6 +504,71 @@ TEST_CASE("crowded: resume takes no tag from a better member HiGHS refused",
     REQUIRE(member_tag(*owner.pool(), incumbent) == kSolutionSourceHeuristic);
 }
 
+// Nothing crowds that better member out here, so it is the one the pool keeps:
+// under the incumbent's tag (#444).
+TEST_CASE("crowded: resume tags a better member made the incumbent's twin as the incumbent",
+          "[long-lived][radius]") {
+    const int mode = GENERATE(0, 1);
+    CAPTURE(mode);
+    const Cover cover(mode);
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    LongLivedSink other(*cover.mipsolver, owner, kSolutionSourceLocalMIP);
+    REQUIRE(offer(sink, 9.0, rejected()).accepted);
+    owner.drain();
+    REQUIRE(cover.incumbent().empty());
+    static_cast<void>(offer(other, 10.0, feasible()));
+    owner.drain();
+    REQUIRE(cover.incumbent() == feasible());
+    REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceLocalMIP);
+    owner.stop();
+    owner.carry_pool();
+    int origin = kSolutionSourceLocalMIP;
+    SECTION("the same incumbent") {}
+    SECTION("one HiGHS found during the restart") {
+        cover.mipsolver->mipdata_->trySolution(better_feasible(), kSolutionSourceHeuristic);
+        REQUIRE(cover.incumbent() == better_feasible());
+        origin = kSolutionSourceHeuristic;
+    }
+    // Stands in for a presolve that fixes the columns they differ in.
+    HighsLp& model = cover.mipsolver->mipdata_->presolvedModel;
+    model.row_lower_[0] = 9.0;
+    for (const int j : {9, 10}) {
+        model.integrality_[j] = HighsVarType::kContinuous;
+        model.col_cost_[j] = 0.0;
+    }
+    owner.resume();
+    REQUIRE(member_tag(*owner.pool(), cover.incumbent()) == kSolutionSourceNone);
+    // At 0 the member keeps its own, as before the option.
+    REQUIRE(member_tag(*owner.pool(), rejected()) == (mode == 0 ? kSolutionSourceFJ : origin));
+}
+
+// A restart that ends the solve runs no `resume`: the pool is swapped at the
+// next poll, the last drain or the `[LongLivedPool]` line (#444).
+TEST_CASE("crowded: a restart that ends the solve keeps the incumbent's tag",
+          "[long-lived][radius]") {
+    const int mode = GENERATE(0, 1);
+    CAPTURE(mode);
+    const Cover cover(mode);
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    REQUIRE(offer(sink, 10.0, feasible()).accepted);
+    owner.drain();
+    REQUIRE(cover.incumbent() == feasible());
+    owner.stop();
+    owner.carry_pool();
+    ++cover.mipsolver->mipdata_->numRestarts;
+    SECTION("the same incumbent") {
+        REQUIRE(member_tag(*owner.pool(), feasible()) ==
+                (mode == 0 ? kSolutionSourceHeuristic : kSolutionSourceFJ));
+    }
+    SECTION("one HiGHS found during the restart has none to keep") {
+        cover.mipsolver->mipdata_->trySolution(better_feasible(), kSolutionSourceHeuristic);
+        REQUIRE(cover.incumbent() == better_feasible());
+        REQUIRE(member_tag(*owner.pool(), better_feasible()) == kSolutionSourceHeuristic);
+    }
+}
+
 // The chain's copy of the incumbent has the generic tag, the shared pool's its
 // finder's: the remembered tag, the finder's, counts.
 TEST_CASE("crowded: seed after a resume takes no tag from the chain's generic copy",
