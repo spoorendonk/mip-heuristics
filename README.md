@@ -59,15 +59,11 @@ Later releases have not been benchmarked yet; from v0.1.10 on they run on HiGHS 
 
 ## Usage
 
-Build the `highs` command line, or install the Python package (both compile the patched HiGHS):
-
 ```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)
-pip install git+https://github.com/spoorendonk/mip-heuristics
+pip install git+https://github.com/spoorendonk/mip-heuristics    # the Python package; compiles the patched HiGHS
 ```
 
-The heuristics' options are HiGHS options, set in an options file, not as command-line flags. A patched binary says so on the third line of its log:
+In a clone, with `./build/bin/highs` built as in the [quick reference](docs/quickref.md). The patch's options are HiGHS options, set in an options file:
 
 ```console
 $ printf 'mip_heuristic_fj_effort = 0\nmip_heuristic_local_mip_effort = 0\n' > run.opts
@@ -77,10 +73,8 @@ Includes third-party software components, see THIRD_PARTY_NOTICES.md for full de
 mip-heuristics patch active (custom MIP presolve heuristics; spoorendonk/mip-heuristics)
 ```
 
-From Python, the package is HiGHS's own `highspy` built against the patched HiGHS, under the name `mip_heuristics`:
-
 ```python
-from mip_heuristics import Highs
+from mip_heuristics import Highs  # HiGHS's highspy, built on the patched HiGHS
 
 h = Highs()
 h.setOptionValue("mip_heuristic_fj_effort", 0.0)  # FJ off, the rest at the defaults
@@ -89,18 +83,7 @@ h.run()
 print(h.getModelStatus(), h.getInfo().objective_function_value)
 ```
 
-From C++, link the `highs` target this project builds:
-
-```cmake
-include(FetchContent)
-FetchContent_Declare(mip_heuristics
-    GIT_REPOSITORY https://github.com/spoorendonk/mip-heuristics.git
-    GIT_TAG        v0.1.12)
-FetchContent_MakeAvailable(mip_heuristics)
-target_link_libraries(my_solver PRIVATE highs)
-```
-
-More: [Quick reference](docs/quickref.md) · [Options](docs/options.md) · [Results](docs/results.md) · [Method](docs/method.md).
+More: [Quick reference](docs/quickref.md) · [Options](docs/options.md) · [Results](docs/results.md) · [Method](docs/method.md) · [C++ reference](docs/cpp.md).
 
 ## Citing
 

@@ -263,10 +263,11 @@ Custom MIP (Mixed-Integer Programming) heuristics integrated into the HiGHS solv
 
 **Reader-facing docs** (the site, `docs/`), kept in sync with this file — update both when the behaviour they describe moves:
 - `README.md` — the landing page: problem, method, the results table, usage, citing. ~150 lines.
-- `docs/quickref.md` — the user's entry points, output lines and silent mistakes, as code blocks and one-line notes.
+- `docs/quickref.md` — Terminal (every command once), Python and C++ blocks, and bullets for the output lines and exit status only.
 - `docs/options.md` — a short intro and the patch's options as the solver writes them. **Generated and checked** (`options_doc`, `bench/options_doc.py`): after changing an option's description or default, rerun its command with `--write`. The descriptions live in `_patch_options` in `apply_patch.cmake` and read as finished text too.
 - `docs/results.md` — setup, known issues, the table, the reproduce commands. Its table and README's are **generated and checked** (`results_tables`, `bench/analyze_results.py --check`) from `bench/headline/runs.csv`.
-- `docs/method.md` — short math and `text` pseudocode per heuristic, and the feature table.
+- `docs/method.md` — short math and `{pcode}` pseudocode per heuristic (sphinxcontrib-pseudocode, MathJax 3 and pseudocode.js vendored in `docs/_static/`; `-W` misses a block that fails to typeset, so look at the page), and the feature table.
+- `docs/cpp.md` — the CMake use, its `GIT_TAG` the latest release (`docs_cpp_pin`), and the core's API.
 - `CHANGELOG.md` — notable option and behaviour changes, under `## Unreleased` until a release, grouped by `### Added` / `### Changed` / `### Removed`. **An entry is due in the commit that adds or removes a `mip_heuristic_*` option, changes an option's default, or changes what a default run does**; it links the issues and says what a default run now does. Measurements stay in the issues.
 
 **Every page under `docs/` and the README read as finished at the commit, and stay short** (bullets, tables and near one-liners; each fact once): no issue or PR numbers, no commit hashes (release tags only), no development status. Every code fence names its language. History goes to `CHANGELOG.md` and the issues; contributor detail to `dev/`. The README never mentions agents or LLMs. The gate skips `docs_build` on a host without doxygen: build the site by hand (Quick reference) before landing a docs change.

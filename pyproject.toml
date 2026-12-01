@@ -59,13 +59,17 @@ dev = [
 ]
 # The documentation site (docs/conf.py); ctest's docs_build builds it with
 # them, and the docs workflow with `uv run --only-group docs`.
+# sphinxcontrib-pseudocode's wheel also installs top-level `docs` and `tests`
+# packages, so it stays in this group, never in the package's dependencies.
 docs = [
     "breathe>=5.1.0",
     "furo>=2025.12.19",
     "myst-parser>=4.0.1",
     "sphinx>=8.1.3",
     "sphinx-llms-txt>=0.7.1",
+    "sphinxcontrib-pseudocode>=0.8.0",
     "sphinxext-opengraph>=0.13.0",
+    "types-pygments>=2.19.0",
 ]
 
 # docs too, so that `uv sync` keeps the venv able to run the docs_build test
@@ -143,8 +147,7 @@ ignore_missing_imports = true
 
 # docs/figures/make_figure.py: Pillow comes with `uv run --with` for the one
 # run that draws the card, and `extract` imports bench/'s modules from their
-# directory, which mypy does not search for a file under docs/.  docs/conf.py's
-# bash lexer imports Pygments, which Sphinx brings and ships no stubs for.
+# directory, which mypy does not search for a file under docs/.
 [[tool.mypy.overrides]]
-module = ["PIL", "PIL.*", "analyze_results", "parse_highs_log", "pygments", "pygments.*"]
+module = ["PIL", "PIL.*", "analyze_results", "parse_highs_log"]
 ignore_missing_imports = true

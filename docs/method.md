@@ -2,6 +2,7 @@
 
 The heuristics run inside HiGHS's MIP solve, after presolve and before the root LP, as a fixed chain: FeasibilityJump → FPR → LocalMIP → Scylla → ruin-and-repair → recombination.
 Each entry runs on parallel workers (HiGHS's `threads`) that share one solution pool and hand every improving point to HiGHS; the chain runs again after a restart that re-enters the pre-root heuristics, and inside a RENS/RINS sub-MIP unless `mip_heuristic_skip_submip_chain` or long-lived threads are on.
+The algorithms show each heuristic's core and leave out guards, tolerances and caps, which are in the source.
 
 ## Budget
 
@@ -21,16 +22,27 @@ t_j = \arg\min_{v \in D_j,\ v \neq x_j} \sum_i w_i\, \nu_i\big(x + (v - x_j) e_j
 s_j = \sum_i w_i \big[\nu_i(x) - \nu_i(x + (t_j - x_j) e_j)\big] - w_0\, c_j (t_j - x_j).
 $$
 
-```text
-FJ(x0, seed)
-  x ← x0;  w_i ← 1 on every row, w_0 ← 0;  compute t_j, s_j for every column
-  while budget, patience and deadline left:
-    if some s_j > 0:  j ← best of 25 sampled columns with s_j > 0
-    else:                                   # local minimum
-      w_i ← w_i + 1 on every violated row (w_0 ← w_0 + 1 if none)
-      j ← best column of one random violated row (a random column if none)
-    x_j ← t_j;  update t, s of the columns sharing a row with j
-    if x is feasible and better:  offer x
+```{pcode}
+\begin{algorithm}
+\caption{FeasibilityJump}
+\begin{algorithmic}
+\Procedure{FJ}{$x^0$, seed}
+  \State $x \gets x^0$; $w_i \gets 1$ on every row, $w_0 \gets 0$; compute $t_j, s_j$ for every column
+  \While{budget, patience and deadline are left}
+    \If{some $s_j > 0$}
+      \State $j \gets$ the best of 25 sampled columns with $s_j > 0$
+    \Else
+      \State $w_i \gets w_i + 1$ on every violated row ($w_0 \gets w_0 + 1$ if none) \Comment{local minimum}
+      \State $j \gets$ the best column of one random violated row (a random column if none)
+    \EndIf
+    \State $x_j \gets t_j$; update $t$ and $s$ of the columns sharing a row with $j$
+    \If{$x$ is feasible and better}
+      \State offer $x$
+    \EndIf
+  \EndWhile
+\EndProcedure
+\end{algorithmic}
+\end{algorithm}
 ```
 
 - It is HiGHS's own FJ (`feasibilityjump.hh`), on N workers with distinct seeds. By default every worker but those of lane 0 takes its lane's start, weights and moves ([FJ personas](#fj-personas)); the pseudocode above and the start rule here are lane 0's, and every worker's with `mip_heuristic_fj_personas` and `mip_heuristic_fj_exchange` both `false`. A worker starts from the pool's best point, else HiGHS's incumbent, else FJ's bound start; a worker that finishes or stalls is rebuilt from the pool.
@@ -48,22 +60,38 @@ M_i = \sum_{a_{ij} > 0} a_{ij} u_j + \sum_{a_{ij} < 0} a_{ij} l_j, \quad
 \text{viol}_i = \max\{0,\ m_i - U_i,\ L_i - M_i\}.
 $$
 
-```text
-FPR(P, variable order π, value rule, mode)
-  E ← propagation engine on P;  Q ← [root]
-  while Q ≠ ∅ and budget, deadline left:
-    (x_j = v, mark) ← pop(Q);  backtrack E to the mark
-    infeas ← fix x_j = v in E             # refuted if one of j's rows has no completion
-    if not infeas and mode propagates:  infeas ← propagate(E)
-    if infeas and mode repairs:         infeas ← repair walk: shift domains in E
-    if infeas and mode backtracks:      continue
-    j' ← next unfixed integer column in π;  if none: break   # leaf
-    if mode backtracks:  push(Q, x_j' = other value)
-    push(Q, x_j' = value rule(j', E))
-  x ← current point, continuous columns filled
-  if a leaf was reached and x violates a row:
-    x ← RepairSearch(x) in that mode, WalkSAT(x) in a repairing mode
-  return x, and whether every row holds   # Scylla rounds from x either way
+```{pcode}
+\begin{algorithm}
+\caption{FPR}
+\begin{algorithmic}
+\Procedure{FPR}{$P$, variable order $\pi$, value rule, mode}
+  \State $E \gets$ the propagation engine on $P$; $Q \gets [\text{root}]$
+  \While{$Q \neq \emptyset$ and budget and deadline are left}
+    \State $(x_j = v, \text{mark}) \gets$ pop($Q$); backtrack $E$ to the mark
+    \State infeasible $\gets$ fix $x_j = v$ in $E$ \Comment{refuted if a row of $j$ has no completion}
+    \If{not infeasible and the mode propagates}
+      \State infeasible $\gets$ propagate($E$)
+    \EndIf
+    \If{infeasible and the mode repairs}
+      \State infeasible $\gets$ repair walk: shift domains in $E$
+    \EndIf
+    \If{infeasible and the mode backtracks}
+      \State \textbf{continue}
+    \EndIf
+    \State $j' \gets$ the next unfixed integer column in $\pi$; \textbf{break} if none \Comment{leaf}
+    \If{the mode backtracks}
+      \State push($Q$, $x_{j'} =$ the other value)
+    \EndIf
+    \State push($Q$, $x_{j'} =$ value rule($j'$, $E$))
+  \EndWhile
+  \State $x \gets$ the current point, continuous columns filled
+  \If{a leaf was reached and $x$ violates a row}
+    \State $x \gets$ RepairSearch($x$) in that mode, WalkSAT($x$) in a repairing mode
+  \EndIf
+  \State \Return $x$, and whether every row holds \Comment{Scylla rounds from $x$ either way}
+\EndProcedure
+\end{algorithmic}
+\end{algorithm}
 ```
 
 - The presolve chain rotates eight LP-free (variable order, mode) pairs over workers and attempts, across the paper's modes `dfs`, `dfsrep`, `dive`, `diveprop` and RepairSearch; the orders are computed once per dispatch.
@@ -80,21 +108,39 @@ $$
 \text{bonus}(op) = w_0\,[\,c^\top x^{op} < c^\top x^*\,] + \sum_i w_i\,[\,a_i^\top x \ge b_i,\ a_i^\top x^{op} < b_i\,].
 $$
 
-```text
-LocalMIP(x0)
-  x ← x0;  w_0 ← 1;  w_i ← 1
-  while budget, patience and deadline left:
-    if x is feasible:
-      lift moves: improve c·x while every row stays satisfied
-      if c·x < c·x*:  x* ← x;  offer x*
-    C ← positive tight moves in violated rows (+ breakthrough moves once x* exists)
-    if C = ∅ and x* exists:  C ← positive tight moves in satisfied rows
-    if C = ∅:  C ← positive Boolean flips
-    if C = ∅:
-      with prob. 1 − 0.0003:  w_0 += 1 if x feasible, else w_i += 1 on violated rows
-      otherwise:              smooth: w_0 −= 1 if c·x < c·x*, w_i −= 1 on satisfied rows
-      C ← breakthrough moves ∪ tight moves of one random violated row
-    x ← op(x), op ∈ C of max progress, then max bonus, tabu moves excluded
+```{pcode}
+\begin{algorithm}
+\caption{LocalMIP}
+\begin{algorithmic}
+\Procedure{LocalMIP}{$x^0$}
+  \State $x \gets x^0$; $w_0 \gets 1$; $w_i \gets 1$
+  \While{budget, patience and deadline are left}
+    \If{$x$ is feasible}
+      \State lift moves: improve $c^\top x$ while every row stays satisfied
+      \If{$c^\top x < c^\top x^*$}
+        \State $x^* \gets x$; offer $x^*$
+      \EndIf
+    \EndIf
+    \State $C \gets$ positive tight moves in violated rows (and breakthrough moves once $x^*$ exists)
+    \If{$C = \emptyset$ and $x^*$ exists}
+      \State $C \gets$ positive tight moves in satisfied rows
+    \EndIf
+    \If{$C = \emptyset$}
+      \State $C \gets$ positive Boolean flips
+    \EndIf
+    \If{$C = \emptyset$}
+      \If{with probability $1 - 0.0003$}
+        \State $w_0 \gets w_0 + 1$ if $x$ is feasible, else $w_i \gets w_i + 1$ on every violated row
+      \Else
+        \State smooth: $w_0 \gets w_0 - 1$ if $c^\top x < c^\top x^*$, and $w_i \gets w_i - 1$ on every satisfied row
+      \EndIf
+      \State $C \gets$ breakthrough moves $\cup$ tight moves of one random violated row
+    \EndIf
+    \State $x \gets op(x)$ for the $op \in C$ of the highest progress, then bonus, tabu moves excluded
+  \EndWhile
+\EndProcedure
+\end{algorithmic}
+\end{algorithm}
 ```
 
 - A worker starts from the pool's best point, else HiGHS's incumbent, else the paper's zero start followed by a greedy construction sweep.
@@ -111,17 +157,31 @@ $$
 \varepsilon^{(K+1)} = \max\{0.98\,\varepsilon^{(K)}, 10^{-8}\}.
 $$
 
-```text
-Scylla chain (one of N)
-  ĉ ← c;  ε ← 10⁻²;  K ← 1
-  while budget, patience and deadline left:
-    x̄ ← PDLP(min ĉᵀx over the LP relaxation, warm start, tolerance ε)
-          (the last completed x̄ instead, while a peer holds the PDLP: then no pump advance below)
-    if x̄ is MIP-feasible:  offer x̄;  continue
-    x̂ ← FPR(x̄)                            # value rule rounds toward x̄
-    if x̂ is MIP-feasible:  offer x̂        # x̂ is FPR's point even when its repair failed
-    if x̂ repeats one of the last 3 roundings:  perturb x̂
-    ĉ ← blended cost above;  ε ← max(0.98 ε, 10⁻⁸);  K ← K + 1
+```{pcode}
+\begin{algorithm}
+\caption{Scylla chain, one of N}
+\begin{algorithmic}
+\State $\hat c \gets c$; $\varepsilon \gets 10^{-2}$; $K \gets 1$
+\While{budget, patience and deadline are left}
+  \If{a peer holds the PDLP}
+    \State $\bar x \gets$ the last completed iterate \Comment{and no pump advance below}
+  \Else
+    \State $\bar x \gets$ PDLP($\min \hat c^\top x$ over the LP relaxation, warm start, tolerance $\varepsilon$)
+  \EndIf
+  \If{$\bar x$ is MIP-feasible}
+    \State offer $\bar x$; \textbf{continue}
+  \EndIf
+  \State $\hat x \gets$ FPR($\bar x$) \Comment{the value rule rounds toward $\bar x$}
+  \If{$\hat x$ is MIP-feasible}
+    \State offer $\hat x$ \Comment{$\hat x$ is FPR's point even when its repair failed}
+  \EndIf
+  \If{$\hat x$ repeats one of the last 3 roundings}
+    \State perturb $\hat x$
+  \EndIf
+  \State $\hat c \gets$ the blended cost above; $\varepsilon \gets \max\{0.98\,\varepsilon, 10^{-8}\}$; $K \gets K + 1$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
 ```
 
 - The N chains share one PDLP (HiGHS's cuPDLP-C); a chain that finds it busy rounds the last completed iterate, a bounded number of times in a row. The instance runs without presolve, so a warm start lands on the right columns.
@@ -138,17 +198,29 @@ k(n) = \min\Big\{|I|,\ \min\{40, \max\{6, \lfloor |I|/200 \rfloor\}\} \cdot \big
 b(k) = \min\{2,\ 0.15 + 0.02\,k\}.
 $$
 
-```text
-Ruin-and-repair worker
-  x* ← none;  n ← 0
-  while budget, patience and deadline left:
-    p ← the pool's best point, if feasible, else x*
-    if x* = none:  G ← ∅;  x* ← p;  n ← 0
-    else if c·p < c·x* − 10⁻⁷:  G ← {j ∈ I : p_j ≠ x*_j};  x* ← p;  n ← 0
-    R ← shuffle(G), then uniform non-fixed integer columns, until |R| = k(n)
-    y ← x*;  for j ∈ R:  y_j ← p_j or a uniform integer in [l_j, u_j]   (fair coin)
-    x ← FJ(y) with the row cᵀx ≤ cᵀx* − 2 max{feastol, |cᵀx*| ε_mach}, budget b(|R|)
-    if x is feasible:  x* ← x;  offer x;  n ← 0   else:  n ← n + 1
+```{pcode}
+\begin{algorithm}
+\caption{Ruin-and-repair worker}
+\begin{algorithmic}
+\State $x^* \gets$ none; $n \gets 0$
+\While{budget, patience and deadline are left}
+  \State $p \gets$ the pool's best point if it is feasible, else $x^*$
+  \If{$x^*$ is none}
+    \State $G \gets \emptyset$; $x^* \gets p$; $n \gets 0$
+  \ElsIf{$c^\top p < c^\top x^* - 10^{-7}$}
+    \State $G \gets \{j \in I : p_j \neq x^*_j\}$; $x^* \gets p$; $n \gets 0$
+  \EndIf
+  \State $R \gets$ shuffle($G$), then uniform non-fixed integer columns, until $|R| = k(n)$
+  \State $y \gets x^*$; for $j \in R$, $y_j \gets p_j$ or a uniform integer in $[l_j, u_j]$, by a fair coin
+  \State $x \gets$ FJ($y$) with the row $c^\top x \le c^\top x^* - 2 \max\{\text{feastol}, |c^\top x^*|\,\epsilon_{\text{mach}}\}$ and budget $b(|R|)$
+  \If{$x$ is feasible}
+    \State $x^* \gets x$; offer $x$; $n \gets 0$
+  \Else
+    \State $n \gets n + 1$
+  \EndIf
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
 ```
 
 - The repair is bounded by FJ effort rather than seconds, so a `threads=1` run replays.
@@ -165,21 +237,28 @@ a_t = \arg\max_a\ q_a + \sqrt{2 \ln t / n_a}, \quad q_a \leftarrow q_a + 0.05\,(
 m \leftarrow \begin{cases} \lceil 1.1\,m \rceil & \text{offspring equals a parent}\\ \lfloor 0.99\,m \rfloor & \text{otherwise} \end{cases} \in [20, 10^4].
 $$
 
-```text
-Recombination worker
-  while budget, patience and deadline left and the pool holds ≥ 2 points:
-    (a, b) ← tournament draw from the pool;  z* ← the pool's best objective
-    arm ← UCB over {bound-prop, guided crossover, neighborhood crossover}
-    bound-prop: fix integers where a, b agree, free min(d, m) random differing ones,
-                fix the rest at a; propagate; FPR completes toward (a + b)/2
-    y ← arm(a, b)
-    if the recombination failed:  reward(arm, 0);  continue
-    if y is feasible:  offer y
-    x ← FJ(y) for 1 s (y feasible) or 0.5 s (y infeasible) of effort;  offer x
-    reward(arm, r(min(c·y, c·x), z*))   # 8 beats z*; up to 4 if better than both parents and near z*
+```{pcode}
+\begin{algorithm}
+\caption{Recombination worker}
+\begin{algorithmic}
+\While{budget, patience and deadline are left and the pool holds at least 2 points}
+  \State $(a, b) \gets$ a tournament draw from the pool; $z^* \gets$ the pool's best objective
+  \State arm $\gets$ UCB over bound-prop, guided crossover and neighborhood crossover
+  \State $y \gets$ arm($a$, $b$)
+  \If{the recombination failed}
+    \State reward(arm, 0); \textbf{continue}
+  \EndIf
+  \If{$y$ is feasible}
+    \State offer $y$
+  \EndIf
+  \State $x \gets$ FJ($y$) for 1 s ($y$ feasible) or 0.5 s ($y$ infeasible) of effort; offer $x$
+  \State reward(arm, $r(\min\{c^\top y, c^\top x\}, z^*)$) \Comment{8 beats $z^*$; up to 4 if better than both parents and near $z^*$}
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
 ```
 
-- FPR (DFS, fill, WalkSAT repair) completes the free columns, where cuOpt probes each column once and solves an LP over the continuous ones.
+- Bound-prop fixes the integer columns where $a$ and $b$ agree, frees $\min\{d, m\}$ random differing ones and fixes the rest at $a$, then propagates; FPR (DFS, fill, WalkSAT repair) completes the free columns toward $(a + b)/2$, where cuOpt probes each column once and solves an LP over the continuous ones.
 - Every limit is FJ effort at $2\cdot 10^8$ per second, not wall time, and the reward is normalised by effort, so a worker replays from its seed; one bandit per worker, with no lock. The reward reads the pool's best at the draw, before FJ's offers raise it.
 - The patience is effort without a better best objective, not cuOpt's rounds without a top-three entry.
 

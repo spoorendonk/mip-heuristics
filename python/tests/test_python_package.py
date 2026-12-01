@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import mip_heuristics
@@ -77,6 +79,26 @@ def heuristics_run(log: str) -> set[str]:
 
 def test_solve_with_shipped_defaults(tmp_path: Path) -> None:
     assert {"fj", "fpr", "local_mip"} <= heuristics_run(solve(tmp_path))
+
+
+def test_readme_example(tmp_path: Path) -> None:
+    # README's Python block, run as written on the instance in place of its
+    # model.mps, in a fresh interpreter: it must solve and print the optimum.
+    readme = Path(os.environ["MIP_HEURISTICS_README"]).read_text()
+    blocks = re.findall(r"^```python\n(.*?)^```$", readme, re.MULTILINE | re.DOTALL)
+    assert len(blocks) == 1, "README.md should hold one python block"
+    assert '"model.mps"' in blocks[0]
+    script = tmp_path / "readme_example.py"
+    script.write_text(blocks[0].replace('"model.mps"', repr(str(INSTANCES / INSTANCE))))
+    result = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, check=True
+    )
+    # HiGHS's log shares stdout, and the two streams' buffers flush in either
+    # order, so a log chunk can precede the print's line on the same line:
+    # find its end rather than take the last line.
+    printed = re.search(r"kOptimal (\S+)$", result.stdout, re.MULTILINE)
+    assert printed, result.stdout
+    assert float(printed[1]) == pytest.approx(OPTIMUM, rel=1e-4)
 
 
 def test_solve_with_fj_off(tmp_path: Path) -> None:

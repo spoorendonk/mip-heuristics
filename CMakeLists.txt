@@ -791,6 +791,7 @@ if(TARGET highs-bin)
                 -DHIGHS_EXE=$<TARGET_FILE:highs-bin>
                 -DINSTANCE=${highs_SOURCE_DIR}/check/instances/egout.mps
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cli_smoke
+                -DREADME=${CMAKE_CURRENT_SOURCE_DIR}/README.md
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/cli_smoke.cmake
     )
 else()
@@ -798,6 +799,14 @@ else()
                     "cli_smoke is not registered, so the gate skips the "
                     "command line's smoke test.")
 endif()
+
+# docs/cpp.md's FetchContent example pins the latest release tag.
+add_test(
+    NAME docs_cpp_pin
+    COMMAND ${CMAKE_COMMAND}
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_cpp_pin.cmake
+)
 
 # --- Lint gates ---
 # clang-format (check-only) and clang-tidy over src/ and tests/, registered as

@@ -49,6 +49,7 @@ def main() -> int:
         os.environ,
         MIP_HEURISTICS_INSTANCES=str(args.instances),
         MIP_HEURISTICS_VENV=str(env_dir),
+        MIP_HEURISTICS_README=str(args.source / "README.md"),
     )
     test = Path(__file__).with_name("test_python_package.py")
     # From the work directory with no rootdir config, so neither the source

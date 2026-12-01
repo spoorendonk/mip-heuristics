@@ -6,6 +6,7 @@
 #   HIGHS_EXE  the `highs` executable (HiGHS's `highs-bin`, heuristics in it)
 #   INSTANCE   egout.mps from HiGHS's check/instances
 #   WORK       scratch directory; wiped first
+#   README     README.md, whose Usage example this runs
 #
 # Three runs: the bare command, which must print the patch's header line and
 # solve to optimality; an options file asking only for the `[Heur]` trace,
@@ -14,9 +15,24 @@
 # alone.  The middle run is the contrast that makes the last one mean the
 # options file took effect, rather than that the trace went quiet.
 
-if(NOT HIGHS_EXE OR NOT INSTANCE OR NOT WORK)
-    message(FATAL_ERROR "cli_smoke.cmake needs -DHIGHS_EXE, -DINSTANCE and -DWORK")
+if(NOT HIGHS_EXE OR NOT INSTANCE OR NOT WORK OR NOT README)
+    message(FATAL_ERROR "cli_smoke.cmake needs -DHIGHS_EXE, -DINSTANCE, -DWORK and -DREADME")
 endif()
+
+# README's example: its `printf '...' > run.opts` line, and the patch line
+# its output shows.
+file(STRINGS "${README}" readme_printf REGEX "^\\$ printf '[^']*' > run\\.opts$")
+file(STRINGS "${README}" readme_patch_line REGEX "^mip-heuristics patch active")
+list(LENGTH readme_printf n_printf)
+list(LENGTH readme_patch_line n_patch)
+if(NOT n_printf EQUAL 1 OR NOT n_patch EQUAL 1)
+    message(FATAL_ERROR "README.md: expected one `$ printf '...' > run.opts` line and "
+                        "one `mip-heuristics patch active` line, found ${n_printf} and ${n_patch}")
+endif()
+# file(STRINGS) returns a line's `;` as `\;`, a list's escape.
+string(REPLACE "\\;" ";" readme_patch_line "${readme_patch_line}")
+string(REGEX REPLACE "^\\$ printf '([^']*)'.*$" "\\1" readme_opts "${readme_printf}")
+string(REPLACE "\\n" "\n" readme_opts "${readme_opts}")
 
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
@@ -63,14 +79,18 @@ run_highs(bare)
 if(NOT _out MATCHES "^[^\n]*\n[^\n]*\nmip-heuristics patch active")
     message(FATAL_ERROR "bare: no patch-active line third in the header; log: ${WORK}/bare.log")
 endif()
+string(FIND "${_out}" "\n${readme_patch_line}\n" at)
+if(at EQUAL -1)
+    message(FATAL_ERROR "bare: README's line '${readme_patch_line}' is not in the log; "
+                        "log: ${WORK}/bare.log")
+endif()
 
 file(WRITE "${WORK}/trace.opts" "log_dev_level = 3\n")
 run_highs(defaults --options_file "${WORK}/trace.opts")
 expect_ran(defaults "fj;fpr;local_mip")
 
-# README's two lines, verbatim, then the trace.
-file(WRITE "${WORK}/run.opts"
-    "mip_heuristic_fj_effort = 0\nmip_heuristic_local_mip_effort = 0\nlog_dev_level = 3\n")
+# README's options, as its printf writes them, then the trace.
+file(WRITE "${WORK}/run.opts" "${readme_opts}log_dev_level = 3\n")
 run_highs(readme_opts --options_file "${WORK}/run.opts")
 expect_ran(readme_opts "fpr")
 
