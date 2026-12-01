@@ -436,7 +436,7 @@ TEST_CASE("crowded: resume keeps the tag of an incumbent the widening drops",
 }
 
 // The new presolve may make another member the incumbent's twin, a worse one
-// here: the one HiGHS took is the one of its objective in the old space.
+// here: the first that matches, best first in the old space, gives its tag.
 TEST_CASE("crowded: resume takes the tag of the member that is the incumbent",
           "[long-lived][radius]") {
     const Cover cover;

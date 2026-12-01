@@ -453,9 +453,7 @@ void LongLivedOwner::resume() {
             continue;
         }
         ++kept;
-        // By its objective in the space it left: the crush may give several
-        // members the incumbent's.
-        note_origin(member.objective, x, member.source, origin);
+        note_origin(objective, x, member.source, origin);
         if (producers && clears_margin(objective, member.objective) &&
             clears_margin(objective, bound)) {
             static_cast<void>(
