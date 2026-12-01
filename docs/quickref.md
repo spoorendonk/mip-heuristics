@@ -37,8 +37,8 @@ target_link_libraries(my_solver PRIVATE highs)
 
 - **Formats**: whatever HiGHS reads: MPS (`.mps`, `.mps.gz`) and CPLEX LP (`.lp`).
 - **Patched or not**: a patched binary prints `mip-heuristics patch active` as the third line of its log.
-- **Trace**: `log_dev_level = 3` prints one `[Heur]` line per heuristic dispatch and one `[HeurSol]` line per accepted solution.
-- **Exit status**: HiGHS's own. An unknown option key stops the run with exit 255. `mip_heuristic_presolve_only = true` stops after the heuristics with `Solution limit reached` and exits 1, or 0 when presolve solves the model.
+- **Trace**: `log_dev_level = 3` prints one `[Heur]` line per heuristic dispatch and one `[HeurSol]` line per point the heuristics' pool accepts, which need not become HiGHS's incumbent; early FJ logs its finds as plain lines.
+- **Exit status**: HiGHS's own. An unknown option key stops the run with exit 255. `mip_heuristic_presolve_only = true` stops after the heuristics with `Solution limit reached` and exits 1, or 0 when presolve solves the model; a time limit reached first ends the run as usual.
 - **Silent mistake: an unpatched HiGHS.** An options file that sets only HiGHS's own options runs there without the heuristics; check the log's third line.
 - **Silent mistake: zeroing every effort.** That also turns off FeasibilityJump, which vanilla HiGHS runs, so it is not vanilla HiGHS.
 - **Silent mistake: comparing two runs.** The heuristics run on parallel workers, so two runs differ even at one seed. `threads = 1` with a fixed `random_seed` repeats a run, unless early FJ, long-lived threads, the GPU race or a binding time limit is on.

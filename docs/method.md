@@ -1,7 +1,7 @@
 # Method
 
 The heuristics run inside HiGHS's MIP solve, after presolve and before the root LP, as a fixed chain: FeasibilityJump → FPR → LocalMIP → Scylla → ruin-and-repair → recombination.
-Each entry runs on parallel workers (HiGHS's `threads`) that share one solution pool and hand every improving point to HiGHS; the chain runs again after each search restart and inside each RENS/RINS sub-MIP.
+Each entry runs on parallel workers (HiGHS's `threads`) that share one solution pool and hand every improving point to HiGHS; the chain runs again after a restart that re-enters the pre-root heuristics, and inside a RENS/RINS sub-MIP unless `mip_heuristic_skip_submip_chain` or long-lived threads are on.
 
 ## Budget
 
@@ -14,10 +14,10 @@ Each entry runs on parallel workers (HiGHS's `threads`) that share one solution 
 ## FeasibilityJump
 
 A weighted local search that jumps one variable at a time to the value minimising its weighted violation (Luteberget and Sartor, 2023).
-With $\nu_i(x) = \max\{0,\ L_i - a_i^\top x,\ a_i^\top x - U_i\}$, the jump value and score of column $j$ are
+With $\nu_i(x) = \max\{0,\ L_i - a_i^\top x,\ a_i^\top x - U_i\}$ and $D_j$ the column's domain ($[l_j, u_j]$, its integers for $j \in I$), the jump value and score of column $j$ are
 
 $$
-t_j = \arg\min_{v \in [l_j, u_j],\ v \neq x_j} \sum_i w_i\, \nu_i\big(x + (v - x_j) e_j\big), \qquad
+t_j = \arg\min_{v \in D_j,\ v \neq x_j} \sum_i w_i\, \nu_i\big(x + (v - x_j) e_j\big), \qquad
 s_j = \sum_i w_i \big[\nu_i(x) - \nu_i(x + (t_j - x_j) e_j)\big] - w_0\, c_j (t_j - x_j).
 $$
 
@@ -63,7 +63,7 @@ FPR(P, variable order π, value rule, mode)
   x ← current point, continuous columns filled
   if a leaf was reached and x violates a row:
     x ← RepairSearch(x) in that mode, WalkSAT(x) in a repairing mode
-  return x if every row holds
+  return x, and whether every row holds   # Scylla rounds from x either way
 ```
 
 - The presolve chain rotates eight LP-free (variable order, mode) pairs over workers and attempts, across the paper's modes `dfs`, `dfsrep`, `dive`, `diveprop` and RepairSearch; the orders are computed once per dispatch.
@@ -74,10 +74,10 @@ FPR(P, variable order π, value rule, mode)
 
 A two-level-scored local search with mixed tight, breakthrough and lift moves (Lin, Zou and Cai, 2024).
 The mixed tight move sets $x_j \leftarrow x_j + \Delta_{ij}$, $\Delta_{ij} = (b_i - a_i^\top x)/a_{ij}$, clipped to $[l_j, u_j]$ and rounded for an integer.
-An operation is ranked by its progress score: $\pm w_i$ when row $i$ becomes satisfied or violated, $\pm w_i/2$ when it stays violated but moves nearer or farther, $\pm w_0$ when the objective improves or worsens. Ties go to the bonus score:
+An operation is ranked by its progress score: $\pm w_i$ when row $i$ becomes satisfied or violated, or stays violated but moves nearer or farther (the authors' code; the paper gives the last case $w_i/2$), $\pm w_0$ when the objective improves or worsens. Ties go to the bonus score, over the rows the move takes into the strict interior:
 
 $$
-\text{bonus}(op) = w_0\,[\,c^\top x^{op} < c^\top x^*\,] + \sum_i w_i\,[\,a_i^\top x^{op} < b_i\,].
+\text{bonus}(op) = w_0\,[\,c^\top x^{op} < c^\top x^*\,] + \sum_i w_i\,[\,a_i^\top x \ge b_i,\ a_i^\top x^{op} < b_i\,].
 $$
 
 ```text
@@ -116,10 +116,10 @@ Scylla chain (one of N)
   ĉ ← c;  ε ← 10⁻²;  K ← 1
   while budget, patience and deadline left:
     x̄ ← PDLP(min ĉᵀx over the LP relaxation, warm start, tolerance ε)
-          (the last completed x̄ instead, while a peer holds the PDLP)
+          (the last completed x̄ instead, while a peer holds the PDLP: then no pump advance below)
     if x̄ is MIP-feasible:  offer x̄;  continue
     x̂ ← FPR(x̄)                            # value rule rounds toward x̄
-    if x̂ is MIP-feasible:  offer x̂
+    if x̂ is MIP-feasible:  offer x̂        # x̂ is FPR's point even when its repair failed
     if x̂ repeats one of the last 3 roundings:  perturb x̂
     ĉ ← blended cost above;  ε ← max(0.98 ε, 10⁻⁸);  K ← K + 1
 ```
@@ -143,7 +143,8 @@ Ruin-and-repair worker
   x* ← none;  n ← 0
   while budget, patience and deadline left:
     p ← the pool's best point, if feasible, else x*
-    if x* = none or c·p < c·x* − 10⁻⁷:  G ← {j ∈ I : p_j ≠ x*_j};  x* ← p;  n ← 0
+    if x* = none:  G ← ∅;  x* ← p;  n ← 0
+    else if c·p < c·x* − 10⁻⁷:  G ← {j ∈ I : p_j ≠ x*_j};  x* ← p;  n ← 0
     R ← shuffle(G), then uniform non-fixed integer columns, until |R| = k(n)
     y ← x*;  for j ∈ R:  y_j ← p_j or a uniform integer in [l_j, u_j]   (fair coin)
     x ← FJ(y) with the row cᵀx ≤ cᵀx* − 2 max{feastol, |cᵀx*| ε_mach}, budget b(|R|)
@@ -175,7 +176,7 @@ Recombination worker
     if the recombination failed:  reward(arm, 0);  continue
     if y is feasible:  offer y
     x ← FJ(y) for 1 s (y feasible) or 0.5 s (y infeasible) of effort;  offer x
-    reward(arm, r(y, z*))      # 8 beats z*; up to 4 if better than both parents and near z*
+    reward(arm, r(min(c·y, c·x), z*))   # 8 beats z*; up to 4 if better than both parents and near z*
 ```
 
 - FPR (DFS, fill, WalkSAT repair) completes the free columns, where cuOpt probes each column once and solves an LP over the continuous ones.
@@ -248,7 +249,7 @@ $$
 
 ### FJ LP persona
 
-- With `fpr_lp` on and two or more workers, its last worker runs FJ from a random rounding of the dive's LP point instead of an LP-FPR arm.
+- With `fpr_lp` on and two or more workers, its last worker runs FJ from a random rounding of the dive's LP point instead of an LP-FPR arm, when the model has at most 8 million nonzeros and the worker's budget holds one FJ callback period.
 
 ### Scylla's cuOpt-style pump
 

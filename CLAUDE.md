@@ -31,7 +31,7 @@ uv run --only-group docs sphinx-build -W -b html docs build/docs/html       # th
 .venv/bin/python bench/analyze_results.py --check README.md docs/results.md --write  # regenerate the results tables
 ```
 
-Results live in `bench/headline/` (`runs.csv`, the release's per-run scores, and the paired tables); `ctest -R 'results_tables|bench_smoke'` checks the README's table against them and runs the harness on two instances. `dev/benchmarking.md` is the protocol. To use the solver rather than work on it, read `docs/quickref.md`.
+Results live in `bench/headline/` (`runs.csv`, the release's per-run scores, and the paired tables); `ctest --test-dir build -R 'results_tables|bench_smoke'` checks the README's table against them and runs the harness on two instances. `dev/benchmarking.md` is the protocol. To use the solver rather than work on it, read `docs/quickref.md`.
 
 # CLAUDE.md
 

@@ -2,7 +2,7 @@
 
 A caller of `highs` sets [options](options.md) and includes nothing of
 ours. This page is for a caller of `mip_heuristics_core`, the heuristics
-without the solver (the README's *As a subproject*): build the view with
+without the solver ([As a subproject](https://github.com/spoorendonk/mip-heuristics/blob/main/dev/development.md#as-a-subproject)): build the view with
 `make_problem`, receive what the workers find through a `SolutionSink`, and
 run one FJ or LocalMIP worker on a thread of your own with `run_until_stopped`.
 The contracts are in the headers' comments, which this page does not render:

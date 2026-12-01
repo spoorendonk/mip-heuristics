@@ -2,8 +2,8 @@
 """A seconds-long slice of the benchmark, through the harness that ran it.
 
 Runs ``run_benchmark.py`` on two of HiGHS's bundled instances, presolve-only
-at the shipped defaults, then scores the tree with ``analyze_results.py`` into
-a per-run CSV, and checks each run was parsed and scored.  It keeps the
+at the shipped defaults, then scores the tree with ``analyze_results.py``, under
+the headline's ``mipfeas`` formula, into a per-run CSV, and checks each run was parsed and scored.  It keeps the
 harness behind ``bench/headline/`` working; it measures nothing.  The
 ``bench_smoke`` ctest.  Standard library only.
 """
@@ -18,7 +18,9 @@ import sys
 from pathlib import Path
 
 BENCH = Path(__file__).resolve().parent
-INSTANCES = ("egout", "flugpl")
+# The two instances and their optima, the reference objectives the smoke
+# scores against under the headline's `mipfeas` formula.
+INSTANCES = {"egout": 568.1007, "flugpl": 1201500.0}
 TIME_LIMIT = "10"
 
 
@@ -37,6 +39,11 @@ def main() -> int:
     args.work.mkdir(parents=True)
     names = args.work / "instances.txt"
     names.write_text("\n".join(INSTANCES) + "\n")
+    references = args.work / "references.csv"
+    references.write_text(
+        "Instance,Objective\n"
+        + "".join(f"{name},{z}\n" for name, z in INSTANCES.items())
+    )
     results = args.work / "results"
     runs = args.work / "runs.csv"
     subprocess.run(
@@ -57,7 +64,8 @@ def main() -> int:
             sys.executable, str(BENCH / "analyze_results.py"), str(results),
             "--configs", "all",
             "--time-limit", TIME_LIMIT,
-            "--formula", "campaign",
+            "--formula", "mipfeas",
+            "--mipfeas-z", str(references),
             "--csv", str(runs),
         ],
         check=True,
@@ -69,7 +77,7 @@ def main() -> int:
         print(f"scored {sorted(rows)}, expected {sorted(INSTANCES)}")
         return 1
     for name, row in rows.items():
-        if row["status"] not in ("Solution limit reached", "Optimal"):
+        if row["status"] != "Solution limit reached":
             print(f"{name}: status {row['status']!r}, expected a presolve-only stop")
             return 1
     print(f"bench smoke: {len(rows)} presolve-only runs parsed and scored")

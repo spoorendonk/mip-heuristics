@@ -44,11 +44,11 @@ mip_heuristic_ruin_effort = 0
 mip_heuristic_recombine_effort = 0
 
 # Effort budget multiplier for the dive-time fpr_lp heuristic, as a share of
-# the lesser of the remaining RENS/RINS LP-iteration headroom and
-# heuristic_effort_budget(nnz, mip_heuristic_effort). The default 0 disables
-# fpr_lp, since RENS/RINS dominate it inside the shared envelope and it costs
-# primal integral where it engages without finding a solution. 1.0 takes the
-# whole slice and larger values take more
+# the lesser of the remaining RENS/RINS LP-iteration headroom and 80 x
+# mip_heuristic_effort x nnz<<10 (nnz<<12 at HiGHS's default 0.05). The
+# default 0 disables fpr_lp, since RENS/RINS dominate it inside the shared
+# envelope and it costs primal integral where it engages without finding a
+# solution. 1.0 takes the whole slice and larger values take more
 # [type: double, advanced: false, range: [0, 1e+06], default: 0]
 mip_heuristic_fpr_lp_effort = 0
 

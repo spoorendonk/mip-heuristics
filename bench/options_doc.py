@@ -28,16 +28,48 @@ END = "<!-- options:end -->"
 WIDTH = 78
 
 
-def patch_option_names(patch: Path) -> list[str]:
-    """The patch's option names, in the order ``_patch_options`` lists them."""
-    names = re.findall(
-        r'^\s*"(mip_heuristic_[a-z0-9_]+):(?:double|int|bool):',
-        patch.read_text(),
-        re.MULTILINE,
-    )
-    if not names:
+def patch_options(patch: Path) -> list[tuple[str, str, str]]:
+    """The patch's (name, kind, default), in the order ``_patch_options`` lists them.
+
+    Every quoted entry of the ``set(_patch_options ...)`` call, wherever its
+    line breaks fall: ``<name>:<kind>:<default>:<bound>:<description>``.
+    """
+    text = patch.read_text()
+    begin = text.find("set(_patch_options")
+    if begin < 0:
+        sys.exit(f"{patch}: no set(_patch_options ...)")
+    entries: list[str] = []
+    i = begin + len("set(_patch_options")
+    while i < len(text) and text[i] != ")":
+        if text[i] == '"':
+            close = text.index('"', i + 1)
+            entries.append(text[i + 1 : close])
+            i = close
+        i += 1
+    options = []
+    for entry in entries:
+        name, kind, default = entry.split(":", 3)[:3]
+        if not re.fullmatch(r"mip_heuristic_[a-z0-9_]+", name):
+            sys.exit(f"{patch}: unexpected _patch_options entry {entry[:60]!r}")
+        options.append((name, kind, default))
+    if not options:
         sys.exit(f"{patch}: no _patch_options entries found")
-    return names
+    return options
+
+
+def check_default(name: str, kind: str, default: str, assignment: str) -> None:
+    """Exit unless the written value is the patch's default exactly.
+
+    HiGHS writes doubles with ``%g``, so a default it cannot show in six
+    significant digits would leave the page unchanged; that fails here.
+    """
+    written = assignment.split(" = ", 1)[1]
+    same = float(written) == float(default) if kind == "double" else written == default
+    if not same:
+        sys.exit(
+            f"{name}: the solver writes {written!r} for the patch's default {default!r}; "
+            "the page cannot show it exactly"
+        )
 
 
 def dumped_records(dump: Path) -> dict[str, tuple[str, str, str]]:
@@ -59,13 +91,16 @@ def dumped_records(dump: Path) -> dict[str, tuple[str, str, str]]:
     return records
 
 
-def render(names: list[str], records: dict[str, tuple[str, str, str]]) -> str:
-    missing = [name for name in names if name not in records]
+def render(
+    options: list[tuple[str, str, str]], records: dict[str, tuple[str, str, str]]
+) -> str:
+    missing = [name for name, _, _ in options if name not in records]
     if missing:
         sys.exit(f"options the patch declares but the solver does not write: {missing}")
     out = ["```text"]
-    for name in names:
+    for name, kind, default in options:
         description, bracket, assignment = records[name]
+        check_default(name, kind, default, assignment)
         out += textwrap.wrap(
             description,
             WIDTH,
@@ -95,7 +130,7 @@ def main() -> int:
     current, sep2, tail = rest.partition("\n" + END)
     if not sep or not sep2:
         sys.exit(f"{args.doc}: no {START} ... {END} pair")
-    listing = render(patch_option_names(args.patch), dumped_records(args.dump))
+    listing = render(patch_options(args.patch), dumped_records(args.dump))
     if listing == current:
         print(f"{args.doc}: the option listing matches the solver")
         return 0

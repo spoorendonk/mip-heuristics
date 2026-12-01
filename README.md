@@ -28,7 +28,7 @@ $$
 \min_x \; c^\top x \quad \text{s.t.} \quad L \le Ax \le U, \quad l \le x \le u, \quad x_j \in \mathbb{Z} \ (j \in I)
 $$
 
-The heuristics look for a good feasible $x$ early. A run is scored by its primal integral $P = \frac{1}{T}\int_0^T \gamma(t)\,dt$, with $T$ the time limit and $\gamma(t)$ the primal gap of the incumbent at time $t$, as the `mipfeas` benchmark defines it: $|z - z^*| / \max(|z|, |z^*|, 1)$ against the reference objective $z^*$, 1 when the two have opposite signs, and 2 before the first incumbent. $P$ lies in $[0, 2]$; lower is better.
+The heuristics look for a good feasible $x$ early. A run is scored by its primal integral $P = \frac{1}{T}\int_0^T \gamma(t)\,dt$, with $T$ the time limit and $\gamma(t)$ the primal gap of the incumbent at time $t$, as the `mipfeas` benchmark defines it: $\max\{0,\ (z - z^*) / \max(|z|, |z^*|, 1)\}$ against the reference objective $z^*$, rounded to six decimals, 1 when the two have opposite signs, and 2 before the first incumbent. $P$ lies in $[0, 2]$; lower is better.
 
 ## Method
 
@@ -53,9 +53,9 @@ The paired primal integral of the patched HiGHS over vanilla HiGHS on `mipfeas` 
 | Held-out | 143 | 0.871 | [0.782, 0.970] | 63 / 19 / 61 |
 <!-- results:end -->
 
-Setup: the 233 MIPLIB 2017 instances of `mipfeas`, 600 s, one seed, 16 workers, release v0.1.0 on HiGHS v1.15.1; held-out instances were not used for tuning.
+Setup: the 233 MIPLIB 2017 instances of `mipfeas`, 600 s, one seed, 16 workers, release v0.1.0 on HiGHS v1.15.1; held-out instances were not used for tuning ([Results](docs/results.md) also gives the 95 never seen before the final run).
 The heuristics reach a good solution sooner; at the time limit the patched solver is slightly ahead.
-Later releases, on HiGHS v1.16.0, have not been benchmarked yet. [Results](docs/results.md) has the full tables and how to reproduce them.
+Later releases have not been benchmarked yet; from v0.1.10 on they run on HiGHS v1.16.0. [Results](docs/results.md) has the full table and how to reproduce it.
 
 ## Usage
 
@@ -72,7 +72,7 @@ The heuristics' options are HiGHS options, set in an options file, not as comman
 ```console
 $ printf 'mip_heuristic_fj_effort = 0\nmip_heuristic_local_mip_effort = 0\n' > run.opts
 $ ./build/bin/highs --options_file run.opts model.mps
-Running HiGHS 1.16.0 (git hash: f3f113d23): Copyright (c) 2026 under MIT licence terms
+Running HiGHS 1.16.0 (git hash: …): Copyright (c) 2026 under MIT licence terms
 Includes third-party software components, see THIRD_PARTY_NOTICES.md for full details
 mip-heuristics patch active (custom MIP presolve heuristics; spoorendonk/mip-heuristics)
 ```

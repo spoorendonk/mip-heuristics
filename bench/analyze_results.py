@@ -1123,32 +1123,43 @@ def seed_paired_values(
 
 README_RESULTS_START = "<!-- results:start -->"
 README_RESULTS_END = "<!-- results:end -->"
-# docs/results.md's table: the same, plus the tuning set's row.
+# docs/results.md's table: the same, plus the tuning set's and unseen rows.
 RESULTS_PAGE_START = "<!-- results-full:start -->"
 RESULTS_PAGE_END = "<!-- results-full:end -->"
 
 
-def readme_results_table(runs_csv: str, tuning: str, with_tuning: bool = False) -> str:
+def readme_results_table(
+    runs_csv: str, tuning: str, seen: str | None = None, full: bool = False
+) -> str:
     """README's results table, from a per-run CSV as `--csv` writes it.
 
     The paired primal integral of the shipped arm (`all`) over `vanilla`, under
     the formula in effect, with the normal 95% interval that
-    `bench/headline/paired.txt` gives: over every instance both arms ran, over
-    the held-out ones (those not in the tuning set), and, `with_tuning`, over
-    the tuning set.
+    `bench/headline/paired.txt` gives: over every instance both arms ran, and
+    over the held-out ones (those not in the tuning set).  `full` adds the
+    tuning set and the unseen ones (held-out, less those in `seen`).  One seed
+    per arm and instance: a CSV with more is refused, since one row per
+    instance would silently keep only the last seed.
     """
     arms: dict[str, dict[str, float]] = {}
     with open(runs_csv, newline="") as f:
         for row in csv.DictReader(f):
-            arms.setdefault(row["config"], {})[row["instance"]] = float(
-                row["primal_integral"]
-            )
+            per_arm = arms.setdefault(row["config"], {})
+            if row["instance"] in per_arm:
+                raise ValueError(
+                    f"{runs_csv}: {row['config']}/{row['instance']} has more than one run"
+                )
+            per_arm[row["instance"]] = float(row["primal_integral"])
     patched, vanilla = arms["all"], arms["vanilla"]
     every = sorted(patched.keys() & vanilla.keys())
     tuned = set(read_instance_list(tuning))
-    sets = [("All", every), ("Held-out", [i for i in every if i not in tuned])]
-    if with_tuning:
+    held_out = [i for i in every if i not in tuned]
+    sets = [("All", every), ("Held-out", held_out)]
+    if full:
         sets.append(("Tuning", [i for i in every if i in tuned]))
+        if seen:
+            earlier = set(read_instance_list(seen))
+            sets.append(("Unseen", [i for i in held_out if i not in earlier]))
     lines = [
         "| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse |",
         "|---|---|---|---|---|",
@@ -1166,37 +1177,45 @@ def readme_results_table(runs_csv: str, tuning: str, with_tuning: bool = False) 
 
 
 def check_readme_results(
-    paths: list[str], runs_csv: str, tuning: str, write: bool
+    paths: list[str], runs_csv: str, tuning: str, seen: str | None, write: bool
 ) -> int:
     """Compare each file's results tables with those `runs_csv` gives; 0 when all equal.
 
     A file holds README's table between `README_RESULTS_START`/`_END`, the
-    results page's between `RESULTS_PAGE_START`/`_END`, or both.  With
+    results page's between `RESULTS_PAGE_START`/`_END`, or both; each marker
+    once, alone on its line, with the table on the lines between.  With
     `write`, a differing table is rewritten in place.
     """
     failed = 0
     for path in paths:
         text = Path(path).read_text()
         found = False
-        for start, end, with_tuning in (
+        for start, end, full in (
             (README_RESULTS_START, README_RESULTS_END, False),
             (RESULTS_PAGE_START, RESULTS_PAGE_END, True),
         ):
-            head, sep, rest = text.partition(start)
-            current, sep2, tail = rest.partition(end)
-            if not sep:
+            if start not in text and end not in text:
                 continue
             found = True
-            if not sep2:
-                print(f"{path}: {start} without {end}")
+            lines = text.split("\n")
+            once = text.count(start) == 1 and text.count(end) == 1
+            if not once or start not in lines or end not in lines:
+                print(
+                    f"{path}: {start} and {end} must each appear once, alone on a line"
+                )
                 failed = 1
                 continue
-            current = current.strip("\n")
-            table = readme_results_table(runs_csv, tuning, with_tuning)
+            a, b = lines.index(start), lines.index(end)
+            if b < a:
+                print(f"{path}: {end} comes before {start}")
+                failed = 1
+                continue
+            current = "\n".join(lines[a + 1 : b])
+            table = readme_results_table(runs_csv, tuning, seen, full)
             if table == current:
                 print(f"{path}: the results table matches {runs_csv}")
             elif write:
-                text = f"{head}{start}\n{table}\n{end}{tail}"
+                text = "\n".join([*lines[: a + 1], table, *lines[b:]])
                 Path(path).write_text(text)
                 print(f"{path}: results table rewritten from {runs_csv}")
             else:
@@ -2435,6 +2454,12 @@ def main() -> None:
         help="Tuning set; --check's held-out row is its complement (default: %(default)s)",
     )
     parser.add_argument(
+        "--seen",
+        default="bench/instances_heldout48.txt",
+        help="Held-out instances used before the final run; the results page's "
+        "Unseen row leaves them out (default: %(default)s)",
+    )
+    parser.add_argument(
         "--write", action="store_true", help="With --check: rewrite the table in place"
     )
     parser.add_argument(
@@ -2631,7 +2656,9 @@ def main() -> None:
     set_formula(args.formula)
     if args.check:
         sys.exit(
-            check_readme_results(args.check, args.runs_csv, args.tuning, args.write)
+            check_readme_results(
+                args.check, args.runs_csv, args.tuning, args.seen, args.write
+            )
         )
     if args.results_dir is None:
         parser.error("results_dir is required unless --check is given")
