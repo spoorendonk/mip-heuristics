@@ -6,7 +6,7 @@ The patch adds the options below to HiGHS; every other option is HiGHS's own ([H
 - **Selection is the budget**: a heuristic runs only if its `mip_heuristic_<name>_effort` is above zero. FeasibilityJump also needs HiGHS's `mip_heuristic_run_feasibility_jump` left at `true`.
 - **Units**: effort and patience are multiples of `nnz << 10`, vanilla HiGHS's FeasibilityJump budget; `mip_heuristic_fpr_lp_effort` is a share of the RENS/RINS LP-iteration envelope instead.
 - **What each heuristic and feature does**: [Method](method.md).
-- **MPS** (`.mps`, gzipped `.mps.gz`): the column-oriented format, free or fixed ([spec](https://www.ibm.com/docs/en/icos/22.1.1?topic=standard-records-in-mps-format)).
+- **MPS** (`.mps`, and `.mps.gz` in a build with zlib): the column-oriented format, free or fixed ([spec](https://www.ibm.com/docs/en/icos/22.1.1?topic=standard-records-in-mps-format)).
 - **CPLEX LP** (`.lp`): the algebraic, row-oriented format ([spec](https://www.ibm.com/docs/en/icos/22.1.1?topic=cplex-lp-file-format-algebraic-representation)).
 
 The listing is what the solver writes for these options (`Highs::writeOptions`), in options-file form; a test keeps it equal.

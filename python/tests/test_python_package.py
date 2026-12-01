@@ -88,6 +88,12 @@ def test_readme_example(tmp_path: Path) -> None:
     blocks = re.findall(r"^```python\n(.*?)^```$", readme, re.MULTILINE | re.DOTALL)
     assert len(blocks) == 1, "README.md should hold one python block"
     assert '"model.mps"' in blocks[0]
+    # The example ignores setOptionValue's status, so a misspelt option
+    # would still solve: each option it sets must exist.
+    names = re.findall(r'setOptionValue\("(\w+)"', blocks[0])
+    assert names
+    for name in names:
+        assert Highs().getOptionValue(name)[0] == HighsStatus.kOk, name
     script = tmp_path / "readme_example.py"
     script.write_text(blocks[0].replace('"model.mps"', repr(str(INSTANCES / INSTANCE))))
     result = subprocess.run(

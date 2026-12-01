@@ -1,5 +1,5 @@
 # docs/cpp.md's FetchContent example pins a release tag: it must be the
-# latest release tag this commit descends from, so the page never offers an
+# highest release tag this commit descends from, so the page never offers an
 # older release than the one it documents.  Run via `cmake -P`.
 #
 # Required arguments (pass with -D):
@@ -17,11 +17,27 @@ if(NOT GIT_FOUND)
     message(STATUS "no git: docs/cpp.md's pinned tag not checked")
     return()
 endif()
+# Only this repository's own tags: not those of a repository it was unpacked in.
 execute_process(
-    COMMAND "${GIT_EXECUTABLE}" describe --tags --abbrev=0 --match "v[0-9]*"
+    COMMAND "${GIT_EXECUTABLE}" rev-parse --show-toplevel
     WORKING_DIRECTORY "${SOURCE_DIR}"
-    OUTPUT_VARIABLE release OUTPUT_STRIP_TRAILING_WHITESPACE
+    OUTPUT_VARIABLE top OUTPUT_STRIP_TRAILING_WHITESPACE
     RESULT_VARIABLE result ERROR_QUIET)
+file(REAL_PATH "${SOURCE_DIR}" source_real)
+if(result EQUAL 0)
+    file(REAL_PATH "${top}" top)
+endif()
+if(NOT result EQUAL 0 OR NOT top STREQUAL source_real)
+    message(STATUS "not a git checkout of its own: docs/cpp.md's pinned tag not checked")
+    return()
+endif()
+# The highest release version this commit descends from.
+execute_process(
+    COMMAND "${GIT_EXECUTABLE}" tag --merged HEAD --sort=-v:refname --list "v[0-9]*"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    OUTPUT_VARIABLE tags OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE result ERROR_QUIET)
+string(REGEX REPLACE "\n.*" "" release "${tags}")
 if(NOT result EQUAL 0 OR release STREQUAL "")
     message(STATUS "no release tag in the history: docs/cpp.md's pinned tag not checked")
     return()

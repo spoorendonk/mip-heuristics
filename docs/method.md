@@ -29,6 +29,9 @@ $$
 \Procedure{FJ}{$x^0$, seed}
   \State $x \gets x^0$; $w_i \gets 1$ on every row, $w_0 \gets 0$; compute $t_j, s_j$ for every column
   \While{budget, patience and deadline are left}
+    \If{$x$ is feasible and better}
+      \State offer $x$
+    \EndIf
     \If{some $s_j > 0$}
       \State $j \gets$ the best of 25 sampled columns with $s_j > 0$
     \Else
@@ -36,9 +39,6 @@ $$
       \State $j \gets$ the best column of one random violated row (a random column if none)
     \EndIf
     \State $x_j \gets t_j$; update $t$ and $s$ of the columns sharing a row with $j$
-    \If{$x$ is feasible and better}
-      \State offer $x$
-    \EndIf
   \EndWhile
 \EndProcedure
 \end{algorithmic}
@@ -84,11 +84,11 @@ $$
     \EndIf
     \State push($Q$, $x_{j'} =$ value rule($j'$, $E$))
   \EndWhile
-  \State $x \gets$ the current point, continuous columns filled
+  \State $x \gets$ the current point, unfixed columns filled
   \If{a leaf was reached and $x$ violates a row}
     \State $x \gets$ RepairSearch($x$) in that mode, WalkSAT($x$) in a repairing mode
   \EndIf
-  \State \Return $x$, and whether every row holds \Comment{Scylla rounds from $x$ either way}
+  \State \Return $x$, and whether a leaf was reached and every row holds \Comment{Scylla rounds from $x$ either way}
 \EndProcedure
 \end{algorithmic}
 \end{algorithm}
@@ -122,7 +122,7 @@ $$
       \EndIf
     \EndIf
     \State $C \gets$ positive tight moves in violated rows (and breakthrough moves once $x^*$ exists)
-    \If{$C = \emptyset$ and $x^*$ exists}
+    \If{$C = \emptyset$}
       \State $C \gets$ positive tight moves in satisfied rows
     \EndIf
     \If{$C = \emptyset$}
@@ -164,10 +164,10 @@ $$
 \State $\hat c \gets c$; $\varepsilon \gets 10^{-2}$; $K \gets 1$
 \While{budget, patience and deadline are left}
   \If{a peer holds the PDLP}
-    \State $\bar x \gets$ the last completed iterate \Comment{and no pump advance below}
-  \Else
-    \State $\bar x \gets$ PDLP($\min \hat c^\top x$ over the LP relaxation, warm start, tolerance $\varepsilon$)
+    \State $\hat x \gets$ FPR(the last completed iterate); offer $\hat x$ if it is MIP-feasible
+    \State \textbf{continue} \Comment{no pump advance}
   \EndIf
+  \State $\bar x \gets$ PDLP($\min \hat c^\top x$ over the LP relaxation, warm start, tolerance $\varepsilon$)
   \If{$\bar x$ is MIP-feasible}
     \State offer $\bar x$; \textbf{continue}
   \EndIf
@@ -252,7 +252,7 @@ $$
     \State offer $y$
   \EndIf
   \State $x \gets$ FJ($y$) for 1 s ($y$ feasible) or 0.5 s ($y$ infeasible) of effort; offer $x$
-  \State reward(arm, $r(\min\{c^\top y, c^\top x\}, z^*)$) \Comment{8 beats $z^*$; up to 4 if better than both parents and near $z^*$}
+  \State reward(arm, $r(z, z^*)$), $z$ the best objective of $y$ and FJ's points that are feasible \Comment{8 beats $z^*$; up to 4 if better than both parents and near $z^*$}
 \EndWhile
 \end{algorithmic}
 \end{algorithm}

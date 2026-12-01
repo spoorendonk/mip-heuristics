@@ -34,7 +34,7 @@ python -c "import mip_heuristics.options as o; print(o.heuristic_options())"
 ```
 
 - **Output**: a patched binary prints `mip-heuristics patch active` as the third line of its log. At `log_dev_level = 3`, one `[Heur]` line per heuristic dispatch and one `[HeurSol]` line per point the heuristics' pool accepts, which need not become HiGHS's incumbent; early FJ logs plain lines.
-- **Exit status**: HiGHS's run status: `0` when the solve finishes, `1` at a time or solution limit (`mip_heuristic_presolve_only` ends at the solution limit, or with `0` when presolve solves the model), `255` on an error such as an unknown option key.
+- **Exit status**: HiGHS's run status: `0` ok, `1` warning (a time, iteration or solution limit; on a MIP, `mip_heuristic_presolve_only` ends at the solution limit, or with `0` when presolve solves it), `255` error, such as an unknown option key. A malformed command-line flag exits with the parser's own code.
 
 ## Python
 

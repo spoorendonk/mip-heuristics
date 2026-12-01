@@ -31,7 +31,7 @@ target_link_libraries(my_workers PRIVATE mip_heuristics_core)  # the heuristics 
 - **First configure** clones and patches HiGHS: it needs network access.
 - **No `highs` of your own** (a `FetchContent` declaration or a target) before this one: FetchContent keeps the first declaration, without the patch.
 - **Nothing else registers**: no tests, lint or bench targets in your build; HiGHS's own extras (`highs-bin`, install rules) come along as upstream defines them. HiGHS's switches (`BUILD_TESTING`, `BUILD_SHARED_LIBS`, ...) are set in this project's scope only.
-- **Installed** (`cmake --install`): `highs::highs` and `highs::mip_heuristics_core` in HiGHS's `find_package(highs)` package; outside CMake, `-lhighs`.
+- **Installed** (`cmake --install`): `highs::highs` and `highs::mip_heuristics_core` in HiGHS's `find_package(highs)` package; outside CMake, `pkg-config --static --libs highs`.
 - **HiGHS patches of your own**: [`MIP_HEURISTICS_EXTRA_HIGHS_PATCHES`](https://github.com/spoorendonk/mip-heuristics/blob/main/dev/development.md#as-a-subproject).
 
 ## The model view

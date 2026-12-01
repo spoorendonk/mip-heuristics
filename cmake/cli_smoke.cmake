@@ -23,11 +23,20 @@ endif()
 # its output shows.
 file(STRINGS "${README}" readme_printf REGEX "^\\$ printf '[^']*' > run\\.opts$")
 file(STRINGS "${README}" readme_patch_line REGEX "^mip-heuristics patch active")
+# Its command, verbatim: the one run_highs runs below, binary and model aside.
+file(STRINGS "${README}" readme_command
+     REGEX "^\\$ \\./build/bin/highs --options_file run\\.opts model\\.mps$")
 list(LENGTH readme_printf n_printf)
 list(LENGTH readme_patch_line n_patch)
-if(NOT n_printf EQUAL 1 OR NOT n_patch EQUAL 1)
-    message(FATAL_ERROR "README.md: expected one `$ printf '...' > run.opts` line and "
-                        "one `mip-heuristics patch active` line, found ${n_printf} and ${n_patch}")
+list(LENGTH readme_command n_command)
+if(NOT n_printf EQUAL 1 OR NOT n_patch EQUAL 1 OR NOT n_command EQUAL 1)
+    message(FATAL_ERROR "README.md: expected one `$ printf '...\\n' > run.opts` line, one "
+                        "`$ ./build/bin/highs --options_file run.opts model.mps` line and one "
+                        "`mip-heuristics patch active` line, found ${n_printf}, ${n_command} "
+                        "and ${n_patch}")
+endif()
+if(NOT readme_printf MATCHES "\\\\n' > run\\.opts$")
+    message(FATAL_ERROR "README.md: its printf must end the options file with \\n")
 endif()
 # file(STRINGS) returns a line's `;` as `\;`, a list's escape.
 string(REPLACE "\\;" ";" readme_patch_line "${readme_patch_line}")
