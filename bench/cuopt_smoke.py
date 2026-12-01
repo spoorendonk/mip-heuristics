@@ -343,10 +343,21 @@ def t_first(run_result: SolveResult, _instance: str) -> float:
     return TIME_LIMIT if found is None else min(found, TIME_LIMIT)
 
 
+def t_best(run_result: SolveResult, _instance: str) -> float:
+    """Time to the last incumbent inside the limit, capped like `t_first`.
+
+    It says when a run stopped improving, not how good its end was: an arm that
+    keeps finding better points has a later one, so read it beside the integral.
+    """
+    inside = [i.time for i in run_result.incumbents if i.time < TIME_LIMIT]
+    return inside[-1] if inside else TIME_LIMIT
+
+
 def table_row(
     label: str,
     pi: SeedPairing,
     t1: SeedPairing,
+    t_last: SeedPairing,
     feasible: tuple[int, int],
     pi_shift: float,
 ) -> str:
@@ -365,7 +376,8 @@ def table_row(
 
     return (
         f"| {label} | {len(pi.a)} | {cells(pi, pi_shift)} | "
-        f"{feasible[0]} vs {feasible[1]} | {cells(t1, T_FIRST_SHIFT)} |"
+        f"{feasible[0]} vs {feasible[1]} | {cells(t1, T_FIRST_SHIFT)} | "
+        f"{cells(t_last, T_FIRST_SHIFT)} |"
     )
 
 
@@ -414,8 +426,9 @@ def report_rows(
         ]
         if short:
             notes.append(f"{label}: fewer paired seeds on {', '.join(short)}")
+        last = seed_paired_values(tree, arm, base, instances, t_best, T_FIRST_SHIFT)
         feasible = feasible_counts(tree, arm, base, instances)
-        return table_row(label, pi, t1, feasible, shift)
+        return table_row(label, pi, t1, last, feasible, shift)
 
     # Main on one seed as "main", and on a later seed under the same seed number
     # of its own name, so the seed pairing compares the two.
@@ -672,8 +685,9 @@ def long_lived_rows(
 TABLE_HEADER = (
     "| arm | n | PI ratio | PI median | PI 95% CI | better/tied/worse | "
     "feasible runs (arm vs base) | T1st ratio | T1st median | T1st 95% CI | "
+    "better/tied/worse | Tbest ratio | Tbest median | Tbest 95% CI | "
     "better/tied/worse |\n"
-    "|---|---|---|---|---|---|---|---|---|---|---|"
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
 )
 
 

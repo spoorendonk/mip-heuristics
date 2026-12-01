@@ -81,6 +81,17 @@ def test_a_run_without_an_incumbent_scores_the_limit():
     assert t_first(solved(2.5), "a") == 2.5
 
 
+def test_time_to_best_is_the_last_incumbent_inside_the_limit():
+    late = SolveResult()
+    late.incumbents = [
+        Incumbent(3.0, 2.0, "J", 0),
+        Incumbent(8.0, 1.0, "J", 0),
+        Incumbent(TIME_LIMIT + 1, 0.5, "J", 0),  # after the limit
+    ]
+    assert cuopt_smoke.t_best(late, "a") == 8.0
+    assert cuopt_smoke.t_best(solved(None), "a") == TIME_LIMIT
+
+
 def test_a_late_incumbent_does_not_rank_below_none():
     assert t_first(solved(TIME_LIMIT * 2), "a") == TIME_LIMIT
 
@@ -232,7 +243,10 @@ def test_a_pairing_too_small_to_compare_says_so():
     results = {BASELINE: {0: {"a": solved(1.0)}}, "x": {0: {"a": solved(1.0)}}}
     rows, _notes = report_rows(results, [0], ["a"], lambda r, i: 1.0)
     assert rows == [
-        "| x | 1 | n/a | n/a | n/a | n/a | 1 vs 1 | n/a | n/a | n/a | n/a |"
+        (
+            "| x | 1 | n/a | n/a | n/a | n/a | 1 vs 1 | n/a | n/a | n/a | n/a "
+            "| n/a | n/a | n/a | n/a |"
+        )
     ]
 
 
