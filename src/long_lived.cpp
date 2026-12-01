@@ -552,7 +552,7 @@ void LongLivedOwner::admit_incumbent(int origin) {
                        SolutionPool::Admission::kAlways));
 }
 
-void LongLivedOwner::note_origin(double objective, const std::vector<double>& x, int source,
+void LongLivedOwner::note_origin(double value, const std::vector<double>& x, int source,
                                  int& origin) const {
     const std::vector<double>& incumbent = mipsolver_.mipdata_->incumbent;
     if (origin != kSolutionSourceNone || !pool_->has_radius() || incumbent.empty() ||
@@ -560,7 +560,7 @@ void LongLivedOwner::note_origin(double objective, const std::vector<double>& x,
         return;
     }
     const double held = pool_objective(mipsolver_, incumbent);
-    if (!clears_margin(held, objective) && !clears_margin(objective, held)) {
+    if (!clears_margin(held, value) && !clears_margin(value, held)) {
         origin = source;
     }
 }

@@ -403,7 +403,7 @@ private:
     // Asked of a pool's members, best first, as they are copied: the copy may
     // refuse that one, or drop it as it widens, and the incumbent is then fed
     // under its tag (#434).
-    void note_origin(double objective, const std::vector<double>& x, int source, int& origin) const;
+    void note_origin(double value, const std::vector<double>& x, int source, int& origin) const;
 
     HighsMipSolver& mipsolver_;
     SolutionQueue queue_;
