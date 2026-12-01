@@ -188,10 +188,16 @@ void HighsSink::begin_dispatch(int source) {
 }
 
 IncumbentSink::IncumbentSink(HighsMipSolver& mipsolver, int source) : HighsSink(mipsolver, source) {
-    sync_highs_bound();
+    sync_highs_bound(kSolutionSourceHeuristic);
 }
 
-bool IncumbentSink::sync_highs_bound() {
+void IncumbentSink::set_source(int source) {
+    begin_dispatch(source);
+    sync_highs_bound(kSolutionSourceHeuristic);
+    tries_.store(kMaxCrowdedTries, std::memory_order_relaxed);
+}
+
+bool IncumbentSink::sync_highs_bound(int source) {
     // No `IncumbentSink` outlives a restart (one per `run_sequential`, one
     // per `fpr_lp` dive), so between a dispatch boundary and the last
     // `on_accept` only `trySolution`, under `highs_mtx_`, moves the bound.
@@ -199,6 +205,7 @@ bool IncumbentSink::sync_highs_bound() {
     const bool fell = bound < highs_bound_.exchange(bound, std::memory_order_relaxed);
     if (fell) {
         tries_.store(kMaxCrowdedTries, std::memory_order_relaxed);
+        incumbent_origin_ = source;
     }
     return fell;
 }
@@ -220,7 +227,7 @@ bool IncumbentSink::on_crowded(double objective, const std::vector<double>& solu
             return false;
         }
         mipsolver_.mipdata_->trySolution(solution, source);
-        if (!sync_highs_bound()) {
+        if (!sync_highs_bound(source)) {
             tries_.fetch_sub(1, std::memory_order_relaxed);
             return false;
         }
@@ -245,7 +252,7 @@ void IncumbentSink::on_accept(double objective, const std::vector<double>& solut
     if (reaches_highs(solution)) {
         std::scoped_lock guard(highs_mtx_);
         mipsolver_.mipdata_->trySolution(solution, source);
-        if (sync_highs_bound() && pool_->has_radius()) {
+        if (sync_highs_bound(source) && pool_->has_radius()) {
             static_cast<void>(pool_->try_add(objective, solution, source));
         }
     }

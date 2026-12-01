@@ -165,11 +165,12 @@ public:
     // new source tag is a freshly constructed sink — which is what `fpr_lp`
     // does, one per dive dispatch.  So construction and retarget together
     // enumerate every dispatch, and both take the next `dispatch` id.
-    void set_source(int source) {
-        begin_dispatch(source);
-        sync_highs_bound();
-        tries_.store(kMaxCrowdedTries, std::memory_order_relaxed);
-    }
+    void set_source(int source);
+
+    // The tag HiGHS's incumbent was offered to this sink under (#438), or
+    // the generic one if this sink did not install it.  Meaningless while
+    // there is none.  On the dispatching thread, every parallel region joined.
+    [[nodiscard]] int incumbent_origin() const { return incumbent_origin_; }
 
 private:
     // Submit to HiGHS if it could change anything there, then emit the
@@ -211,11 +212,11 @@ private:
     // HiGHS's incumbent by less than the margin would be lost.
     [[nodiscard]] bool reaches_highs(const std::vector<double>& solution) const;
 
-    // Copy HiGHS's bound into `highs_bound_`, refilling `tries_` if it fell,
-    // and return whether it did: on the dispatching thread with every parallel
-    // region joined, or under `highs_mtx_`, the two places `upper_bound` may
-    // be read.
-    bool sync_highs_bound();
+    // Copy HiGHS's bound into `highs_bound_`, refilling `tries_` and keeping
+    // `source` as the incumbent's origin if it fell, and return whether it
+    // did: on the dispatching thread with every parallel region joined, or
+    // under `highs_mtx_`, the two places `upper_bound` may be read.
+    bool sync_highs_bound(int source);
 
     // Serialises `trySolution`: `HighsMipSolverData::addIncumbent` is not
     // thread-safe and `on_accept` runs on whichever worker thread produced
@@ -228,4 +229,6 @@ private:
     std::atomic<double> highs_bound_{std::numeric_limits<double>::infinity()};
     // Crowded offers HiGHS may still refuse.  Written as `highs_bound_` is.
     std::atomic<int> tries_{kMaxCrowdedTries};
+    // Written as `highs_bound_` is.
+    int incumbent_origin_ = 0;
 };

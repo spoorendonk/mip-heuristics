@@ -567,6 +567,79 @@ TEST_CASE("crowded: seed after a resume keeps the incumbent and its tag", "[long
     REQUIRE(member_tag(*owner.pool(), incumbent) == kSolutionSourceFJ);
 }
 
+// #438: a better point HiGHS rejects evicts the incumbent before the pool is
+// rebuilt, so no member has its tag; the install's is remembered.
+TEST_CASE("crowded: seed keeps the tag of an incumbent evicted from the chain's pool",
+          "[long-lived][radius]") {
+    const Cover cover;
+    LongLivedOwner owner(*cover.mipsolver);
+    IncumbentSink chain(*cover.mipsolver, kSolutionSourceFPR);
+    REQUIRE(offer(chain, 10.0, feasible()).accepted);
+    chain.set_source(kSolutionSourceLocalMIP);
+    REQUIRE(offer(chain, 9.0, rejected()).accepted);
+    REQUIRE(cover.incumbent() == feasible());
+    REQUIRE(member_tag(chain, feasible()) == kSolutionSourceNone);
+    owner.seed(chain);
+    REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceLocalMIP);
+    REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceFPR);
+}
+
+TEST_CASE("crowded: resume keeps the tag of an incumbent evicted before it",
+          "[long-lived][radius]") {
+    const Cover cover;
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    LongLivedSink other(*cover.mipsolver, owner, kSolutionSourceLocalMIP);
+    REQUIRE(offer(sink, 10.0, feasible()).accepted);
+    owner.drain();
+    REQUIRE(offer(other, 9.0, rejected()).accepted);
+    owner.drain();
+    REQUIRE(cover.incumbent() == feasible());
+    REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceNone);
+    owner.stop();
+    owner.carry_pool();
+    SECTION("the same incumbent") {
+        owner.resume();
+        REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceFJ);
+    }
+    SECTION("one HiGHS found during the restart has none to keep") {
+        cover.mipsolver->mipdata_->trySolution(better_feasible(), kSolutionSourceHeuristic);
+        owner.resume();
+        REQUIRE(member_tag(*owner.pool(), better_feasible()) == kSolutionSourceHeuristic);
+    }
+}
+
+TEST_CASE("crowded: seed keeps the tag of an incumbent a slot's point evicted after a resume",
+          "[long-lived][radius]") {
+    const Cover cover;
+    LongLivedOwner owner(*cover.mipsolver);
+    LongLivedSink sink(*cover.mipsolver, owner, kSolutionSourceFJ);
+    REQUIRE(offer(sink, 10.0, feasible()).accepted);
+    owner.drain();
+    owner.stop();
+    owner.carry_pool();
+    owner.resume();
+    IncumbentSink chain(*cover.mipsolver, kSolutionSourceFPR);
+    REQUIRE(member_tag(chain, feasible()) == kSolutionSourceHeuristic);
+    LongLivedSink slot(*cover.mipsolver, owner, kSolutionSourceLocalMIP);
+    REQUIRE(offer(slot, 9.0, rejected()).accepted);
+    REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceNone);
+    SECTION("which still refuses the chain's copy") {
+        owner.seed(chain);
+        REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceLocalMIP);
+    }
+    SECTION("which the chain's best evicts in turn") {
+        // Objective 7, infeasible: two columns from `rejected`, three from the
+        // incumbent.
+        REQUIRE(offer(chain, 7.0, ones(0, 7)).accepted);
+        REQUIRE(member_tag(chain, feasible()) == kSolutionSourceHeuristic);
+        owner.seed(chain);
+        REQUIRE(member_tag(*owner.pool(), rejected()) == kSolutionSourceNone);
+    }
+    REQUIRE(cover.incumbent() == feasible());
+    REQUIRE(member_tag(*owner.pool(), feasible()) == kSolutionSourceFJ);
+}
+
 TEST_CASE("crowded: the long-lived drain bounds its failed tries", "[long-lived][radius]") {
     const Cover cover;
     LongLivedOwner owner(*cover.mipsolver);

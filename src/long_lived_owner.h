@@ -315,10 +315,10 @@ public:
 
     // Copy the chain's final pool into the shared one, each entry under its
     // own tag, then admit the incumbent: with a radius, whether or not the
-    // bound has fallen since it was last fed, under the tag this pool or
-    // else the chain's holds it under.  On the solving thread, when the
+    // bound has fallen since it was last fed, both it and the chain's copy
+    // under the tag it was installed under.  On the solving thread, when the
     // presolve chain returns (`run_sequential`).
-    void seed(SolutionSink& chain);
+    void seed(IncumbentSink& chain);
 
     // One `[LongLivedPool]` dev-verbose line: the epoch, the members and
     // their origins best first, as HiGHS's display-line source codes.
@@ -391,19 +391,15 @@ private:
     // Replace the pool, the carried members left out, if HiGHS has restarted
     // since it was built: no `resume` ran, so the solve is ending.
     void sync_epoch();
-    // Admit `mipdata->incumbent` under `origin` if HiGHS's bound is below
-    // the one last fed.
+    // Admit `mipdata->incumbent` under `origin`, and remember it, if HiGHS's
+    // bound is below the one last fed.
     void feed_incumbent(int origin);
-    // The same, whatever the bound last fed: there is an incumbent.
-    // `kSolutionSourceNone` stands for the generic tag.
-    void admit_incumbent(int origin);
-    // With a radius: sets `origin`, if it is `kSolutionSourceNone`, to the
-    // `source` of a member that is HiGHS's incumbent: its twin, and neither
-    // beats the other by the margin, as a better twin is one HiGHS refused.
-    // Asked of a pool's members, best first, as they are copied: the copy may
-    // refuse that one, or drop it as it widens, and the incumbent is then fed
-    // under its tag (#434).
-    void note_origin(double value, const std::vector<double>& x, int source, int& origin) const;
+    // Admit it under the remembered tag: there is an incumbent.
+    void admit_incumbent();
+    // Whether a member of objective `value` is HiGHS's incumbent: its twin,
+    // and neither beats the other by the margin, as a better twin is one HiGHS
+    // refused.
+    [[nodiscard]] bool is_incumbent(double value, const std::vector<double>& x) const;
 
     HighsMipSolver& mipsolver_;
     SolutionQueue queue_;
@@ -413,6 +409,13 @@ private:
     int pool_epoch_;
     // `highs_bound` when the incumbent was last fed, +inf in a new epoch.
     double fed_bound_ = std::numeric_limits<double>::infinity();
+    // The tag the incumbent was last fed under, its finder's while the bound
+    // has not fallen since, whether or not a pool still holds it (#438).  The
+    // generic tag from the constructor: after a restart HiGHS may hold an
+    // incumbent without a bound, which is never fed.
+    int incumbent_origin_ = 0;
+    // Between `carry_pool` and `resume`: the incumbent's original objective.
+    double carried_objective_ = 0.0;
     // Crowded points HiGHS may still refuse before its bound falls or an
     // epoch ends (#432).
     int tries_ = kMaxCrowdedTries;
