@@ -1888,7 +1888,9 @@ TEST_CASE("gpu_fj: a grid climber's objective escapes follow escape 1 in cuOpt's
 // polling left no error behind.
 TEST_CASE("gpu_fj: a grid climber's launch takes the steps run takes, bit for bit", "[gpu]") {
     constexpr std::uint64_t kStagger = 30;
-    std::int64_t unfinished = 0;
+    // Instances whose climbers both step throughout, so both are due, on
+    // different steps.
+    std::int64_t both_unfinished = 0;
     for (const char* instance : gpu_test::kInstances) {
         INFO(instance);
         Highs highs;
@@ -1934,11 +1936,13 @@ TEST_CASE("gpu_fj: a grid climber's launch takes the steps run takes, bit for bi
             require_same(stats[k], stats[2 + k]);
             if (!stats[k].finished) {
                 REQUIRE(stats[k].steps == n + (k == 0 ? kStagger : 0));
-                ++unfinished;
             }
         }
+        if (!stats[0].finished && !stats[1].finished) {
+            ++both_unfinished;
+        }
     }
-    REQUIRE(unfinished > 0);
+    REQUIRE(both_unfinished > 0);
 }
 
 namespace {

@@ -4228,8 +4228,9 @@ The grid climber on the GPU (`gpu_fj::GridClimber`,
   instances (steps/s, three 5 s repeats): the balanced refresh lost 3-25%
   up to a longest column of 1114 (atlanta-ip, -8%) and gained 1.51x at 12288
   (chromaticindex1024-7). The value sits between the two, a range no
-  instance tested; its fixed cost is mostly launches, so a cheaper periodic
-  refresh would move it down. Moves no result: both paths take the same
+  instance tested. Measured while the periodic recompute was launched every
+  step; it now runs only when due (#426), which lowers the balanced path's
+  fixed cost, so the crossover may have moved down, not yet measured. Moves no result: both paths take the same
   steps bit for bit.
 
 ### `kReplaysInFlight` — CUDA graph replays a grid launch keeps queued

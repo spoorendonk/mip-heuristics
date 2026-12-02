@@ -2234,7 +2234,7 @@ __global__ void charge_seed(GridModelView m, Climbers c, std::int32_t k) {
 // write to the mapped flag reaches a device read after the bus's write
 // latency (microseconds); nothing orders it against the step, and nothing
 // needs to: a stop seen one step later costs one step.  A halted step's
-// kernels all return at once, but a graph cannot skip their launches.
+// kernels all return at once, but, the periodic recompute's aside, they are still launched.
 __global__ void begin_step(Climbers c, bool listen) {
     Control& ctl = *c.control;
     if (ctl.halt != 0 || ctl.taken >= ctl.budget || (listen && *c.stop != 0)) {
@@ -2303,7 +2303,8 @@ struct GridClimber::Impl {
     DeviceBuffer<double> key_value;
     DeviceBuffer<Control> control;
     // The load-balanced refresh's arrays, and the side stream its flips
-    // are scored on, forked from and joined to `stream` by the two events.
+    // are scored on, forked from and joined to its main stream by the two
+    // events: `side` for `stream`, `body_side` for `body`.
     DeviceBuffer<std::int32_t> lb_count;
     DeviceBuffer<Work> lb_end, lb_total;
     DeviceBuffer<Score> lb_flip, lb_score;
@@ -2541,7 +2542,7 @@ struct GridClimber::Impl {
                   error);
     }
 
-    // The load-balanced refresh's arrays, its side stream and its events:
+    // The load-balanced refresh's arrays, its two side streams and its events:
     // within the per-climber share `device_bytes` counts (24 of its 28
     // bytes a nonzero, 36 of its 141 a column).
     bool allocate_balance(std::string& error) {
@@ -2708,10 +2709,10 @@ struct GridClimber::Impl {
     // substitutes in place (`substitute_moves`), select,
     // at a local minimum change the weights and find the escape move (with
     // `objective_moves`, the breakthrough and satisfied-row escapes after
-    // it), apply, check the point, mark the related columns, refresh them; then
-    // the periodic recompute of each climber it is due for (`periodic`,
-    // which a graph replaces by `periodic_if_due`).  The host decides
-    // nothing between two steps, so a graph replays them as they are.
+    // it), apply, check the point, mark the related columns, refresh them.
+    // The caller then enqueues the periodic recompute: `periodic` (`run`) or
+    // `periodic_if_due` (`capture`).  The host decides nothing
+    // between two steps, so a graph replays them as they are.
     bool advance(bool listen, std::string& error) {
         const GridModelView& m = *model;
         const std::int32_t cl = options.climbers;
@@ -2827,9 +2828,9 @@ struct GridClimber::Impl {
     // device memory (`Control`).  The graph holds about
     // `steps_per_replay x 14` nodes at any climber count (18 load-balanced,
     // whose refresh is five kernels, the flips' on a branch; 6 more with
-    // `objective_moves`), one of them an IF node whose body holds the
-    // periodic recompute's 5 (9 load-balanced) and runs only when a climber
-    // is due, outside `create`'s fit check: a graph
+    // `objective_moves`), one IF node per step among them, whose body holds
+    // the periodic recompute's 5 (9 load-balanced) and runs only when a
+    // climber is due, outside `create`'s fit check: a graph
     // too large to instantiate fails the first `launch`, which leaves the
     // climbers as they were.
     bool capture(std::string& error) {

@@ -223,8 +223,9 @@ public:
         std::int32_t climbers = 1;
         // `S`, the steps one CUDA graph replay takes.  A stop is seen at
         // the next step; the rest of its replay, and of the one queued
-        // behind it, are halted steps, whose kernels return at once but
-        // are still launched (`request_stop`), so S sizes a stop's latency.
+        // behind it, are halted steps, whose kernels return at once but,
+        // the periodic recompute's aside, are still launched
+        // (`request_stop`), so S sizes a stop's latency.
         std::int32_t steps_per_replay = 50;
         // Steps between two full LHS recomputations, which also rebuild
         // the violated set and clear the incremental drift.

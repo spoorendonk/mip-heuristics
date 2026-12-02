@@ -49,6 +49,13 @@ if(MIP_HEURISTICS_CUDA)
     endif()
 
     enable_language(CUDA)
+    # The grid climber's conditional graph nodes use CUDA 13's graph API,
+    # whose capture calls and `cudaGraphAddNode` take edge data.
+    if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 13)
+        message(FATAL_ERROR
+            "MIP_HEURISTICS_CUDA=ON needs the CUDA 13 toolkit or later, found "
+            "${CMAKE_CUDA_COMPILER_VERSION} (${CMAKE_CUDA_COMPILER}).")
+    endif()
     # Pin the detected compiler in the cache.  FindCUDAConf later assigns a
     # *normal* variable of the same name from $CUDA_HOME (see above), so this
     # is the value CMake uses for anything reached before that point.
