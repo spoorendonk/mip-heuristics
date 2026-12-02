@@ -1703,10 +1703,11 @@ TEST_CASE("long-lived gpu: a restart pauses the race and it resumes in the new s
 // A restart's stop, and the end's, halts the launch in flight part way
 // through a replay, #320's bound on a join (`GridClimber::request_stop`).
 // On a row no point satisfies, a race below `minima_for_exit` steps takes
-// whole replays unless the device was halted, whatever the host's timing, so
-// a step count off the replay length is a halted launch.  No clock decides
-// it: the sleep only lets a launch start, and a phase stopped in the race's
-// setup or between two launches is tried again, longer.
+// whole replays unless the device was halted, so a step count off the replay
+// length is a halted launch; past its first two replays, all `launch` itself
+// enqueues, the stop came while the race polled it.  No clock decides it:
+// the sleep only lets a launch start, and a phase stopped anywhere else is
+// tried again, longer.  The hooks are HiGHS's own, at the restart and the end.
 TEST_CASE("long-lived gpu: a restart's stop halts the launch in flight, and so does the end's",
           "[gpu][long-lived]") {
     fj::warm_gpu();
@@ -1737,30 +1738,34 @@ TEST_CASE("long-lived gpu: a restart's stop halts the launch in flight, and so d
     REQUIRE(h.startCallback(kCallbackLogging) == HighsStatus::kOk);
     gpu_on(h, 0);
 
+    // The race's own: `race_on_gpu` leaves both at their defaults.
     const gpu_fj::GridClimber::Options options;
     const auto per = static_cast<std::uint64_t>(options.steps_per_replay);
     const auto exits = static_cast<std::uint64_t>(options.minima_for_exit);
-    for (const auto& [why, reason] : {std::pair{heuristics::SlotStop::kRestart, "restart"},
-                                      std::pair{heuristics::SlotStop::kEnd, "end"}}) {
+    mipsolver.long_lived_ = bare.owner.get();
+    for (const auto& [stop, reason] : {std::pair{&heuristics::restart_long_lived, "restart"},
+                                       std::pair{&heuristics::stop_long_lived, "end"}}) {
         INFO(reason);
         bool halted = false;
         for (int i = 1; i <= 100 && !halted; ++i) {
-            bare.owner->start_gpu();
-            std::this_thread::sleep_for(std::chrono::milliseconds(5 * i));
-            bare.owner->stop();
-            // The race is joined: this thread alone logs from here.
             lines.clear();
-            bare.owner->charge_slots(why);
+            bare.owner->start_gpu();
+            // The race finds nothing, so it logs nothing: `lines` is this
+            // thread's alone.
+            std::this_thread::sleep_for(std::chrono::milliseconds(5 * i));
+            stop(mipsolver);
             REQUIRE_FALSE(bare.owner->gpu_failed());
             const auto gpu = gpu_lines(lines);
             REQUIRE(gpu.size() == 1);
             REQUIRE(field(gpu[0], "stopped_by") == reason);
             const std::uint64_t steps = std::stoull(field(gpu[0], "gpu_steps"));
-            halted = steps < exits && steps % per != 0;
+            halted = steps < exits && steps % per != 0 &&
+                     steps % (fj::kGridLaunchReplays * per) > 2 * per;
             bare.owner->resume();
         }
         REQUIRE(halted);
     }
+    mipsolver.long_lived_ = nullptr;
 }
 
 // The pump slot's device (#429): left out on the options alone, so the deal
