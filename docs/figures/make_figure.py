@@ -21,9 +21,19 @@ which writes, next to itself, `primal-gap-light.svg` and `primal-gap-dark.svg`
 `primal-gap-card.png` (the light figure on a white 1200x627 card, the image a
 link to the site shows on LinkedIn and elsewhere, which render no SVG). The
 docs build uses the committed files and never runs this script.
+
+The figure's alt text, on the README and twice on `docs/index.md`, carries
+the runs' numbers; the docs build's link card reads the README's. From the
+same file,
+
+    uv run python docs/figures/make_figure.py check [--write] FILE...
+
+checks each alt text in the files against the numbers it gives, or with
+`--write` rewrites them; the ctest `figure_numbers` runs the check.
 """
 
 import csv
+import re
 import sys
 from dataclasses import dataclass
 from itertools import pairwise
@@ -98,6 +108,48 @@ def primal_integral(steps: Steps) -> float:
     corners = staircase(steps)
     area = sum((t1 - t0) * g0 for (t0, g0), (t1, _) in pairwise(corners))
     return area / TIME_LIMIT
+
+
+ALT = re.compile(r"Primal gap over time on [^\"\n]*")
+
+
+def seconds(t: float) -> str:
+    return f"{t:.1f} s" if t < 10 else f"{t:.0f} s"
+
+
+def alt_text(steps: dict[str, Steps]) -> str:
+    """The figure's alt text: each run's first solution, final gap and integral."""
+    p, v = steps["patched"], steps["vanilla"]
+    return (
+        f"Primal gap over time on {INSTANCE}: with the heuristics a solution "
+        f"comes at {seconds(p[0][0])} and the gap falls in steps to "
+        f"{p[-1][1]:.2f}, primal integral {primal_integral(p):.2f}; HiGHS alone "
+        f"has none until {seconds(v[0][0])} and ends at {v[-1][1]:.2f}, "
+        f"primal integral {primal_integral(v):.2f}."
+    )
+
+
+def check_alt(paths: list[str], write: bool) -> int:
+    """Hold every alt text in `paths` to `alt_text`; 0 when all equal."""
+    alt = alt_text(read_steps())
+    failed = 0
+    for path in map(Path, paths):
+        text = path.read_text()
+        found = ALT.findall(text)
+        if not found:
+            print(f"{path}: no figure alt text")
+            failed = 1
+        elif all(a == alt for a in found):
+            print(f"{path}: the figure alt text matches {DATA.name}")
+        elif write:
+            path.write_text(ALT.sub(lambda _: alt, text))
+            print(f"{path}: figure alt text rewritten from {DATA.name}")
+        else:
+            for a in found:
+                if a != alt:
+                    print(f"{path}: the figure alt text differs:\n--- {a}\n+++ {alt}")
+            failed = 1
+    return failed
 
 
 @dataclass(frozen=True)
@@ -253,6 +305,11 @@ def main() -> None:
     if len(sys.argv) == 4 and sys.argv[1] == "extract":
         extract(sys.argv[2], sys.argv[3])
         return
+    if len(sys.argv) > 1 and sys.argv[1] == "check":
+        files = [a for a in sys.argv[2:] if a != "--write"]
+        if not files:
+            sys.exit("usage: make_figure.py check [--write] FILE...")
+        sys.exit(check_alt(files, "--write" in sys.argv[2:]))
     steps = read_steps()
     for arm in ARMS:
         print(f"{arm}: primal integral {primal_integral(steps[arm]):.3f}")

@@ -41,14 +41,19 @@ instances where the heuristic never ran; **the instances where C0 saw no
 dispatch are the null control**, and their ratio is the check that the pairing
 is tight enough for anything else here to mean something.
 
+`rows` writes both stages' counts, one row per run, to the CSV the Method
+page's numbers are built from (`bench/method_numbers.py`).
+
 Usage:
     bench/analyze_ablation_c.py capability <seed-dir>
     bench/analyze_ablation_c.py contribution <control-dir> <arm-dir> [--labels <c0-dir>]
+    bench/analyze_ablation_c.py rows <out.csv> <c0-dir> <control-dir> <arm-dir>
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import math
 import statistics
 import sys
@@ -387,6 +392,42 @@ def contribution(
     return 0
 
 
+ROW_FIELDS = (
+    "stage",
+    "instance",
+    "dispatches",
+    "abandoned",
+    "yields",
+    "traced",
+    "killed",
+)
+
+
+def write_rows(out: Path, stages: list[tuple[str, Path]]) -> int:
+    """Write each stage's counts, one row per run (`InstanceCounts`), to `out`.
+
+    The stages are C0 (`capability`), and C1's control and arm (`control`,
+    `arm`), each a seed directory of logs.
+    """
+    rows: list[list[object]] = []
+    for stage, seed_dir in stages:
+        logs = sorted(seed_dir.glob("*.log"))
+        if not logs:
+            print(f"no .log files under {seed_dir}", file=sys.stderr)
+            return 2
+        for log in logs:
+            c = count_one(log)
+            traced, killed = int(c.traced), int(c.killed)
+            rows.append(
+                [stage, c.instance, c.dispatches, c.abandoned, c.yields, traced, killed]
+            )
+    with out.open("w", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(ROW_FIELDS)
+        w.writerows(rows)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -408,8 +449,23 @@ def main(argv: list[str] | None = None) -> int:
         help="a stage C0 seed directory, to partition by fire/yield",
     )
 
+    rows = sub.add_parser("rows", help="both stages' counts, one CSV row per run")
+    rows.add_argument("out", type=Path, help="the CSV to write")
+    rows.add_argument("capability_dir", type=Path, help="stage C0's seed directory")
+    rows.add_argument("control_dir", type=Path, help="C1's control seed directory")
+    rows.add_argument("arm_dir", type=Path, help="C1's arm seed directory")
+
     args = p.parse_args(argv)
 
+    if args.stage == "rows":
+        return write_rows(
+            args.out,
+            [
+                ("capability", args.capability_dir),
+                ("control", args.control_dir),
+                ("arm", args.arm_dir),
+            ],
+        )
     if args.stage == "capability":
         logs = sorted(args.results_dir.glob("*.log"))
         if not logs:

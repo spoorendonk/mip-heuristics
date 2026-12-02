@@ -300,7 +300,7 @@ B = \sigma \cdot \min\big\{\text{nnz}\,(e\,T + 10^4 - T_h),\ 80\, e\, (\text{nnz
 $$
 
 - It skips while more than one B&B worker searches, so under HiGHS's default `parallel=choose` it runs only during the search's single-worker ramp-up.
-- Off by default: inside the default chain it produced no accepted incumbent in 49 paired runs, dominated by RENS and RINS on the same envelope; alone, with those off, it found accepted incumbents on 20% of the 49 instances.
+- Off by default: inside the default chain it produced <!-- num:fprlp-chain-incumbents -->0<!-- /num --> accepted incumbents in <!-- num:fprlp-chain-runs -->49<!-- /num --> paired runs, dominated by RENS and RINS on the same envelope; alone, with those off, it found accepted incumbents on <!-- num:fprlp-alone-share -->20%<!-- /num --> of the <!-- num:fprlp-alone-instances -->49<!-- /num --> instances.
 
 ### Early FJ over presolve
 

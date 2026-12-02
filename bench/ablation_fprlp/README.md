@@ -24,9 +24,12 @@ that matters.)
 | read it | `bench/analyze_ablation_c.py capability <tree>/fpr_lp/seed0` | `capability.txt` here |
 | C1, contribution | `bench/run_ablation_c.sh contribution 6` | `bench/results/finalists/confirm/F-selected-plus-fprlp/` |
 | read it | `bench/analyze_ablation_c.py contribution <control>/<config> <arm>/<config> --labels <C0>/fpr_lp/seed0` | `contribution.txt` here |
+| the rows | `bench/analyze_ablation_c.py rows bench/ablation_fprlp/runs.csv <C0>/fpr_lp/seed0 <control>/all/seed0 <arm>/fj+fpr+local_mip/seed0` | `runs.csv` here |
 
 Results trees are gitignored (`bench/results*`); every derived artifact needed
-to read the result is in this directory.
+to read the result is in this directory. `runs.csv` holds both stages' counts,
+one row per run (C0's 49, and C1's control and arm, 49 each); the Method page's
+`fpr_lp` numbers are built from it (`bench/method_numbers.py`).
 
 Both stages ran on the 16-core / 32-thread benchmark machine at HiGHS's default
 worker count — every log reads `Thread count 16 (of 32 threads). Using 1 max

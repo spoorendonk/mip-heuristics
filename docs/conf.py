@@ -260,10 +260,14 @@ CARD_WIDTH, CARD_HEIGHT = struct.unpack(">II", CARD.read_bytes()[16:24])
 ogp_site_url = html_baseurl
 ogp_site_name = "mip-heuristics"
 ogp_image = "_static/primal-gap-card.png"
-ogp_image_alt = (
-    "Primal gap over time on one MIPLIB instance: HiGHS with the heuristics "
-    "has a solution within seconds, HiGHS alone after 413 seconds."
+# The card is the README's figure, so it takes the figure's alt text, whose
+# numbers figures/make_figure.py writes and checks.
+_figure_alt = re.search(
+    r'alt="(Primal gap over time on [^"]*)"', (ROOT / "README.md").read_text()
 )
+if _figure_alt is None:
+    raise RuntimeError("README.md: no figure alt text for the link card")
+ogp_image_alt = _figure_alt.group(1)
 ogp_custom_meta_tags = (
     f'<meta property="og:image:width" content="{CARD_WIDTH}" />',
     f'<meta property="og:image:height" content="{CARD_HEIGHT}" />',

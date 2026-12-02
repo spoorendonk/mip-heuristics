@@ -664,6 +664,21 @@ if(_bench_py)
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     )
 
+    # The landing figure's alt text, from the figure's committed trajectories;
+    # and the Method page's numbers from runs, from committed per-run rows,
+    # listing those with no rows yet.  Each regenerates with --write.
+    add_test(
+        NAME figure_numbers
+        COMMAND ${_bench_py} ${CMAKE_CURRENT_SOURCE_DIR}/docs/figures/make_figure.py
+                check README.md docs/index.md
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    add_test(
+        NAME method_numbers
+        COMMAND ${_bench_py} ${CMAKE_CURRENT_SOURCE_DIR}/bench/method_numbers.py
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+
     # Two bundled instances, presolve-only, through the benchmark harness and
     # its scorer: seconds, so the harness behind bench/headline/ keeps working.
     if(TARGET highs-bin)

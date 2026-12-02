@@ -29,6 +29,8 @@ uv venv build/py && uv pip install -p build/py . && build/py/bin/python -c "from
 uv run --only-group docs sphinx-build -W -b html docs build/docs/html       # the docs site (doxygen on PATH)
 .venv/bin/python bench/options_doc.py --dump build/options_dump --doc docs/options.md --patch third_party/highs_patch/apply_patch.cmake --write  # regenerate the options page
 .venv/bin/python bench/analyze_results.py --check README.md docs/results.md --write  # regenerate the results tables
+.venv/bin/python docs/figures/make_figure.py check --write README.md docs/index.md  # regenerate the figure's alt text
+.venv/bin/python bench/method_numbers.py --write                            # regenerate the Method page's numbers from runs
 ```
 
 Results live in `bench/headline/` (`runs.csv`, the release's per-run scores, and the paired tables); `ctest --test-dir build -R 'results_tables|bench_smoke'` checks the README's table against them and runs the harness on two instances. `dev/benchmarking.md` is the protocol. To use the solver rather than work on it, read `docs/quickref.md`.
@@ -262,15 +264,15 @@ Every change is held to this list; it is not a one-off checklist.
 Custom MIP (Mixed-Integer Programming) heuristics integrated into the HiGHS solver via a patched fork. The heuristics run during HiGHS's presolve phase and are compiled as object files linked directly into the `highs` library target.
 
 **Reader-facing docs** (the site, `docs/`), kept in sync with this file — update both when the behaviour they describe moves:
-- `README.md` — the landing page: problem, method, the results table, usage, citing. ~150 lines.
+- `README.md` — the landing page: problem, method, the results table, usage, citing. ~150 lines. The figure's alt text, here and on `docs/index.md`, is **generated and checked** (`figure_numbers`, `docs/figures/make_figure.py check`) from the figure's committed trajectories; the link card in `docs/conf.py` reads the README's.
 - `docs/quickref.md` — Terminal (every command once), Python and C++ blocks, and bullets for the output lines and exit status only.
 - `docs/options.md` — a short intro and the patch's options as the solver writes them. **Generated and checked** (`options_doc`, `bench/options_doc.py`): after changing an option's description or default, rerun its command with `--write`. The descriptions live in `_patch_options` in `apply_patch.cmake` and read as finished text too.
 - `docs/results.md` — setup, known issues, the table, the reproduce commands. Its table and README's are **generated and checked** (`results_tables`, `bench/analyze_results.py --check`) from `bench/headline/runs.csv`.
-- `docs/method.md` — short math and `{pcode}` pseudocode per heuristic (sphinxcontrib-pseudocode, MathJax 3 and pseudocode.js vendored in `docs/_static/`; `-W` misses a block that fails to typeset, so look at the page), and the feature table.
+- `docs/method.md` — short math and `{pcode}` pseudocode per heuristic (sphinxcontrib-pseudocode, MathJax 3 and pseudocode.js vendored in `docs/_static/`; `-W` misses a block that fails to typeset, so look at the page), and the feature table. Its numbers from runs are **generated and checked** (`method_numbers`, `bench/method_numbers.py`) between `<!-- num:NAME -->` markers from committed per-run rows (`bench/ablation_fprlp/runs.csv`, written by `bench/analyze_ablation_c.py rows`); those with no rows yet are listed there as not yet backed.
 - `docs/cpp.md` — the CMake use, its `GIT_TAG` the latest release (`docs_cpp_pin`), and the core's API.
 - `CHANGELOG.md` — notable option and behaviour changes, under `## Unreleased` until a release, grouped by `### Added` / `### Changed` / `### Removed`. **An entry is due in the commit that adds or removes a `mip_heuristic_*` option, changes an option's default, or changes what a default run does**; it links the issues and says what a default run now does. Measurements stay in the issues.
 
-**Every page under `docs/` and the README read as finished at the commit, and stay short** (bullets, tables and near one-liners; each fact once): no issue or PR numbers, no commit hashes (release tags only), no development status. Every code fence names its language. History goes to `CHANGELOG.md` and the issues; contributor detail to `dev/`. The README never mentions agents or LLMs. The gate skips `docs_build` on a host without doxygen: build the site by hand (Quick reference) before landing a docs change.
+**Every page under `docs/` and the README read as finished at the commit, and stay short** (bullets, tables and near one-liners; each fact once): no issue or PR numbers, no commit hashes (release tags only), no development status. **Every number from runs is written by a committed script** from committed per-run rows and checked by a ctest; only setup facts (hardware, limits, versions, set sizes) and code constants are typed by hand. Every code fence names its language. History goes to `CHANGELOG.md` and the issues; contributor detail to `dev/`. The README never mentions agents or LLMs. The gate skips `docs_build` on a host without doxygen: build the site by hand (Quick reference) before landing a docs change.
 
 **Contributor docs** (`dev/`, off the site): `dev/options.md` — every tunable `constexpr`, **verified by ctest** (`docs_parameter_references`, via `bench/check_docs_refs.py`): renaming a documented constant fails the suite. Entries name symbols, **never line numbers** — line numbers drift on essentially every refactor. Don't reintroduce them. The others are in the Architecture map.
 
