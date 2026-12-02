@@ -4205,15 +4205,16 @@ The grid climber on the GPU (`gpu_fj::GridClimber`,
 
 - **File**: `src/gpu/grid_climber.cu`
 - **Default**: `64`
-- **Meaning**: the grid climber's selection scan (`select_block`), its
-  related-column marking (`mark_related`), a local minimum's weight change
+- **Meaning**: the grid climber's selection count and scan (`count_admissible`,
+  `select_block`), its related-column marking (`mark_related`), a local minimum's weight change
   (`minimum_weights`), its escapes' scoring (`escape_block`, and with
   `objective_moves` `escape_break_block` and `escape_sat_block`, #418) and
   the lift and breakthrough moves' substitution (`substitute_moves`, #417)
-  each run this many blocks of 256 threads per climber, grid-striding over
-  the scanned admissible columns, the moved column's related cells, the
-  rows, the escape row's columns, the objective columns, or the admissible
-  columns; `select_reduce` and the escapes' reduces (`escape_reduce`,
+  each run this many blocks of 256 threads per climber: the count and the
+  scan over a contiguous share of the columns each, whole 32-column words of
+  the admissible bitmap, the others grid-striding over the moved column's
+  related cells, the rows, the escape row's columns, the objective columns,
+  or the admissible bitmap's words; `select_reduce` and the escapes' reduces (`escape_reduce`,
   `escape_break_reduce`, `escape_sat_reduce`) then reduce the blocks' best
   keys in one block, so it is at most 256. Moves no
   result: each argmax ties to the larger column (or later cell), a total
@@ -4286,9 +4287,9 @@ The grid climber on the GPU (`gpu_fj::GridClimber`,
   and one queued, so the device does not idle between two polls while
   the race polls at least once a replay. It bounds
   what a stop waits on: the rest of the replay the stop lands in and the
-  queued one, halted steps past the step that reads it (each still a
-  compaction pass over the columns), and the race's stop latency grows by
-  a replay per extra slot. Moves no result: a launch
+  queued one, halted steps past the step that reads it (their kernels
+  return at once), and the race's stop latency grows by a replay per extra
+  slot. Moves no result: a launch
   takes the steps `run` takes, bit for bit.
 
 ### `kGridRelatedSliceCells` — gathered cells per slice of the grid table build

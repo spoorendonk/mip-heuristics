@@ -148,7 +148,7 @@ struct GridTabuStamps {
 };
 
 // One rule, `admits`, for every move the climber weighs: the device's
-// compaction, scan and escape call it, and a host test replays it.
+// count, scan and escape call it, and a host test replays it.
 struct GridTabuRule {
     std::int32_t tenure_min = 3;
     std::int32_t tenure_max = 13;
@@ -223,8 +223,8 @@ public:
         std::int32_t climbers = 1;
         // `S`, the steps one CUDA graph replay takes.  A stop is seen at
         // the next step; the rest of its replay, and of the one queued
-        // behind it, are halted steps, each still a compaction pass over
-        // the columns (`request_stop`), so S sizes a stop's latency.
+        // behind it, are halted steps, whose kernels return at once but
+        // are still launched (`request_stop`), so S sizes a stop's latency.
         std::int32_t steps_per_replay = 50;
         // Steps between two full LHS recomputations, which also rebuild
         // the violated set and clear the incremental drift.
@@ -283,7 +283,7 @@ public:
         // of the interval in which every row stays satisfied; while the
         // point is worse than the target, every non-binary objective column's
         // breakthrough move, the step that takes the objective to the target.
-        // A column whose candidate the compaction admits on the tabu but not
+        // A column whose candidate the count admits on the tabu but not
         // on its score takes its lift move, else its breakthrough move, in
         // its candidate's place when that move's base is positive.  A local
         // minimum then escapes in cuOpt's order (#418): the violated row's
@@ -313,7 +313,8 @@ public:
     // each climber 28 z + 33 m + 141 n, which holds the load-balanced
     // refresh's arrays (36 n) and the lift and breakthrough moves' (40 n)
     // whether or not they are allocated, and the refresh bitmap (n / 8; the
-    // note's 140 n left it to slack the moves now take).  Host arithmetic, inline so
+    // note's 140 n left it to slack the moves now take); the admissible
+    // bitmap (n / 8) is within the 4 n the note gives its list.  Host arithmetic, inline so
     // it is tested in every tree; #318 keeps it in step with the arrays it
     // allocates.  A negative size, fewer than one climber, or a total past
     // 64 bits needs more than any device has (the max), so no fit check
@@ -416,8 +417,7 @@ public:
     // step's first kernel reads the flag from mapped host memory, which a
     // write reaches after the bus's latency, and halts the launch.  The
     // rest of that replay and the one queued behind it are halted steps,
-    // whose kernels return at once but whose compactions still pass over
-    // every climber's columns; no later replay is enqueued, and `poll`
+    // whose kernels return at once; no later replay is enqueued, and `poll`
     // reports kDone once they are done, within two replays' time.  Every later launch is a no-op,
     // for the rest of this climber's life (the race builds a new one after a restart); `run`
     // ignores it.

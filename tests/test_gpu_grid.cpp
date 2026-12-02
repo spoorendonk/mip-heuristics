@@ -1017,8 +1017,8 @@ TEST_CASE("gpu_fj: a grid climber's tabu move is never taken within its tenure",
         const gpu_fj::GridModelData d = host.data();
         GridClimber::Options options = never_finishing();
         options.tabu = true;
-        // Half the steps a random pick from the compacted list, so a tabu
-        // candidate the compaction let through would be taken soon.
+        // Half the steps a random pick among the admissible columns, so a
+        // tabu candidate the count let through would be taken soon.
         options.random_pick_probability = 0.5;
         const gpu_fj::GridTabuRule rule = options.tabu_rule();
         const auto model = build_model(d, options);
@@ -2188,46 +2188,57 @@ TEST_CASE("gpu_fj: a grid climber's stop halts the device part way through a rep
     REQUIRE(stopped < 2 * per);
 }
 
+namespace {
+
 // A model past every grid the step caps at `kRefreshBlocks` (1024) blocks
 // of 256 threads: more columns than those threads, for the periodic
 // refresh, more rows than their warps, for the periodic recompute, and
 // more nonzeros than either.  Row r covers every column j with
-// j % kRows == r, and one more row no binary satisfies keeps the climber
-// unfinished, so a launch takes its whole budget; the step that ends it
-// is a periodic recompute, after which every candidate must match.  On 0/1
-// coefficients the incremental LHS is exact, so this checks the capped
-// periodic refresh and the step count; a row the capped recompute skipped
-// would not show.
-TEST_CASE("gpu_fj: a grid climber's launch steps a model past its capped grids", "[gpu]") {
-    constexpr std::int32_t kRows = 9000;
-    constexpr std::int32_t kCols = 30 * kRows;
-    static_assert(kCols > 1024 * 256 && kRows > 1024 * (256 / 32));
+// j % kWideRows == r, and one more row no binary satisfies keeps a climber
+// unfinished.
+constexpr std::int32_t kWideRows = 9000;
+constexpr std::int32_t kWideCols = 30 * kWideRows;
+static_assert(kWideCols > 1024 * 256 && kWideRows > 1024 * (256 / 32));
+
+HighsLp wide_lp() {
     HighsLp lp;
-    lp.num_col_ = kCols;
-    lp.num_row_ = kRows + 1;
-    lp.col_cost_.assign(kCols, 1.0);
-    lp.col_lower_.assign(kCols, 0.0);
-    lp.col_upper_.assign(kCols, 1.0);
-    lp.integrality_.assign(kCols, HighsVarType::kInteger);
-    lp.row_lower_.assign(kRows, 1.0);
+    lp.num_col_ = kWideCols;
+    lp.num_row_ = kWideRows + 1;
+    lp.col_cost_.assign(kWideCols, 1.0);
+    lp.col_lower_.assign(kWideCols, 0.0);
+    lp.col_upper_.assign(kWideCols, 1.0);
+    lp.integrality_.assign(kWideCols, HighsVarType::kInteger);
+    lp.row_lower_.assign(kWideRows, 1.0);
     lp.row_lower_.push_back(2.0);
-    lp.row_upper_.assign(kRows + 1, kHighsInf);
+    lp.row_upper_.assign(kWideRows + 1, kHighsInf);
     HighsSparseMatrix& m = lp.a_matrix_;
     m.format_ = MatrixFormat::kColwise;
-    m.num_col_ = kCols;
-    m.num_row_ = kRows + 1;
+    m.num_col_ = kWideCols;
+    m.num_row_ = kWideRows + 1;
     // An empty matrix's `start_` holds its one 0.
     m.start_.clear();
-    for (std::int32_t j = 0; j < kCols; ++j) {
+    for (std::int32_t j = 0; j < kWideCols; ++j) {
         m.start_.push_back(static_cast<HighsInt>(m.index_.size()));
-        m.index_.push_back(j % kRows);
+        m.index_.push_back(j % kWideRows);
         m.value_.push_back(1.0);
         if (j == 0) {
-            m.index_.push_back(kRows);
+            m.index_.push_back(kWideRows);
             m.value_.push_back(1.0);
         }
     }
     m.start_.push_back(static_cast<HighsInt>(m.index_.size()));
+    return lp;
+}
+
+}  // namespace
+
+// The wide model's launch takes its whole budget; the step that ends it is a
+// periodic recompute, after which every candidate must match.  On 0/1
+// coefficients the incremental LHS is exact, so this checks the capped
+// periodic refresh and the step count; a row the capped recompute skipped
+// would not show.
+TEST_CASE("gpu_fj: a grid climber's launch steps a model past its capped grids", "[gpu]") {
+    const HighsLp lp = wide_lp();
     Highs highs;
     REQUIRE(highs.setOptionValue("output_flag", false) == HighsStatus::kOk);
     REQUIRE(highs.passModel(lp) == HighsStatus::kOk);
@@ -2257,6 +2268,52 @@ TEST_CASE("gpu_fj: a grid climber's launch steps a model past its capped grids",
     REQUIRE(climber->read_state(0, st, error));
     Seen seen;
     require_state(seen, a, d, st, st.weight_left, st.weight_right, true);
+}
+
+// The selection's ranks past one tile of a block's share (#425): the wide
+// model's columns take more than 64 x 256 of the bitmap's lanes, so each
+// block's share is many tiles.  Every column is admissible at the start and
+// the count falls as the rows are met, so the random picks and the scan's
+// short window (the larger column wins its ties) name the admissible column
+// at a drawn rank: a wrong rank moves another column.
+TEST_CASE("gpu_fj: a grid climber ranks a wide model's admissible columns", "[gpu]") {
+    Highs highs;
+    REQUIRE(highs.setOptionValue("output_flag", false) == HighsStatus::kOk);
+    REQUIRE(highs.passModel(wide_lp()) == HighsStatus::kOk);
+    const Setup s(highs.getLp(), highs.getOptions().log_options);
+    const gpu_fj::GridHostModel host(s.problem);
+    const gpu_fj::GridModelData d = host.data();
+    GridClimber::Options options = never_finishing();
+    options.max_scanned_candidates = 1000;
+    options.random_pick_probability = 0.5;
+    const auto model = build_model(d, options);
+    gpu_fj::GridModel::Arrays a;
+    std::string error;
+    REQUIRE(model->download(a, error));
+    auto climber = GridClimber::create(*model, options, error);
+    INFO(error);
+    REQUIRE(climber != nullptr);
+    constexpr std::uint64_t kSeed = 17;
+    REQUIRE(climber->seed(0, gpu_test::bound_start(d), kSeed, false, error));
+    GridClimber::State st;
+    REQUIRE(climber->read_state(0, st, error));
+    Memory mem;
+    mem.up.assign(static_cast<std::size_t>(d.ncol), gpu_fj::kGridNever);
+    mem.down = mem.up;
+    Moves moves;
+    for (std::uint64_t step = 0; step < 24; ++step) {
+        INFO("step " << step);
+        bool sampled = false;
+        std::int32_t admissible = 0;
+        const std::int32_t j =
+            expected_move(moves, options, a, mem, st, kSeed, 0, step, sampled, admissible);
+        REQUIRE(j >= 0);
+        REQUIRE(climber->run(1, error));
+        REQUIRE(climber->read_state(0, st, error));
+        REQUIRE(st.last_move == j);
+    }
+    REQUIRE(moves.random > 0);
+    REQUIRE(moves.argmax > 0);
 }
 
 // A climber's weights (#320): a `seed` with `keep_weights` keeps what its
