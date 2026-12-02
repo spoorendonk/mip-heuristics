@@ -7,21 +7,6 @@ linked from each entry.
 
 ### Added
 
-- **`mip_heuristic_pool_radius`** (int, default `0`; #313): a similarity
-  radius for the heuristics' shared solution pool, counted in integer
-  columns that differ. `1` is cuOpt's, fixed at 1 to 10 columns by model
-  size; `2` starts there, doubles when the pool fills and halves when
-  evictions empty it. A solution within the radius of pool members
-  replaces all of them when it is better and is refused otherwise. A new
-  incumbent always enters, and the best member leaves only for a better
-  one. A point the radius refuses that improves on HiGHS's bound is still
-  tried there, at most four times in a row without success (#432). The
-  pool then holds up to 32 solutions instead of 10.
-  `log_dev_level=3` logs the pool's spread as `[Pool]` lines, and as more
-  fields of `[LongLivedPool]`. A default run is unchanged; an
-  offer the pool refuses on its objective alone no longer copies or
-  allocates (#328).
-
 - **`mip_heuristic_scylla_objective_cut`** (bool, default `false`; #412,
   part of #338): Scylla's pump keeps going after the first incumbent, as
   cuOpt's does. Its projection LP carries the row
@@ -153,6 +138,9 @@ linked from each entry.
 
 ### Changed
 
+- **A hopeless pool offer costs nothing** (#328): an offer the solution pool
+  refuses on its objective alone no longer copies or allocates. What the pool
+  holds is unchanged.
 - **`mip_heuristic_fj_personas` and `mip_heuristic_fj_exchange` are on by
   default** (#312, from #206 and #218): a default run's FeasibilityJump runs
   cuOpt's 16-lane table, slot `s` being lane `s % 16` with its own start,
@@ -382,6 +370,12 @@ linked from each entry.
 
 ### Removed
 
+- **`mip_heuristic_pool_radius`** (#451; added by #313, in no release): the
+  similarity radius of the heuristics' shared solution pool, fixed (`1`) or
+  adapted (`2`), and the retry of points it refused (#432). HiGHS now rejects
+  the name as unknown. The `[Pool]` lines at `log_dev_level=3` go with it, and
+  `[LongLivedPool]` is back to its members, best objective and origins. A
+  default run is unchanged: the option was 0.
 - **The GPU FJ batch race** (#423): with `mip_heuristic_fj_gpu` on, v0.1.12
   raced a batch of upstream-FJ climbers in the main MIP's first FJ presolve
   dispatch, without long-lived mode. The option now races the grid climber

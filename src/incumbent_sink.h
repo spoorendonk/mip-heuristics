@@ -10,7 +10,6 @@
 #include <memory>
 #include <mutex>
 #include <span>
-#include <string>
 #include <vector>
 
 class HighsMipSolver;
@@ -60,21 +59,9 @@ struct HighsObjective {
 [[nodiscard]] bool crush_feasible(HighsMipSolver& mipsolver, const std::vector<double>& point,
                                   std::vector<double>& crushed, double& objective);
 
-// `mip_heuristic_pool_radius`.
-[[nodiscard]] RadiusMode radius_mode(const HighsMipSolver& mipsolver);
-
-// The fields of the `[Pool]` and `[LongLivedPool]` log lines (dev/options.md):
-// the members, their origins best first as HiGHS's display-line source codes,
-// their spread, and the pool's capacity and radius mode.
-[[nodiscard]] std::string pool_fields(const HighsMipSolver& mipsolver, SolutionPool& pool);
-
 // Whether the MIP solution callback sees every `trySolution` that is
 // feasible, improving or not, so that no call may be skipped.
 [[nodiscard]] bool callback_sees_all(const HighsMipSolver& mipsolver);
-
-// How many crowded offers in a row (#432) HiGHS may refuse before no more are
-// tried, until its bound falls or the next dispatch (long-lived: epoch).
-inline constexpr int kMaxCrowdedTries = 4;
 
 // What every `SolutionSink` inside a HiGHS solve shares: a pool seeded from
 // the incumbent (or one its owner keeps, #333), the source tag's `[HeurSol]`
@@ -90,10 +77,6 @@ public:
     // a per-sink counter could not manage: `fpr_lp` builds a new sink per
     // dive, and a per-sink counter would hand every dive the same id.
     [[nodiscard]] uint64_t dispatch_id() const { return dispatch_id_; }
-
-    // One `[Pool] at=<at>` dev-verbose line of this sink's pool
-    // (`pool_fields`).  On the solving thread, every parallel region joined.
-    void log_pool(const char* at);
 
 protected:
     // Constructs the pool, seeds it from the current incumbent, and opens
@@ -162,39 +145,16 @@ public:
     // new source tag is a freshly constructed sink — which is what `fpr_lp`
     // does, one per dive dispatch.  So construction and retarget together
     // enumerate every dispatch, and both take the next `dispatch` id.
-    void set_source(int source);
-
-    // The tag HiGHS's incumbent was offered to this sink under (#438), or
-    // the generic one if this sink did not install it.  Meaningless while
-    // HiGHS has no bound.  On the dispatching thread, every parallel region joined.
-    [[nodiscard]] int incumbent_origin() const { return incumbent_origin_; }
-
-    // Whether HiGHS's incumbent, if any, had a bound when the pool started
-    // from it.  Without one it is a point HiGHS refused, and the generic copy
-    // is no find (#445).
-    [[nodiscard]] bool starts_bounded() const { return starts_bounded_; }
+    void set_source(int source) {
+        begin_dispatch(source);
+        sync_highs_bound();
+    }
 
 private:
     // Submit to HiGHS if it could change anything there, then emit the
-    // `[HeurSol]` line.  With a radius, a point that lowered HiGHS's bound is
-    // offered to the pool again, under `highs_mtx_`: a crowded point's
-    // admission may have evicted it since its own (#433).  Under the ordinary
-    // policy, so it comes back by beating what is near it, and stays out
-    // while a better point near it is in the pool.
+    // `[HeurSol]` line.
     void on_accept(double objective, const std::vector<double>& solution, int source,
                    const WorkerTrace& trace, size_t effort_at) override;
-
-    // Whether a crowded offer clears `highs_bound_` by the pool's margin, with
-    // tries left.  `clears_margin`, not `may_improve`: a tie would spend a try.
-    // On `highs_objective`, not the offer's own: FJ's running objective drifts.
-    [[nodiscard]] bool beats_solver(const std::vector<double>& solution) const override;
-    // Submit it; on a bound that fell, admit it to the pool, whatever is near
-    // it, and emit the `[HeurSol]` line, else spend a try.  The admission is
-    // under `highs_mtx_` (#433): after the mutex it could follow, and evict,
-    // a later install's.  The pool lock is taken under the mutex, never the
-    // reverse.
-    bool on_crowded(double objective, const std::vector<double>& solution, int source,
-                    const WorkerTrace& trace, size_t effort_at) override;
 
     // Whether `trySolution` could act on `solution` (#243).  Under a flood
     // most accepted offers enter the pool's top-K without beating HiGHS's
@@ -214,11 +174,10 @@ private:
     // HiGHS's incumbent by less than the margin would be lost.
     [[nodiscard]] bool reaches_highs(const std::vector<double>& solution) const;
 
-    // Copy HiGHS's bound into `highs_bound_`, refilling `tries_` and keeping
-    // `source` as the incumbent's origin if it fell, and return whether it
-    // did: on the dispatching thread with every parallel region joined, or
-    // under `highs_mtx_`, the two places `upper_bound` may be read.
-    bool sync_highs_bound(int source);
+    // Copy HiGHS's bound into `highs_bound_`: on the dispatching thread with
+    // every parallel region joined, or under `highs_mtx_`, the two places
+    // `upper_bound` may be read.
+    void sync_highs_bound();
 
     // Serialises `trySolution`: `HighsMipSolverData::addIncumbent` is not
     // thread-safe and `on_accept` runs on whichever worker thread produced
@@ -229,9 +188,4 @@ private:
     // `reaches_highs`.  `upper_bound` only falls between syncs, so a relaxed
     // read is at worst too high.
     std::atomic<double> highs_bound_{std::numeric_limits<double>::infinity()};
-    // Crowded offers HiGHS may still refuse.  Written as `highs_bound_` is.
-    std::atomic<int> tries_{kMaxCrowdedTries};
-    // Written as `highs_bound_` is.
-    int incumbent_origin_ = 0;
-    const bool starts_bounded_;
 };

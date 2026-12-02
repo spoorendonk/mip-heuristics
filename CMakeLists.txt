@@ -378,7 +378,6 @@ add_executable(mip_heuristics_tests
     tests/test_gpu_warmup.cpp
     tests/test_gpu_pdlp.cpp
     tests/test_long_lived.cpp
-    tests/test_crowded.cpp
 )
 # Same guard as `mip_heuristics` above — a test that drops the verdict
 # would model the bug rather than catch it. `-Werror=switch` joins it for

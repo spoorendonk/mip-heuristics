@@ -149,34 +149,20 @@ public:
     [[nodiscard]] bool push(int epoch, int source, const HighsObjective& objective,
                             const std::vector<double>& x);
 
-    // Producer side, any thread: a point the pool refused as crowded (#432).
-    // Holds the best one that clears the published bound by the pool's margin,
-    // apart from the entries `push` keeps and displacing none of them; refuses
-    // it when its epoch is not the published one or no tries are left.
-    // Returns whether it was taken.
-    [[nodiscard]] bool push_crowded(int epoch, int source, const HighsObjective& objective,
-                                    const std::vector<double>& x);
+    // Solving thread: move every entry into `out` (cleared first).
+    void take(std::vector<Entry>& out);
 
-    // Solving thread: move every entry into `out` (cleared first), and the
-    // crowded one, if any, into `crowded`, whose buffer is reused.  Returns
-    // whether there was one.
-    [[nodiscard]] bool take(std::vector<Entry>& out, Entry& crowded);
-
-    // Solving thread: the bound, epoch, callback state and whether crowded
-    // points may still be tried, which producers filter against from now on.
-    // Entries of an older epoch still queued are dropped and counted in the
-    // return value.
-    size_t publish(int epoch, double bound, bool callback_sees_all, bool tries_left);
+    // Solving thread: the bound, epoch and callback state producers filter
+    // against from now on.  Entries of an older epoch still queued are
+    // dropped and counted in the return value.
+    size_t publish(int epoch, double bound, bool callback_sees_all);
 
 private:
     std::mutex mtx_;
     std::vector<Entry> entries_;
-    Entry crowded_;
-    bool has_crowded_ = false;
     int epoch_ = 0;
     double bound_ = std::numeric_limits<double>::infinity();
     bool callback_sees_all_ = true;
-    bool tries_left_ = true;
 };
 
 // What `LongLived` (long_lived.h) allocates when the option is on: the
@@ -233,17 +219,14 @@ public:
     // new epoch's pool: the carried members feasible on the new model
     // (`crush_feasible`), each under its tag, then HiGHS's incumbent, whose
     // carried twin keeps its tag unless the incumbent is better by
-    // `kImprovementObjMargin`.  It is fed under the generic tag, or, with a
-    // radius and the same incumbent as at `carry_pool`, the remembered one
-    // (#438); with a radius a carried twin of equal cost goes in under the
-    // tag the incumbent is fed under, not its own (#444).  The incumbent is
-    // fed unchecked, as in every epoch: HiGHS itself holds it.  When a slot
-    // or the GPU race will run, a member the new presolve made cheaper (it
-    // fixed a column at a better value) and better than HiGHS's bound, both
-    // by `kImprovementObjMargin`, is queued too, under the same tag, since
-    // the pool would refuse a slot's copy of it as a twin.  Logs
-    // `[LongLivedCarry]` at dev-verbose.  Solving thread, every thread
-    // joined, the new `runSetup` done.
+    // `kImprovementObjMargin`.  It is fed under the generic tag, unchecked, as
+    // in every epoch: HiGHS itself holds it.  When a slot or the GPU race will
+    // run, a member the new presolve made cheaper (it fixed a column at a
+    // better value) and better than HiGHS's bound, both by
+    // `kImprovementObjMargin`, is queued too, under its tag, since the pool
+    // would refuse a slot's copy of it as a twin.  Logs `[LongLivedCarry]` at
+    // dev-verbose.  Solving thread, every thread joined, the new `runSetup`
+    // done.
     void resume();
 
     // Start one thread per spec (#356), each running its heuristic's
@@ -298,8 +281,7 @@ public:
     // (dropping older entries), take the queue and hand HiGHS, best first,
     // every entry that may still improve its bound (all of them while the
     // MIP solution callback sees every `trySolution`), each under its own
-    // source tag, and last the best crowded point, if it may improve the
-    // bound and tries are left.  Then admit the incumbent again if an entry moved it,
+    // source tag.  Then admit the incumbent again if an entry moved it,
     // under that entry's tag: it is in the pool already unless evicted
     // since, and the twin rule keeps a second copy out.  Last, republish the
     // bound.  Solving thread.
@@ -319,13 +301,10 @@ public:
     [[nodiscard]] RestartSource restart_source(SolutionPool::RestartPolicy policy);
 
     // Copy the chain's final pool into the shared one, each entry under its
-    // own tag, then admit the incumbent: with a radius, whether or not the
-    // bound has fallen since it was last fed, both it and the chain's copy
-    // under the remembered tag (`incumbent_origin_`), the chain's if its
-    // sink installed it, and an incumbent without a bound, or the chain's
-    // generic copy of one, is left out (#445).  On the solving thread, when
-    // the presolve chain returns (`run_sequential`).
-    void seed(IncumbentSink& chain);
+    // own tag, then admit the incumbent if the bound has fallen since it was
+    // last fed.  On the solving thread, when the presolve chain returns
+    // (`run_sequential`).
+    void seed(SolutionSink& chain);
 
     // One `[LongLivedPool]` dev-verbose line: the epoch, the members and
     // their origins best first, as HiGHS's display-line source codes.
@@ -398,18 +377,9 @@ private:
     // Replace the pool, the carried members left out, if HiGHS has restarted
     // since it was built: no `resume` ran, so the solve is ending.
     void sync_epoch();
-    // The tag a restart's pool is fed the incumbent under (`resume`,
-    // `sync_epoch`).
-    [[nodiscard]] int restart_origin() const;
-    // Admit `mipdata->incumbent` under `origin`, and remember it, if HiGHS's
-    // bound is below the one last fed.
+    // Admit `mipdata->incumbent` under `origin` if HiGHS's bound is below the
+    // one last fed.
     void feed_incumbent(int origin);
-    // Admit it under the remembered tag: there is an incumbent.
-    void admit_incumbent();
-    // Whether a member of objective `value` is HiGHS's incumbent, which must
-    // have a bound: its twin, and neither beats the other by the margin, as a
-    // better twin is one HiGHS refused.
-    [[nodiscard]] bool is_incumbent(double value, const std::vector<double>& x) const;
 
     HighsMipSolver& mipsolver_;
     SolutionQueue queue_;
@@ -419,16 +389,6 @@ private:
     int pool_epoch_;
     // `highs_bound` when the incumbent was last fed, +inf in a new epoch.
     double fed_bound_ = std::numeric_limits<double>::infinity();
-    // The tag the incumbent was last fed under, its finder's while the bound
-    // has not fallen since, whether or not a pool still holds it (#438).  The
-    // generic tag from the constructor: after a restart HiGHS may hold an
-    // incumbent without a bound, which is never fed.
-    int incumbent_origin_ = 0;
-    // At the last `carry_pool`: the incumbent's original objective.
-    double carried_objective_ = 0.0;
-    // Crowded points HiGHS may still refuse before its bound falls or an
-    // epoch ends (#432).
-    int tries_ = kMaxCrowdedTries;
     // Between `carry_pool` and `resume`: the old epoch's members, in the
     // original space.
     std::vector<CarriedMember> carried_;
@@ -461,7 +421,6 @@ private:
     std::exception_ptr error_;
     // `drain`'s scratch, kept for its capacity.
     std::vector<SolutionQueue::Entry> drained_;
-    SolutionQueue::Entry crowded_;
     std::atomic<size_t> submitted_{0};
     std::atomic<size_t> dropped_{0};
 };
@@ -490,14 +449,6 @@ public:
 private:
     void on_accept(double objective, const std::vector<double>& solution, int source,
                    const WorkerTrace& trace, size_t effort_at) override;
-    // The width only: the queue asks the rest, under its lock.
-    [[nodiscard]] bool beats_solver(const std::vector<double>& solution) const override {
-        return solution.size() == cost_.size();
-    }
-    // Queues it and answers false: the solving thread decides, and admits it
-    // to the pool itself (`LongLivedOwner::drain`).
-    bool on_crowded(double objective, const std::vector<double>& solution, int source,
-                    const WorkerTrace& trace, size_t effort_at) override;
 
     SolutionQueue& queue_;
     // `model_->col_cost_` at construction: the producer may not read

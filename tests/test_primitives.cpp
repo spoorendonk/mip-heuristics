@@ -347,18 +347,3 @@ TEST_CASE("SolutionPool: the diversity path never evicts the best entry", "[pool
     REQUIRE(entries.size() == 3);
     REQUIRE(entries.front().source == kSolutionSourceFPR);
 }
-
-TEST_CASE("SolutionPool radius: a pool over no integer column is the radius-less one",
-          "[pool][radius]") {
-    const std::vector<HighsVarType> continuous(5, HighsVarType::kContinuous);
-    std::vector<HighsVarType> mixed = continuous;
-    mixed[3] = HighsVarType::kInteger;
-    for (const RadiusMode mode : {RadiusMode::kOff, RadiusMode::kFixed, RadiusMode::kAdaptive}) {
-        const auto none = make_solution_pool(continuous, mode)->diversity();
-        REQUIRE(none.mode == RadiusMode::kOff);
-        REQUIRE(none.capacity == kPoolCapacity);
-        const auto some = make_solution_pool(mixed, mode)->diversity();
-        REQUIRE(some.mode == mode);
-        REQUIRE(some.capacity == (mode == RadiusMode::kOff ? kPoolCapacity : kRadiusPoolCapacity));
-    }
-}

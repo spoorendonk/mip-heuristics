@@ -360,15 +360,11 @@ bool run_sequential(HighsMipSolver& mipsolver) {
             total, exec.num_workers, patience_threshold(problem.nnz, patience_per_base, total));
         apply_slot_options(options, h, slice);
         sink.set_source(h.source_tag);
-        if (h.source_tag == kSolutionSourceRecombine) {
-            sink.log_pool("recombine");  // the parents it starts from
-        }
         run_and_charge(h.name, [&]() -> DispatchOutcome {
             return h.run(mipsolver, problem, slice, exec, sink);
         });
     }
 
-    sink.log_pool("end");
     // Long-lived mode keeps the chain's pool beyond this dispatch (#333).
     if (mipsolver.long_lived_ != nullptr) {
         mipsolver.long_lived_->seed(sink);

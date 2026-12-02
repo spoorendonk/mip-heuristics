@@ -1,7 +1,7 @@
 # Method
 
 The heuristics run inside HiGHS's MIP solve, after presolve and before the root LP, as a fixed chain: FeasibilityJump → FPR → LocalMIP → Scylla → ruin-and-repair → recombination.
-Each entry runs on parallel workers (HiGHS's `threads`) that share one solution pool and hand every improving point to HiGHS; the chain runs again after a restart that re-enters the pre-root heuristics, and inside a RENS/RINS sub-MIP unless `mip_heuristic_skip_submip_chain` or long-lived threads are on.
+Each entry runs on parallel workers (HiGHS's `threads`) that share one solution pool and hand every improving point to HiGHS; the chain runs again after a restart that re-enters the pre-root heuristics, and inside a RENS/RINS sub-MIP unless `mip_heuristic_skip_submip_chain` or long-lived threads are on. The pool holds 10 points and refuses a twin of an entry's integer columns unless it is better; when full, it admits a dominated point within 10% of the best that is far from every entry.
 The algorithms show each heuristic's core and leave out guards, tolerances and caps, which are in the source.
 
 ## Budget
@@ -272,7 +272,6 @@ $$
 | `fpr_lp` at dive time | `0` | `mip_heuristic_fpr_lp_effort` |
 | Early FJ over presolve | `0` | `mip_heuristic_early_fj_effort` |
 | Long-lived threads beside branch and bound | `false`, `0` | `mip_heuristic_long_lived`, `mip_heuristic_long_lived_threads` |
-| Solution pool radius | `0` | `mip_heuristic_pool_radius` |
 | FJ personas | `true` | `mip_heuristic_fj_personas` |
 | FJ cardinality exchange | `true` | `mip_heuristic_fj_exchange` |
 | FJ LP persona | `false` | `mip_heuristic_fj_lp_persona` |
@@ -313,11 +312,6 @@ $$
 - Each runs one worker that restarts from one pool spanning the solve, which also takes B&B's incumbents; HiGHS installs their points at its external-solution poll points. While they run, RENS/RINS sub-MIPs skip their chain.
 - Over a solve: the slots start after the chain; at a restart they are joined, their points installed and the pool carried into the new presolved model, and they start again after its setup; at the end they are joined before postsolve. Only the solving thread installs points; a slot reads the presolved model in place, which nothing writes until a restart has joined the slots. The GPU race (below) pauses across restarts the same way.
 - Off by default: with two slots (one FJ, one LocalMIP) on 25 instances (60 s, 2 seeds), the primal-integral ratio to the default was 0.970 [0.882, 1.067] on a CPU build and 0.964 [0.831, 1.119] with the GPU race, both within noise, and both lost optimality proofs the default reached within the limit.
-
-### Solution pool radius
-
-- `0`: the pool holds 10 points and refuses a twin of an entry's integer columns unless it is better; when full, it admits a dominated point within 10% of the best that is far from every entry.
-- `1` or `2`: cuOpt's similarity radius over integer columns, fixed at 1 to 10 columns by model size or adapted as the pool fills; a point must beat every member within the radius and then replaces them, and the pool holds 32.
 
 ### FJ personas
 

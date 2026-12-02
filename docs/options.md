@@ -186,15 +186,6 @@ mip_heuristic_scylla_objective_cut = false
 # [type: bool, advanced: false, range: {false, true}, default: false]
 mip_heuristic_fj_gpu = false
 
-# Similarity radius of the heuristics' shared solution pool. 0 none. 1
-# cuOpt's, 1 to 10 integer columns by model size. 2 starting there, widened as
-# the pool fills and narrowed as it empties. With a radius, a solution within
-# it of pool members replaces all of them when it is better and is refused
-# otherwise, a new incumbent always enters, and the pool holds up to 32
-# solutions instead of 10
-# [type: integer, advanced: false, range: {0, 2}, default: 0]
-mip_heuristic_pool_radius = 0
-
 # Effort budget multiplier for FeasibilityJump on the original model while
 # presolve runs, per worker (one on a thread of its own, and with
 # mip_heuristic_fj_personas, FeasibilityJump in the chain and at least 7

@@ -8,8 +8,6 @@
 
 #include <atomic>
 #include <cmath>
-#include <memory>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -106,35 +104,13 @@ bool crush_feasible(HighsMipSolver& mipsolver, const std::vector<double>& point,
     return true;
 }
 
-RadiusMode radius_mode(const HighsMipSolver& mipsolver) {
-    return static_cast<RadiusMode>(mipsolver.options_mip_->mip_heuristic_pool_radius);
-}
-
-std::string pool_fields(const HighsMipSolver& mipsolver, SolutionPool& pool) {
-    std::vector<SolutionPool::EntryRef> refs;
-    pool.entry_refs(refs);
-    std::string origins;
-    for (const SolutionPool::EntryRef& ref : refs) {
-        origins += mipsolver.mipdata_->solutionSourceToString(ref.source);
-    }
-    const SolutionPool::Diversity spread = pool.diversity();
-    return highsFormatToString(
-        "members=%d best=%.17g origins=%s ints=%d radius=%d widened=%d narrowed=%d mean_dist=%.6g "
-        "cap=%d mode=%d",
-        static_cast<int>(refs.size()), refs.empty() ? kHighsInf : refs.front().objective,
-        origins.c_str(), spread.num_integers, spread.radius, spread.widened, spread.narrowed,
-        spread.mean_distance, spread.capacity, static_cast<int>(spread.mode));
-}
-
 bool callback_sees_all(const HighsMipSolver& mipsolver) {
     return !mipsolver.submip && mipsolver.callback_->user_callback &&
            mipsolver.callback_->active[kCallbackMipSolution] != 0;
 }
 
 HighsSink::HighsSink(HighsMipSolver& mipsolver, int source)
-    : SolutionSink(make_solution_pool(mipsolver.model_->integrality_, radius_mode(mipsolver)),
-                   source),
-      mipsolver_(mipsolver) {
+    : SolutionSink(mipsolver.model_->integrality_, source), mipsolver_(mipsolver) {
     // Seed the pool with the current incumbent, straight into the pool
     // rather than through `offer`: it came from HiGHS, so re-submitting it
     // would be pointless work, and it is the pool's initial state, not an
@@ -162,14 +138,6 @@ HighsSink::HighsSink(HighsMipSolver& mipsolver, std::shared_ptr<SolutionPool> po
     begin_dispatch(source);
 }
 
-void HighsSink::log_pool(const char* at) {
-    const HighsLogOptions& log_options = mipsolver_.options_mip_->log_options;
-    if (*log_options.log_dev_level >= kHighsLogDevLevelVerbose) {
-        highsLogDev(log_options, HighsLogType::kVerbose, "[Pool] at=%s submip=%d %s\n", at,
-                    static_cast<int>(mipsolver_.submip), pool_fields(mipsolver_, *pool_).c_str());
-    }
-}
-
 void HighsSink::begin_dispatch(int source) {
     source_ = source;
     dispatch_name_ = name_for_source(source);
@@ -187,57 +155,15 @@ void HighsSink::begin_dispatch(int source) {
     callback_sees_all_ = callback_sees_all(mipsolver_);
 }
 
-IncumbentSink::IncumbentSink(HighsMipSolver& mipsolver, int source)
-    : HighsSink(mipsolver, source), starts_bounded_(highs_bound(mipsolver) < kHighsInf) {
-    sync_highs_bound(kSolutionSourceHeuristic);
+IncumbentSink::IncumbentSink(HighsMipSolver& mipsolver, int source) : HighsSink(mipsolver, source) {
+    sync_highs_bound();
 }
 
-void IncumbentSink::set_source(int source) {
-    begin_dispatch(source);
-    sync_highs_bound(kSolutionSourceHeuristic);
-    tries_.store(kMaxCrowdedTries, std::memory_order_relaxed);
-}
-
-bool IncumbentSink::sync_highs_bound(int source) {
+void IncumbentSink::sync_highs_bound() {
     // No `IncumbentSink` outlives a restart (one per `run_sequential`, one
     // per `fpr_lp` dive), so between a dispatch boundary and the last
     // `on_accept` only `trySolution`, under `highs_mtx_`, moves the bound.
-    const double bound = highs_bound(mipsolver_);
-    const bool fell = bound < highs_bound_.exchange(bound, std::memory_order_relaxed);
-    if (fell) {
-        tries_.store(kMaxCrowdedTries, std::memory_order_relaxed);
-        incumbent_origin_ = source;
-    }
-    return fell;
-}
-
-bool IncumbentSink::beats_solver(const std::vector<double>& solution) const {
-    return tries_.load(std::memory_order_relaxed) > 0 &&
-           std::cmp_equal(solution.size(), mipsolver_.numCol()) &&
-           clears_margin(highs_objective(mipsolver_.model_->col_cost_, solution).value,
-                         highs_bound_.load(std::memory_order_relaxed));
-}
-
-bool IncumbentSink::on_crowded(double objective, const std::vector<double>& solution, int source,
-                               const WorkerTrace& trace, size_t effort_at) {
-    {
-        std::scoped_lock guard(highs_mtx_);
-        // Again, under the lock: a peer may have spent the tries or lowered
-        // the bound.
-        if (!beats_solver(solution)) {
-            return false;
-        }
-        mipsolver_.mipdata_->trySolution(solution, source);
-        if (!sync_highs_bound(source)) {
-            tries_.fetch_sub(1, std::memory_order_relaxed);
-            return false;
-        }
-        static_cast<void>(pool_->try_add(objective,
-                                         std::make_shared<const std::vector<double>>(solution),
-                                         source, SolutionPool::Admission::kAlways));
-    }
-    trace_offer(trace, effort_at, objective);
-    return true;
+    highs_bound_.store(highs_bound(mipsolver_), std::memory_order_relaxed);
 }
 
 bool IncumbentSink::reaches_highs(const std::vector<double>& solution) const {
@@ -253,9 +179,7 @@ void IncumbentSink::on_accept(double objective, const std::vector<double>& solut
     if (reaches_highs(solution)) {
         std::scoped_lock guard(highs_mtx_);
         mipsolver_.mipdata_->trySolution(solution, source);
-        if (sync_highs_bound(source) && pool_->has_radius()) {
-            static_cast<void>(pool_->try_add(objective, solution, source));
-        }
+        sync_highs_bound();
     }
     trace_offer(trace, effort_at, objective);
 }

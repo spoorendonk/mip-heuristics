@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
-#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -162,8 +161,7 @@ TEST_CASE("SolutionPool: a non-finite objective or point is refused", "[pool]") 
 TEST_CASE("SolutionPool: concurrent offers, reads and restarts on pointer entries",
           "[pool][thread-safety]") {
     constexpr int kNcol = 32;
-    const RadiusMode mode = GENERATE(RadiusMode::kOff, RadiusMode::kAdaptive);
-    SolutionPool pool(/*capacity=*/6, mode);
+    SolutionPool pool(/*capacity=*/6);
     pool.set_integer_mask(std::vector<bool>(kNcol, true));
 
     constexpr int kNumThreads = 4;
@@ -214,7 +212,7 @@ TEST_CASE("SolutionPool: concurrent offers, reads and restarts on pointer entrie
     REQUIRE(violations.load() == 0);
 
     const auto entries = pool.sorted_entries();
-    REQUIRE((mode == RadiusMode::kOff ? entries.size() == 6 : !entries.empty()));
+    REQUIRE(entries.size() == 6);
     for (size_t i = 1; i < entries.size(); ++i) {
         REQUIRE(entries[i - 1].objective <= entries[i].objective);
     }
@@ -716,359 +714,18 @@ TEST_CASE("SolutionPool: a pool without a mask keeps twins", "[pool]") {
     REQUIRE(pool.size() == 3);
 }
 
-// ── The diversity radius (#313) ──
-
-namespace {
-
-// 100 integer columns, so the radius starts at 4 and its ceiling is 50.
-constexpr int kRadiusNcol = 100;
-
-// Ones in the columns [first, first + count) of each block, zeros elsewhere.
-struct Block {
-    int first;
-    int count;
-};
-
-std::vector<double> ones(const std::vector<Block>& blocks) {
-    std::vector<double> x(kRadiusNcol, 0.0);
-    for (const Block& b : blocks) {
-        std::fill_n(x.begin() + b.first, b.count, 1.0);
-    }
-    return x;
-}
-
-SolutionPool::AddResult offer_incumbent(SolutionPool& pool, double obj,
-                                        const std::vector<double>& x) {
-    return pool.try_add(obj, std::make_shared<const std::vector<double>>(x), kSourceB,
-                        SolutionPool::Admission::kAlways);
-}
-
-std::vector<double> objectives(SolutionPool& pool) {
-    std::vector<double> objs;
-    for (const auto& e : pool.sorted_entries()) {
-        objs.push_back(e.objective);
-    }
-    return objs;
-}
-
-// Four bases 20 columns apart at objectives 100 to 103: cluster `c` holds
-// ones in columns 20c to 20c + 9.
-void add_bases(SolutionPool& pool) {
-    for (int c = 0; c < 4; ++c) {
-        REQUIRE(pool.try_add(100.0 + c, ones({{20 * c, 10}}), kSourceA).accepted);
-    }
-}
-
-// Cluster `c`'s base with `extra` more ones: `extra` columns from its base.
-std::vector<double> near_base(int c, int extra) {
-    return ones({{20 * c, 10 + extra}});
-}
-
-}  // namespace
-
-TEST_CASE("SolutionPool radius: a point within it of several members evicts all or is refused",
-          "[pool][radius]") {
-    SolutionPool pool(/*capacity=*/8, RadiusMode::kFixed);
-    pool.set_integer_mask(std::vector<bool>(kRadiusNcol, true));
-    REQUIRE(pool.diversity().radius == 4);
-    REQUIRE(pool.try_add(50.0, ones({{50, 20}}), kSourceA).accepted);
-    // Six columns apart, and three from the zero vector each.
-    REQUIRE(pool.try_add(100.0, ones({{0, 3}}), kSourceA).accepted);
-    REQUIRE(pool.try_add(102.0, ones({{3, 3}}), kSourceA).accepted);
-    // Better than one of the two only: the better one refuses it.
-    REQUIRE_FALSE(pool.try_add(101.0, ones({}), kSourceA).accepted);
-    // Better than the better one by less than the margin: refused as well.
-    REQUIRE_FALSE(pool.try_add(100.0 - 5e-8, ones({}), kSourceA).accepted);
-    REQUIRE(objectives(pool) == std::vector<double>{50.0, 100.0, 102.0});
-    REQUIRE(pool.try_add(99.0, ones({}), kSourceA).accepted);
-    REQUIRE(objectives(pool) == std::vector<double>{50.0, 99.0});
-    // Exactly the radius away is not similar.
-    REQUIRE(pool.try_add(98.0, ones({{0, 4}}), kSourceA).accepted);
-    REQUIRE(objectives(pool) == std::vector<double>{50.0, 98.0, 99.0});
-}
-
-TEST_CASE("SolutionPool radius: an incumbent is admitted inside it and the best is kept",
-          "[pool][radius]") {
-    const RadiusMode mode = GENERATE(RadiusMode::kFixed, RadiusMode::kAdaptive);
-    SolutionPool pool(/*capacity=*/8, mode);
-    pool.set_integer_mask(std::vector<bool>(kRadiusNcol, true));
-    REQUIRE(pool.try_add(50.0, ones({{50, 20}}), kSourceA).accepted);
-    REQUIRE(pool.try_add(100.0, ones({{0, 10}}), kSourceA).accepted);
-    // One column from the member at 100, and worse.
-    const auto near = ones({{0, 11}});
-    REQUIRE_FALSE(pool.try_add(120.0, near, kSourceA).accepted);
-    const auto added = offer_incumbent(pool, 120.0, near);
-    REQUIRE(added.accepted);
-    REQUIRE_FALSE(added.improved_best);
-    REQUIRE(objectives(pool) == std::vector<double>{50.0, 120.0});
-    // Its own twin is refused: the pool holds that point.
-    REQUIRE_FALSE(offer_incumbent(pool, 120.0, near).accepted);
-    // Near the best and worse than it: both stay.
-    REQUIRE(offer_incumbent(pool, 60.0, ones({{50, 21}})).accepted);
-    REQUIRE(objectives(pool) == std::vector<double>{50.0, 60.0, 120.0});
-    // A point that moves the watermark evicts every similar member, the old
-    // best among them.
-    const auto better = pool.try_add(49.0, ones({{50, 22}}), kSourceA);
-    REQUIRE(better.accepted);
-    REQUIRE(better.improved_best);
-    REQUIRE(objectives(pool) == std::vector<double>{49.0, 120.0});
-    // A twin that moves it replaces its match.
-    REQUIRE(pool.try_add(48.0, ones({{50, 22}}), kSourceA).improved_best);
-    REQUIRE(objectives(pool) == std::vector<double>{48.0, 120.0});
-}
-
-TEST_CASE("SolutionPool radius: the best survives a full pool's always-admitted points",
-          "[pool][radius]") {
-    SolutionPool pool(/*capacity=*/4, RadiusMode::kFixed);
-    pool.set_integer_mask(std::vector<bool>(kRadiusNcol, true));
-    add_bases(pool);
-    for (int i = 0; i < 4; ++i) {
-        REQUIRE(offer_incumbent(pool, 200.0 + i, ones({{5 * i, 30}})).accepted);
-        REQUIRE(pool.size() == 4);
-        REQUIRE(pool.snapshot().best_objective == 100.0);
-    }
-    // A policy offer no better than the worst is refused.
-    REQUIRE_FALSE(pool.try_add(500.0, ones({{90, 10}}), kSourceA).accepted);
-}
-
-TEST_CASE("SolutionPool radius: it widens, narrows and returns to its start", "[pool][radius]") {
-    // Capacity 8: it widens at 7 members or more, and 4 must survive.
-    SolutionPool pool(/*capacity=*/8, RadiusMode::kAdaptive);
-    pool.set_integer_mask(std::vector<bool>(kRadiusNcol, true));
-    add_bases(pool);
-    REQUIRE(pool.try_add(104.0, near_base(0, 5), kSourceA).accepted);
-    REQUIRE(pool.try_add(105.0, near_base(1, 5), kSourceA).accepted);
-    REQUIRE(pool.diversity().radius == 4);
-    // The seventh: at radius 8 each cluster keeps its better member, so the
-    // pool does not hold the offer that widened it.
-    REQUIRE_FALSE(pool.try_add(106.0, near_base(2, 5), kSourceA).accepted);
-    REQUIRE(pool.diversity().radius == 8);
-    REQUIRE(objectives(pool) == std::vector<double>{100.0, 101.0, 102.0, 103.0});
-    // Again, with members ten columns from their bases: 8 to 16.
-    REQUIRE(pool.try_add(107.0, near_base(0, 10), kSourceA).accepted);
-    REQUIRE(pool.try_add(108.0, near_base(1, 10), kSourceA).accepted);
-    REQUIRE_FALSE(pool.try_add(109.0, near_base(2, 10), kSourceA).accepted);
-    REQUIRE(pool.diversity().radius == 16);
-    REQUIRE(objectives(pool) == std::vector<double>{100.0, 101.0, 102.0, 103.0});
-    // The zero vector is ten columns from every base and better: it evicts
-    // all four, and one member is fewer than four, so the radius halves.
-    REQUIRE(pool.try_add(99.0, ones({}), kSourceA).accepted);
-    REQUIRE(pool.size() == 1);
-    REQUIRE(pool.diversity().radius == 8);
-    REQUIRE(pool.try_add(98.0, ones({{0, 1}}), kSourceA).accepted);
-    REQUIRE(pool.diversity().radius == 4);
-    // At its start it narrows no further.
-    REQUIRE(pool.try_add(97.0, ones({{0, 2}}), kSourceA).accepted);
-    const auto spread = pool.diversity();
-    REQUIRE(spread.radius == 4);
-    REQUIRE(spread.widened == 2);
-    REQUIRE(spread.narrowed == 2);
-    REQUIRE(spread.members == 1);
-}
-
-// #432: what `crowded` says, and what it does not.
-TEST_CASE("SolutionPool radius: crowded marks the radius's refusals alone", "[pool][radius]") {
-    const auto unlimited = [] {
-        auto pool = std::make_unique<SolutionPool>(/*capacity=*/8, RadiusMode::kFixed);
-        pool->set_integer_mask(std::vector<bool>(kRadiusNcol, true));
-        add_bases(*pool);
-        return pool;
-    };
-    SECTION("a similar member it does not beat") {
-        auto pool = unlimited();
-        const auto added = pool->try_add(105.0, near_base(0, 2), kSourceA);
-        REQUIRE_FALSE(added.accepted);
-        REQUIRE(added.crowded);
-    }
-    SECTION("the widening it triggered") {
-        SolutionPool pool(/*capacity=*/8, RadiusMode::kAdaptive);
-        pool.set_integer_mask(std::vector<bool>(kRadiusNcol, true));
-        add_bases(pool);
-        REQUIRE(pool.try_add(104.0, near_base(0, 5), kSourceA).accepted);
-        REQUIRE(pool.try_add(105.0, near_base(1, 5), kSourceA).accepted);
-        const auto added = pool.try_add(106.0, near_base(2, 5), kSourceA);
-        REQUIRE(pool.diversity().radius == 8);
-        REQUIRE_FALSE(added.accepted);
-        REQUIRE(added.crowded);
-    }
-    SECTION("not a twin, not a non-finite point, not an admission") {
-        auto pool = unlimited();
-        REQUIRE_FALSE(pool->try_add(100.0, ones({{0, 10}}), kSourceA).crowded);
-        auto x = near_base(0, 1);
-        x[0] = std::numeric_limits<double>::quiet_NaN();
-        REQUIRE_FALSE(pool->try_add(105.0, x, kSourceA).crowded);
-        const auto added = pool->try_add(105.0, near_base(0, 5), kSourceA);
-        REQUIRE(added.accepted);
-        REQUIRE_FALSE(added.crowded);
-    }
-    SECTION("not a full pool's refusal on the objective") {
-        auto pool = unlimited();
-        for (int c = 0; c < 4; ++c) {
-            REQUIRE(pool->try_add(200.0 + c, near_base(c, 5), kSourceA).accepted);
-        }
-        REQUIRE(pool->size() == 8);
-        const auto added = pool->try_add(300.0, near_base(0, 2), kSourceA);
-        REQUIRE_FALSE(added.accepted);
-        REQUIRE_FALSE(added.crowded);
-    }
-    SECTION("not without a radius") {
-        SolutionPool pool(/*capacity=*/8);
-        pool.set_integer_mask(std::vector<bool>(kRadiusNcol, true));
-        REQUIRE(pool.try_add(100.0, ones({{0, 10}}), kSourceA).accepted);
-        REQUIRE_FALSE(pool.try_add(110.0, ones({{0, 10}}), kSourceA).crowded);
-        REQUIRE_FALSE(pool.try_add(105.0, near_base(0, 2), kSourceA).crowded);
-    }
-}
-
-TEST_CASE("SolutionPool radius: a widening that would leave too few members is refused",
-          "[pool][radius]") {
-    const RadiusMode mode = GENERATE(RadiusMode::kFixed, RadiusMode::kAdaptive);
-    SolutionPool pool(/*capacity=*/8, mode);
-    pool.set_integer_mask(std::vector<bool>(kRadiusNcol, true));
-    // Pairwise six columns apart: at radius 8 only the best would survive.
-    for (int i = 0; i < 8; ++i) {
-        REQUIRE(pool.try_add(100.0 + i, ones({{3 * i, 3}}), kSourceA).accepted);
-        const auto spread = pool.diversity();
-        REQUIRE(spread.members == i + 1);
-        REQUIRE(spread.radius == 4);
-        REQUIRE(spread.mean_distance == (i > 0 ? 6.0 : 0.0));
-    }
-    REQUIRE(pool.diversity().widened == 0);
-    // The normal rule goes on: a better point takes the worst one's place.
-    REQUIRE(pool.try_add(90.0, ones({{24, 3}}), kSourceA).accepted);
-    REQUIRE(pool.size() == 8);
-    REQUIRE(pool.sorted_entries().back().objective == 106.0);
-}
-
-TEST_CASE("SolutionPool radius: an incumbent survives the widening it triggers", "[pool][radius]") {
-    SolutionPool pool(/*capacity=*/8, RadiusMode::kAdaptive);
-    pool.set_integer_mask(std::vector<bool>(kRadiusNcol, true));
-    add_bases(pool);
-    REQUIRE(pool.try_add(104.0, near_base(0, 5), kSourceA).accepted);
-    REQUIRE(pool.try_add(105.0, near_base(1, 5), kSourceA).accepted);
-    // The worst point of the pool, similar to the base at 102 under the wider
-    // radius: the base goes, not the incumbent.
-    const auto added = offer_incumbent(pool, 106.0, near_base(2, 5));
-    REQUIRE(added.accepted);
-    REQUIRE_FALSE(added.improved_best);
-    REQUIRE(pool.diversity().radius == 8);
-    REQUIRE(objectives(pool) == std::vector<double>{100.0, 101.0, 103.0, 106.0});
-}
-
-TEST_CASE("SolutionPool radius: the ceiling is half the integer columns", "[pool][radius]") {
-    // Six integer columns: the radius starts at 1 and stops at 3.  Continuous
-    // columns count for nothing.
-    SolutionPool pool(/*capacity=*/4, RadiusMode::kAdaptive);
-    std::vector<bool> mask(20, false);
-    std::fill_n(mask.begin(), 6, true);
-    pool.set_integer_mask(mask);
-    auto bits = [](unsigned value, double continuous) {
-        std::vector<double> x(20, continuous);
-        for (unsigned j = 0; j < 6; ++j) {
-            x[j] = static_cast<double>((value >> j) & 1U);
-        }
-        return x;
-    };
-    // Pairwise four columns apart.
-    REQUIRE(pool.try_add(1.0, bits(0b000000, 0.0), kSourceA).accepted);
-    REQUIRE(pool.try_add(2.0, bits(0b001111, 1.0), kSourceA).accepted);
-    REQUIRE(pool.try_add(3.0, bits(0b110011, 2.0), kSourceA).accepted);
-    REQUIRE(pool.diversity().radius == 1);
-    REQUIRE(pool.try_add(4.0, bits(0b111100, 3.0), kSourceA).accepted);
-    REQUIRE(pool.diversity().radius == 2);
-    REQUIRE_FALSE(offer_incumbent(pool, 5.0, bits(0b111100, 4.0)).accepted);
-    // Each later admission is a step: 2 to 3, and then no further.
-    for (const double obj : {3.5, 3.4, 3.3}) {
-        REQUIRE(pool.try_add(obj, bits(0b111100, obj), kSourceA).accepted);
-    }
-    REQUIRE(pool.diversity().radius == 3);
-    REQUIRE(pool.size() == 4);
-    // A new mask starts over.
-    SolutionPool fresh(/*capacity=*/4, RadiusMode::kAdaptive);
-    fresh.set_integer_mask(std::vector<bool>(1000, true));
-    REQUIRE(fresh.diversity().radius == 10);
-    fresh.set_integer_mask(mask);
-    REQUIRE(fresh.diversity().radius == 1);
-}
-
-TEST_CASE("SolutionPool radius: the same offers give the same members and radius",
-          "[pool][radius]") {
-    constexpr int kNcol = 60;
-    const auto offers = make_offers(/*count=*/600, kNcol, /*seed=*/23);
-    SolutionPool a(/*capacity=*/8, RadiusMode::kAdaptive);
-    SolutionPool b(/*capacity=*/8, RadiusMode::kAdaptive);
-    a.set_integer_mask(std::vector<bool>(kNcol, true));
-    b.set_integer_mask(std::vector<bool>(kNcol, true));
-    for (const auto& offer : offers) {
-        const auto ra = a.try_add(offer.obj, offer.sol, kSourceA);
-        const auto rb =
-            b.try_add(offer.obj, std::make_shared<const std::vector<double>>(offer.sol), kSourceA);
-        REQUIRE(ra.accepted == rb.accepted);
-        REQUIRE(ra.improved_best == rb.improved_best);
-        REQUIRE(ra.crowded == rb.crowded);
-        REQUIRE(a.diversity().radius == b.diversity().radius);
-    }
-    require_same_pool(a, b);
-    // The stream widened, and every pair of members is outside the radius.
-    const auto spread = a.diversity();
-    REQUIRE(spread.widened > 0);
-    const auto entries = a.sorted_entries();
-    REQUIRE(entries.size() >= 2);
-    for (size_t i = 0; i < entries.size(); ++i) {
-        for (size_t j = i + 1; j < entries.size(); ++j) {
-            int dist = 0;
-            for (int c = 0; c < kNcol; ++c) {
-                dist += static_cast<int>(entries[i].solution[c] != entries[j].solution[c]);
-            }
-            REQUIRE(dist >= spread.radius);
-        }
-    }
-}
-
-TEST_CASE("SolutionPool radius: a twin is refused by its hash, without a scan", "[pool][radius]") {
-    SolutionPool pool(/*capacity=*/8, RadiusMode::kFixed);
-    pool.set_integer_mask(std::vector<bool>(kRadiusNcol, true));
-    add_bases(pool);
-    int scans = 0;
-    pool.set_scan_hook_for_test([&] { ++scans; });
-    auto twin = ones({{20, 10}});
-    REQUIRE_FALSE(pool.try_add(101.0, twin, kSourceA).accepted);
-    // Within the rounding, and the sign of a zero, it is still the twin.
-    twin[0] = -0.0;
-    twin[20] = 1.0 - 1e-7;
-    REQUIRE_FALSE(pool.try_add(101.5, twin, kSourceA).accepted);
-    REQUIRE(scans == 0);
-    // A better one is scanned, and replaces its match.
-    REQUIRE(pool.try_add(100.5, twin, kSourceA).accepted);
-    REQUIRE(scans == 1);
-    REQUIRE(objectives(pool) == std::vector<double>{100.0, 100.5, 102.0, 103.0});
-}
-
-TEST_CASE("SolutionPool radius: an offer is decided under the radius as it stands",
-          "[pool][radius]") {
-    // A peer's admission widens the radius between the offer's scan and its
-    // verdict: the offer, five columns from a base, was clear of it at 4.
-    SolutionPool pool(/*capacity=*/8, RadiusMode::kAdaptive);
-    pool.set_integer_mask(std::vector<bool>(kRadiusNcol, true));
-    add_bases(pool);
-    REQUIRE(pool.try_add(104.0, near_base(0, 5), kSourceA).accepted);
-    REQUIRE(pool.try_add(105.0, near_base(1, 5), kSourceA).accepted);
-    bool moved = false;
-    pool.set_scan_hook_for_test([&] {
-        if (!std::exchange(moved, true)) {
-            // Its own widening drops it: see the widening test.
-            REQUIRE_FALSE(pool.try_add(106.0, near_base(2, 5), kSourceB).accepted);
-        }
-    });
-    REQUIRE_FALSE(pool.try_add(107.0, near_base(3, 5), kSourceA).accepted);
-    REQUIRE(moved);
-    REQUIRE(pool.diversity().radius == 8);
-    REQUIRE(objectives(pool) == std::vector<double>{100.0, 101.0, 102.0, 103.0});
-}
-
 // ── Refusals that read and allocate nothing (#328) ──
 
 namespace {
+
+// A hundred integer columns, all zero but for `count` ones from `first`.
+constexpr int kOnesNcol = 100;
+
+std::vector<double> ones(int first, int count) {
+    std::vector<double> x(kOnesNcol, 0.0);
+    std::fill_n(x.begin() + first, count, 1.0);
+    return x;
+}
 
 // Allocations on this thread, counted by the replaced `operator new` below.
 thread_local std::int64_t t_allocations = 0;
@@ -1093,11 +750,12 @@ void operator delete(void* p, std::size_t /*size*/) noexcept {
 
 TEST_CASE("SolutionPool: a dominated offer out of band allocates nothing and is not read",
           "[pool]") {
-    const RadiusMode mode = GENERATE(RadiusMode::kOff, RadiusMode::kFixed, RadiusMode::kAdaptive);
-    SolutionPool pool(/*capacity=*/4, mode);
-    pool.set_integer_mask(std::vector<bool>(kRadiusNcol, true));
-    add_bases(pool);
-    const auto point = ones({{80, 20}});
+    SolutionPool pool(/*capacity=*/4);
+    pool.set_integer_mask(std::vector<bool>(kOnesNcol, true));
+    for (int c = 0; c < 4; ++c) {
+        REQUIRE(pool.try_add(100.0 + c, ones(20 * c, 10), kSourceA).accepted);
+    }
+    const auto point = ones(80, 20);
     const SolutionPool::SolutionPtr unread;  // reading it would crash
 
     const std::int64_t before = t_allocations;
@@ -1111,24 +769,12 @@ TEST_CASE("SolutionPool: a dominated offer out of band allocates nothing and is 
     REQUIRE_FALSE(by_ref);
     REQUIRE_FALSE(by_ptr);
     REQUIRE_FALSE(inf);
-    // With a radius a twin is refused by its hash, after a read of the point
-    // but before a copy.
-    if (mode != RadiusMode::kOff) {
-        const auto twin = ones({{20, 10}});
-        const std::int64_t twin_before = t_allocations;
-        const bool twin_by_ref = pool.try_add(101.0, twin, kSourceA).accepted;
-        const std::int64_t twin_after = t_allocations;
-        REQUIRE(twin_after == twin_before);
-        REQUIRE_FALSE(twin_by_ref);
-    }
     // The counter counts: an offer the pool admits copies its point.
     REQUIRE(pool.try_add(99.0, point, kSourceA).accepted);
     REQUIRE(t_allocations > after);
 }
 
 // #328's micro-benchmark, hidden: run `[.perf]` alone, on an idle machine.
-// It uses only what the pool had before the radius, so that it also builds
-// against an older tree, for the before.
 TEST_CASE("SolutionPool: the cost of a refused and of an admitted offer", "[.perf]") {
     using Clock = std::chrono::steady_clock;
     constexpr int kPoints = 10;

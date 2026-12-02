@@ -399,13 +399,12 @@ TEST_CASE("long-lived: publishing a later epoch drops the older epoch's entries"
 
     REQUIRE(push_from_producer(0));
     REQUIRE(push_from_producer(0));
-    REQUIRE(queue.publish(1, inf, false, true) == 2);
+    REQUIRE(queue.publish(1, inf, false) == 2);
     REQUIRE_FALSE(push_from_producer(0));
     REQUIRE(push_from_producer(1));
 
     std::vector<heuristics::SolutionQueue::Entry> taken;
-    heuristics::SolutionQueue::Entry crowded;
-    REQUIRE_FALSE(queue.take(taken, crowded));
+    queue.take(taken);
     REQUIRE(taken.size() == 1);
     REQUIRE(taken.front().epoch == 1);
 }
@@ -495,8 +494,7 @@ TEST_CASE("long-lived pool: two sinks over one pool keep their own tags while of
     }
     // And each accepted point went on to the queue under the same tag.
     std::vector<heuristics::SolutionQueue::Entry> queued;
-    heuristics::SolutionQueue::Entry crowded;
-    REQUIRE_FALSE(bare.owner->queue().take(queued, crowded));
+    bare.owner->queue().take(queued);
     REQUIRE(queued.size() == static_cast<size_t>(kPoolCapacity));
     for (const heuristics::SolutionQueue::Entry& entry : queued) {
         REQUIRE(entry.source == tag_of(entry.x));
@@ -643,8 +641,7 @@ TEST_CASE("long-lived: a full queue gives an older epoch's entry up for a newer 
     REQUIRE(queue.push(1, kSolutionSourceFJ, worse, x));
 
     std::vector<heuristics::SolutionQueue::Entry> taken;
-    heuristics::SolutionQueue::Entry crowded;
-    REQUIRE_FALSE(queue.take(taken, crowded));
+    queue.take(taken);
     REQUIRE(taken.size() == heuristics::kLongLivedQueueCapacity);
     REQUIRE(std::ranges::count_if(taken, [](const auto& e) { return e.epoch == 1; }) == 1);
 }
@@ -1243,30 +1240,6 @@ TEST_CASE("long-lived pool: a restart carries the members feasible in the new sp
     }
 }
 
-// #313: the option reaches the pool of the first epoch and the one a restart
-// builds; without a radius the same pools hold `kPoolCapacity`.
-TEST_CASE("long-lived pool: pool_radius reaches every epoch's pool", "[long-lived][radius]") {
-    for (const bool restart : {false, true}) {
-        for (const int mode : {0, 1, 2}) {
-            CAPTURE(restart, mode);
-            const OwnerSolve solve = solve_with_owner("lseu.mps", [&](Highs& h) {
-                slots_on(h, 0);
-                require_option(h, "mip_allow_restart", restart);
-                require_option(h, "mip_heuristic_pool_radius", mode);
-            });
-            REQUIRE(solve.run_status == HighsStatus::kOk);
-            const auto line = std::ranges::find_if(
-                solve.lines, [](const std::string& l) { return l.contains("[LongLivedPool] "); });
-            REQUIRE(line != solve.lines.end());
-            CAPTURE(*line);
-            REQUIRE((std::stoi(field(*line, "epoch")) > 0) == restart);
-            REQUIRE(field(*line, "cap") ==
-                    std::to_string(mode == 0 ? kPoolCapacity : kRadiusPoolCapacity));
-            REQUIRE(field(*line, "mode") == std::to_string(mode));
-        }
-    }
-}
-
 TEST_CASE("long-lived pool: resume queues a member only when the new space made it better",
           "[long-lived]") {
     const char* inst = "bell5.mps";
@@ -1324,8 +1297,7 @@ TEST_CASE("long-lived pool: resume queues a member only when the new space made 
         }
         bare.owner->resume();
         std::vector<heuristics::SolutionQueue::Entry> queued;
-        heuristics::SolutionQueue::Entry crowded;
-        REQUIRE_FALSE(bare.owner->queue().take(queued, crowded));
+        bare.owner->queue().take(queued);
         CHECK(queued.size() == c.queued);
         if (!queued.empty()) {
             CHECK(queued.front().source == kSolutionSourceFPR);
@@ -1336,6 +1308,148 @@ TEST_CASE("long-lived pool: resume queues a member only when the new space made 
         REQUIRE(members.size() == 1);
         CHECK(members.front().source == kSolutionSourceFPR);
     }
+}
+
+namespace {
+
+// The tag `x` is in the pool (or the sink's) under, or `kSolutionSourceNone`.
+template <typename Members>
+int member_tag(Members& pool, const std::vector<double>& x) {
+    std::vector<SolutionPool::EntryRef> members;
+    pool.entry_refs(members);
+    const auto it = std::ranges::find_if(
+        members, [&](const SolutionPool::EntryRef& m) { return *m.solution == x; });
+    return it == members.end() ? kSolutionSourceNone : it->source;
+}
+
+// An integer column that `x` uses at a positive cost, by index.
+size_t used_column(const HighsLp& model, const std::vector<double>& x) {
+    for (size_t j = 0; j < x.size(); ++j) {
+        if (model.integrality_[j] == HighsVarType::kInteger && x[j] > 0.5 &&
+            model.col_cost_[j] > 0.0) {
+            return j;
+        }
+    }
+    FAIL("no integer column with a positive cost is used");
+    return 0;
+}
+
+// A cheaper point than `x`, the optimum, so one HiGHS refuses: `x` with
+// `column` at zero.
+std::vector<double> without_column(std::vector<double> x, size_t column) {
+    x[column] = 0.0;
+    return x;
+}
+
+// Stands in for a presolve that drops every row, so any point within the
+// column bounds crushes.
+void drop_row_bounds(HighsLp& model) {
+    std::ranges::fill(model.row_lower_, -kHighsInf);
+    std::ranges::fill(model.row_upper_, kHighsInf);
+}
+
+bool offer_point(SolutionSink& sink, const HighsMipSolver& mipsolver,
+                 const std::vector<double>& x) {
+    return sink.offer(pool_objective(mipsolver, x), x, WorkerTrace{.worker = 0}, 0).accepted;
+}
+
+}  // namespace
+
+TEST_CASE("long-lived pool: an incumbent whose carried copy is gone is fed as HiGHS's own",
+          "[long-lived]") {
+    const char* inst = "egout.mps";
+    const Optimum optimum = solve_for_optimum(inst);
+    BareOwner bare(inst, false);
+    HighsMipSolverData& mipdata = *bare.mipsolver->mipdata_;
+    LongLivedSink sink(*bare.mipsolver, *bare.owner, kSolutionSourceFJ);
+    REQUIRE(offer_point(sink, *bare.mipsolver, optimum.x));
+    bare.owner->drain();
+    REQUIRE(mipdata.incumbent == optimum.x);
+    REQUIRE(member_tag(*bare.owner->pool(), optimum.x) == kSolutionSourceFJ);
+    bare.owner->stop();
+    bare.owner->carry_pool();
+    SECTION("resume: the crush dropped it") {
+        mipdata.presolvedModel.col_lower_[0] = optimum.x[0] + 1.0;
+        bare.owner->resume();
+    }
+    // Such a restart runs no `resume`: the pool is swapped at the next use.
+    SECTION("sync_epoch: the restart ends the solve") {
+        ++mipdata.numRestarts;
+    }
+    REQUIRE(member_tag(*bare.owner->pool(), optimum.x) == kSolutionSourceHeuristic);
+    REQUIRE(bare.owner->pool()->size() == 1);
+}
+
+TEST_CASE("long-lived pool: a carried member made the incumbent's twin keeps its own tag",
+          "[long-lived]") {
+    const char* inst = "egout.mps";
+    const Optimum optimum = solve_for_optimum(inst);
+    BareOwner bare(inst, false);
+    HighsMipSolver& mipsolver = *bare.mipsolver;
+    require_option(bare.highs, "mip_heuristic_long_lived", true);
+    require_option(bare.highs, "mip_heuristic_long_lived_threads", 1);
+    const size_t column = used_column(*mipsolver.model_, optimum.x);
+    const std::vector<double> refused = without_column(optimum.x, column);
+    LongLivedSink fj(mipsolver, *bare.owner, kSolutionSourceFJ);
+    LongLivedSink local_mip(mipsolver, *bare.owner, kSolutionSourceLocalMIP);
+    REQUIRE(offer_point(fj, mipsolver, refused));
+    REQUIRE(offer_point(local_mip, mipsolver, optimum.x));
+    bare.owner->drain();
+    REQUIRE(mipsolver.mipdata_->incumbent == optimum.x);
+    bare.owner->stop();
+    bare.owner->carry_pool();
+
+    // Stands in for a presolve that fixes the column they differ in, and
+    // makes both points cheaper.
+    HighsLp& model = mipsolver.mipdata_->presolvedModel;
+    drop_row_bounds(model);
+    model.integrality_[column] = HighsVarType::kContinuous;
+    model.col_cost_[column] = 0.0;
+    const auto shared = std::ranges::find_if(refused, [](double v) { return v >= 1.0; });
+    REQUIRE(shared != refused.end());
+    model.col_cost_[static_cast<size_t>(shared - refused.begin())] -= 1000.0;
+    bare.owner->resume();
+
+    REQUIRE(member_tag(*bare.owner->pool(), refused) == kSolutionSourceFJ);
+    REQUIRE(member_tag(*bare.owner->pool(), optimum.x) == kSolutionSourceNone);
+    std::vector<heuristics::SolutionQueue::Entry> queued;
+    bare.owner->queue().take(queued);
+    const auto it = std::ranges::find(queued, refused, &heuristics::SolutionQueue::Entry::x);
+    REQUIRE(it != queued.end());
+    REQUIRE(it->source == kSolutionSourceFJ);
+}
+
+// After a restart HiGHS may hold a point it refused as its incumbent, without
+// a bound.  The chain's pool starts from it under the generic tag.
+TEST_CASE("long-lived pool: seed copies the chain's generic copy, a carried finder's copy stays",
+          "[long-lived]") {
+    const char* inst = "egout.mps";
+    const Optimum optimum = solve_for_optimum(inst);
+    BareOwner bare(inst, false);
+    HighsMipSolver& mipsolver = *bare.mipsolver;
+    const std::vector<double> refused =
+        without_column(optimum.x, used_column(*mipsolver.model_, optimum.x));
+    LongLivedSink fj(mipsolver, *bare.owner, kSolutionSourceFJ);
+    REQUIRE(offer_point(fj, mipsolver, refused));
+    bare.owner->drain();
+    REQUIRE(mipsolver.mipdata_->incumbent.empty());
+    bare.owner->stop();
+    bare.owner->carry_pool();
+    mipsolver.mipdata_->incumbent = refused;
+    int expected = kSolutionSourceNone;
+    SECTION("the crush dropped the finder's copy") {
+        expected = kSolutionSourceHeuristic;
+    }
+    SECTION("the finder's copy was carried") {
+        drop_row_bounds(mipsolver.mipdata_->presolvedModel);
+        expected = kSolutionSourceFJ;
+    }
+    bare.owner->resume();
+    IncumbentSink chain(mipsolver, kSolutionSourceFPR);
+    REQUIRE(member_tag(chain, refused) == kSolutionSourceHeuristic);
+    bare.owner->seed(chain);
+    REQUIRE(mipsolver.mipdata_->upper_bound == kHighsInf);
+    REQUIRE(member_tag(*bare.owner->pool(), refused) == expected);
 }
 
 namespace {
@@ -1872,8 +1986,7 @@ TEST_CASE("long-lived gpu: a failed race is no producer when the pool resumes",
     mipsolver.mipdata_->upper_bound = kHighsInf;
     bare.owner->resume();
     std::vector<heuristics::SolutionQueue::Entry> queued;
-    heuristics::SolutionQueue::Entry crowded;
-    REQUIRE_FALSE(bare.owner->queue().take(queued, crowded));
+    bare.owner->queue().take(queued);
     CHECK(queued.empty());
 }
 

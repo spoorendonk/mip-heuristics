@@ -107,42 +107,21 @@ bool SolutionQueue::push(int epoch, int source, const HighsObjective& objective,
     return true;
 }
 
-bool SolutionQueue::push_crowded(int epoch, int source, const HighsObjective& objective,
-                                 const std::vector<double>& x) {
-    std::scoped_lock lock(mtx_);
-    if (epoch != epoch_ || !tries_left_ || !clears_margin(objective.value, bound_) ||
-        (has_crowded_ && !(objective.value < crowded_.objective.value))) {
-        return false;
-    }
-    crowded_.epoch = epoch;
-    crowded_.source = source;
-    crowded_.objective = objective;
-    crowded_.x.assign(x.begin(), x.end());
-    has_crowded_ = true;
-    return true;
-}
-
-bool SolutionQueue::take(std::vector<Entry>& out, Entry& crowded) {
+void SolutionQueue::take(std::vector<Entry>& out) {
     out.clear();
     std::scoped_lock lock(mtx_);
     out.swap(entries_);
     // `out`'s old buffer came back empty; keep the queue's capacity so a
     // push never reallocates the entry array.
     entries_.reserve(kLongLivedQueueCapacity);
-    std::swap(crowded, crowded_);
-    return std::exchange(has_crowded_, false);
 }
 
-size_t SolutionQueue::publish(int epoch, double bound, bool callback_sees_all, bool tries_left) {
+size_t SolutionQueue::publish(int epoch, double bound, bool callback_sees_all) {
     std::scoped_lock lock(mtx_);
     epoch_ = epoch;
     bound_ = bound;
     callback_sees_all_ = callback_sees_all;
-    tries_left_ = tries_left;
-    const bool stale_crowded = has_crowded_ && crowded_.epoch < epoch;
-    has_crowded_ = has_crowded_ && !stale_crowded;
-    return std::erase_if(entries_, [epoch](const Entry& e) { return e.epoch < epoch; }) +
-           static_cast<size_t>(stale_crowded);
+    return std::erase_if(entries_, [epoch](const Entry& e) { return e.epoch < epoch; });
 }
 
 // A running slot.  Built on the solving thread; `effort` and `end_s` are
@@ -175,11 +154,10 @@ struct LongLivedOwner::Slot {
 
 LongLivedOwner::LongLivedOwner(HighsMipSolver& mipsolver)
     : mipsolver_(mipsolver),
-      pool_(make_solution_pool(mipsolver.model_->integrality_, radius_mode(mipsolver))),
+      pool_(make_solution_pool(mipsolver.model_->integrality_)),
       pool_epoch_(mipsolver.mipdata_->numRestarts),
       deadline_(deadline_of(mipsolver)),
       hardware_threads_(allowed_hardware_threads()) {
-    incumbent_origin_ = kSolutionSourceHeuristic;
     drained_.reserve(kLongLivedQueueCapacity);
     feed_incumbent(kSolutionSourceHeuristic);
     publish();
@@ -445,8 +423,6 @@ void LongLivedOwner::resume() {
         !long_lived_slot_specs(options, mipsolver_.mipdata_->ARindex_.size()).empty() ||
         (long_lived_gpu_requested(options) && !gpu_failed_);
     const double bound = highs_bound(mipsolver_) + model.offset_;
-    const bool radius = pool_->has_radius();
-    const int origin = restart_origin();
     size_t kept = 0;
     for (const CarriedMember& member : carried_) {
         std::vector<double> x;
@@ -455,20 +431,17 @@ void LongLivedOwner::resume() {
             continue;
         }
         ++kept;
-        // One the new presolve made the incumbent's twin refuses it, so it goes
-        // in, and to HiGHS, as the incumbent (#444).
-        const int source = radius && is_incumbent(objective, x) ? origin : member.source;
         if (producers && clears_margin(objective, member.objective) &&
             clears_margin(objective, bound)) {
             static_cast<void>(
-                queue_.push(pool_epoch_, source, highs_objective(model.col_cost_, x), x));
+                queue_.push(pool_epoch_, member.source, highs_objective(model.col_cost_, x), x));
         }
         static_cast<void>(pool_->try_add(
-            objective, std::make_shared<const std::vector<double>>(std::move(x)), source));
+            objective, std::make_shared<const std::vector<double>>(std::move(x)), member.source));
     }
     const size_t carried = carried_.size();
     carried_.clear();
-    feed_incumbent(origin);
+    feed_incumbent(kSolutionSourceHeuristic);
     highsLogDev(options.log_options, HighsLogType::kVerbose,
                 "[LongLivedCarry] epoch=%d carried=%zu kept=%zu dropped=%zu\n", pool_epoch_,
                 carried, kept, carried - kept);
@@ -476,7 +449,6 @@ void LongLivedOwner::resume() {
 
 void LongLivedOwner::carry_pool() {
     assert(threads_.empty() && pool_epoch_ == mipsolver_.mipdata_->numRestarts);
-    carried_objective_ = mipsolver_.solution_objective_;
     pool_->entry_refs(refs_);
     carried_.clear();
     carried_.reserve(refs_.size());
@@ -513,7 +485,7 @@ void LongLivedOwner::rethrow() {
 
 void LongLivedOwner::publish() {
     const size_t stale = queue_.publish(mipsolver_.mipdata_->numRestarts, highs_bound(mipsolver_),
-                                        callback_sees_all(mipsolver_), tries_ > 0);
+                                        callback_sees_all(mipsolver_));
     dropped_.fetch_add(stale, std::memory_order_relaxed);
 }
 
@@ -526,21 +498,13 @@ void LongLivedOwner::sync_epoch() {
     // epoch's does from the constructor: a sink built over an empty one
     // would count every offer as an improvement, and a restart source would
     // find no best member.
-    feed_incumbent(restart_origin());
-}
-
-int LongLivedOwner::restart_origin() const {
-    // The new presolve moves the bound's reference, so the objective in the
-    // original space, untouched by it, says whether HiGHS found a new one.
-    const bool same = mipsolver_.solution_objective_ == carried_objective_;
-    return pool_->has_radius() && same ? incumbent_origin_ : kSolutionSourceHeuristic;
+    feed_incumbent(kSolutionSourceHeuristic);
 }
 
 void LongLivedOwner::swap_pool() {
-    pool_ = make_solution_pool(mipsolver_.model_->integrality_, radius_mode(mipsolver_));
+    pool_ = make_solution_pool(mipsolver_.model_->integrality_);
     pool_epoch_ = mipsolver_.mipdata_->numRestarts;
     fed_bound_ = std::numeric_limits<double>::infinity();
-    tries_ = kMaxCrowdedTries;
 }
 
 void LongLivedOwner::feed_incumbent(int origin) {
@@ -551,26 +515,10 @@ void LongLivedOwner::feed_incumbent(int origin) {
         return;
     }
     fed_bound_ = bound;
-    tries_ = kMaxCrowdedTries;
-    incumbent_origin_ = origin;
-    admit_incumbent();
-}
-
-void LongLivedOwner::admit_incumbent() {
     const std::vector<double>& incumbent = mipsolver_.mipdata_->incumbent;
     static_cast<void>(pool_->try_add(pool_objective(mipsolver_, incumbent),
-                                     std::make_shared<const std::vector<double>>(incumbent),
-                                     incumbent_origin_, SolutionPool::Admission::kAlways));
-}
-
-bool LongLivedOwner::is_incumbent(double value, const std::vector<double>& x) const {
-    const std::vector<double>& incumbent = mipsolver_.mipdata_->incumbent;
-    // Without a bound no install gave it a tag to pass on (#444).
-    if (!(highs_bound(mipsolver_) < kHighsInf) || !pool_->same_integers(x, incumbent)) {
-        return false;
-    }
-    const double held = pool_objective(mipsolver_, incumbent);
-    return !clears_margin(held, value) && !clears_margin(value, held);
+                                     std::make_shared<const std::vector<double>>(incumbent), origin,
+                                     SolutionPool::Admission::kAlways));
 }
 
 const std::shared_ptr<SolutionPool>& LongLivedOwner::pool() {
@@ -584,38 +532,16 @@ RestartSource LongLivedOwner::restart_source(SolutionPool::RestartPolicy policy)
     };
 }
 
-void LongLivedOwner::seed(IncumbentSink& chain) {
+void LongLivedOwner::seed(SolutionSink& chain) {
     sync_epoch();
     // The chain's entries first, so an incumbent the chain found is their
     // twin and keeps its finder's tag.
-    // With a radius they, or what they meet in the shared pool, may also keep
-    // the incumbent out, and the chain's own copy of it may be the generic one
-    // its pool starts from: the tag is the one remembered (#434, #438).
-    const bool radius = pool_->has_radius();
-    int origin = kSolutionSourceHeuristic;
-    if (radius) {
-        const bool fell = highs_bound(mipsolver_) < fed_bound_;
-        origin = fell ? chain.incumbent_origin() : incumbent_origin_;
-    }
-    // The chain's generic copy of an incumbent without a bound is of a point
-    // HiGHS refused, no find, and stays there (#445).
-    const bool skip_copy = radius && !chain.starts_bounded();
     chain.entry_refs(refs_);
     for (const SolutionPool::EntryRef& ref : refs_) {
-        if (skip_copy && ref.source == kSolutionSourceHeuristic) {
-            continue;
-        }
-        const bool held = radius && is_incumbent(ref.objective, *ref.solution);
-        static_cast<void>(pool_->try_add(ref.objective, ref.solution, held ? origin : ref.source));
+        static_cast<void>(pool_->try_add(ref.objective, ref.solution, ref.source));
     }
     refs_.clear();
-    feed_incumbent(origin);
-    // After a resume the bound has not moved, so that fed nothing; a copy the
-    // pool still holds is refused as a twin.  Not without a bound: it is
-    // never fed, and the remembered tag is not its finder's (#445).
-    if (radius && highs_bound(mipsolver_) < kHighsInf) {
-        admit_incumbent();
-    }
+    feed_incumbent(kSolutionSourceHeuristic);
 }
 
 void LongLivedOwner::log_pool() {
@@ -624,8 +550,17 @@ void LongLivedOwner::log_pool() {
         return;
     }
     sync_epoch();
-    highsLogDev(log_options, HighsLogType::kVerbose, "[LongLivedPool] epoch=%d %s\n", pool_epoch_,
-                pool_fields(mipsolver_, *pool_).c_str());
+    pool_->entry_refs(refs_);
+    std::string origins;
+    for (const SolutionPool::EntryRef& ref : refs_) {
+        origins += mipsolver_.mipdata_->solutionSourceToString(ref.source);
+    }
+    const size_t members = refs_.size();
+    const double best = refs_.empty() ? kHighsInf : refs_.front().objective;
+    refs_.clear();
+    highsLogDev(log_options, HighsLogType::kVerbose,
+                "[LongLivedPool] epoch=%d members=%zu best=%.17g origins=%s\n", pool_epoch_,
+                members, best, origins.c_str());
 }
 
 void LongLivedOwner::drain() {
@@ -635,7 +570,7 @@ void LongLivedOwner::drain() {
     // queue refuses older epochs from then on, so what `take` hands over
     // is all of the current epoch.
     publish();
-    const bool has_crowded = queue_.take(drained_, crowded_);
+    queue_.take(drained_);
     HighsMipSolverData& mipdata = *mipsolver_.mipdata_;
     const bool sees_all = callback_sees_all(mipsolver_);
     std::ranges::stable_sort(drained_, {},
@@ -657,21 +592,6 @@ void LongLivedOwner::drain() {
         }
     }
     drained_.clear();
-    // The best point the radius refused (#432), after whatever crowded it out.
-    // A bound the loop lowered refills the tries for this one already.
-    if (installed != kSolutionSourceNone) {
-        tries_ = kMaxCrowdedTries;
-    }
-    const double bound = highs_bound(mipsolver_);
-    if (has_crowded && tries_ > 0 && clears_margin(crowded_.objective.value, bound)) {
-        mipdata.trySolution(crowded_.x, crowded_.source);
-        submitted_.fetch_add(1, std::memory_order_relaxed);
-        if (highs_bound(mipsolver_) < bound) {
-            installed = crowded_.source;
-        } else {
-            --tries_;
-        }
-    }
     if (installed != kSolutionSourceNone) {
         feed_incumbent(installed);
     }
@@ -693,13 +613,6 @@ void LongLivedSink::on_accept(double objective, const std::vector<double>& solut
         static_cast<void>(queue_.push(epoch_, source, highs_objective(cost_, solution), solution));
     }
     trace_offer(trace, effort_at, objective);
-}
-
-bool LongLivedSink::on_crowded(double /*objective*/, const std::vector<double>& solution,
-                               int source, const WorkerTrace& /*trace*/, size_t /*effort_at*/) {
-    static_cast<void>(
-        queue_.push_crowded(epoch_, source, highs_objective(cost_, solution), solution));
-    return false;
 }
 
 LongLived::LongLived(HighsMipSolver& mipsolver) : mipsolver_(mipsolver) {
