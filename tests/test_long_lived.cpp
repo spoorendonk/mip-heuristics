@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <latch>
@@ -30,6 +31,10 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#ifdef MIP_HEURISTICS_HAS_GPU_FJ
+#include "gpu/grid_climber.h"
+#endif
 
 using heuristics::LongLivedOwner;
 using heuristics::LongLivedSink;
@@ -1692,6 +1697,69 @@ TEST_CASE("long-lived gpu: a restart pauses the race and it resumes in the new s
     }
     if (setups == 0) {
         SKIP("the only restart's presolve finished the solve: no resume to observe");
+    }
+}
+
+// A restart's stop, and the end's, halts the launch in flight part way
+// through a replay, #320's bound on a join (`GridClimber::request_stop`).
+// On a row no point satisfies, a race below `minima_for_exit` steps takes
+// whole replays unless the device was halted, whatever the host's timing, so
+// a step count off the replay length is a halted launch.  No clock decides
+// it: the sleep only lets a launch start, and a phase stopped in the race's
+// setup or between two launches is tried again, longer.
+TEST_CASE("long-lived gpu: a restart's stop halts the launch in flight, and so does the end's",
+          "[gpu][long-lived]") {
+    fj::warm_gpu();
+    fj::wait_gpu_warmup();
+    BareOwner bare("lseu.mps", false);
+    HighsMipSolver& mipsolver = *bare.mipsolver;
+    HighsMipSolverData& mipdata = *mipsolver.mipdata_;
+    REQUIRE(mipsolver.model_ == &mipdata.presolvedModel);
+    // Every column of lseu is binary: no point reaches this activity.
+    double unreachable = 1.0;
+    for (HighsInt k = mipdata.ARstart_[0]; k < mipdata.ARstart_[1]; ++k) {
+        unreachable += std::abs(mipdata.ARvalue_[k]);
+    }
+    mipdata.presolvedModel.row_lower_[0] = unreachable;
+    mipdata.presolvedModel.row_upper_[0] = unreachable;
+
+    std::vector<std::string> lines;
+    auto log_cb = [](int callback_type, const std::string& message,
+                     const HighsCallbackOutput* /*out*/, HighsCallbackInput* /*in*/, void* data) {
+        if (callback_type == kCallbackLogging) {
+            static_cast<std::vector<std::string>*>(data)->push_back(message);
+        }
+    };
+    Highs& h = bare.highs;
+    h.setOptionValue("output_flag", true);
+    h.setOptionValue("log_to_console", false);
+    REQUIRE(h.setCallback(HighsCallbackFunctionType(log_cb), &lines) == HighsStatus::kOk);
+    REQUIRE(h.startCallback(kCallbackLogging) == HighsStatus::kOk);
+    gpu_on(h, 0);
+
+    const gpu_fj::GridClimber::Options options;
+    const auto per = static_cast<std::uint64_t>(options.steps_per_replay);
+    const auto exits = static_cast<std::uint64_t>(options.minima_for_exit);
+    for (const auto& [why, reason] : {std::pair{heuristics::SlotStop::kRestart, "restart"},
+                                      std::pair{heuristics::SlotStop::kEnd, "end"}}) {
+        INFO(reason);
+        bool halted = false;
+        for (int i = 1; i <= 100 && !halted; ++i) {
+            bare.owner->start_gpu();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5 * i));
+            bare.owner->stop();
+            // The race is joined: this thread alone logs from here.
+            lines.clear();
+            bare.owner->charge_slots(why);
+            REQUIRE_FALSE(bare.owner->gpu_failed());
+            const auto gpu = gpu_lines(lines);
+            REQUIRE(gpu.size() == 1);
+            REQUIRE(field(gpu[0], "stopped_by") == reason);
+            const std::uint64_t steps = std::stoull(field(gpu[0], "gpu_steps"));
+            halted = steps < exits && steps % per != 0;
+            bare.owner->resume();
+        }
+        REQUIRE(halted);
     }
 }
 
