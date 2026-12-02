@@ -642,7 +642,7 @@ inline double fj_bound_start(double lower, double upper) {
 
 // A column's FJ start from a point: `value` clamped into the bounds, or the
 // bound start when `value` is not finite.  `FjWorker`, the personas and the
-// GPU climbers (`fj_race`) share it, so their starts cannot drift apart.
+// GPU race (`fj_long_lived_gpu`) share it, so their starts cannot drift apart.
 inline double fj_clamped_start(double lower, double upper, double value) {
     return std::isfinite(value) ? std::max(lower, std::min(upper, value))
                                 : fj_bound_start(lower, upper);

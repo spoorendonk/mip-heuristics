@@ -872,6 +872,20 @@ TEST_CASE("core: a held FjWorker stops at a budget below FJ's callback period", 
     }
 }
 
+TEST_CASE("core: fj::run on a model it never solves is ended by patience", "[core][patience]") {
+    const HighsLp lp = unsatisfiable_model();
+    Highs highs;  // for its log options only
+    highs.setOptionValue("output_flag", false);
+    Setup s(lp, highs.getOptions().log_options);
+    constexpr size_t kTotal = 8 * kFjCallbackEffort;
+    HeuristicBudget budget = make_budget(kTotal, 1, /*stale=*/1024);
+    budget.attempt_cap = kTotal;
+    SolutionSink sink(*s.problem.integrality, 0);
+    const DispatchOutcome outcome = fj::run(s.problem, budget, s.exec, sink);
+    REQUIRE(outcome.stopped_by == StopReason::kPatience);
+    REQUIRE(outcome.effort < kTotal);
+}
+
 namespace {
 
 // SCIP's localsearch as a `run_until_stopped` budget (#203): one LocalMIP

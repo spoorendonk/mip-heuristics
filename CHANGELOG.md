@@ -125,9 +125,7 @@ linked from each entry.
   as a GPU build does when its device setup fails. The CUDA context is
   created on a thread of its own from before presolve, with blocking-sync
   scheduling, and no dispatch waits for it; only the solve's end waits for a
-  creation still running (#289). The batch of upstream-FJ climbers that
-  raced FJ's first presolve dispatch outside long-lived mode, a race never
-  released, is removed (#423). A default run is unchanged.
+  creation still running (#289). A default run is unchanged.
 - **`mip_heuristic_scylla_cuopt_pump`** (bool, default `false`; #290, part of
   #211): Scylla's pump projects with cuOpt's technique instead of Mexi et
   al.'s: an exact L1 distance (auxiliary columns for general integers), an
@@ -164,8 +162,8 @@ linked from each entry.
   `false` gives the previous default. This release's other entries on FJ's
   lanes, above and below, say a default run is unchanged: that was before
   this change. The long-lived slots and early FJ (both off by default; early
-  FJ's second worker on lane 6 needs at least 7 threads) and the GPU race's
-  CPU side follow the same defaults.
+  FJ's second worker on lane 6 needs at least 7 threads) follow the same
+  defaults.
 
 - **Scylla charges the PDLP solve that ends a chain** (#412): a solve that
   errs, is infeasible or hands back no usable point used to stop the chain
@@ -381,6 +379,16 @@ linked from each entry.
   solve's deadline. Solves with either option on may differ at fixed seeds,
   since FJ's budget now runs out sooner. Both are off by default; a default
   run is unchanged.
+
+### Removed
+
+- **The GPU FJ batch race** (#423): with `mip_heuristic_fj_gpu` on, v0.1.12
+  raced a batch of upstream-FJ climbers in the main MIP's first FJ presolve
+  dispatch, without long-lived mode. The option now races the grid climber
+  in long-lived mode only, and warns where no race can run. The option
+  `mip_heuristic_fj_gpu_grid` goes with it: nothing read it, and HiGHS now
+  rejects the name as unknown. A default run is unchanged: both options
+  were off.
 
 ## v0.1.11 (2026-11-12)
 
