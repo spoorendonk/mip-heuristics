@@ -125,10 +125,10 @@ constexpr int kWarps = kThreads / kWarp;
 // climber's arrays start 128-byte aligned (the design note, section 3).
 constexpr std::int64_t kPad = 32;
 constexpr std::int64_t kNoScore = GridClimber::State::kNoMove;
-// Blocks per climber in a step's grid-wide kernels: the related marking, a
-// minimum's weights and its escape's scoring grid-stride over their ranges;
-// the selection's count and scan take a contiguous share of the columns
-// each (`word_share`).
+// Blocks per climber in a step's grid-wide kernels: the substitution, the
+// related marking, a minimum's weights and its escape's scoring grid-stride
+// over their ranges; the selection's count and scan take a contiguous share
+// of the columns each (`word_share`).
 constexpr int kStepBlocks = 64;
 // Blocks per climber in a step's candidate refresh, a column per block at
 // a time (load-balanced: a column or a 32-cell slice per warp).
@@ -140,7 +140,8 @@ constexpr std::int32_t kEffortSample = 25;
 // expectation (cuOpt's literal, K:288-291).
 constexpr double kSatisfiedRowSample = 20.0;
 static_assert(kStepBlocks <= kThreads,
-              "select_reduce and the escapes' reduces take one key per thread");
+              "select_reduce and the escapes' reduces take one key per thread, select_block one "
+              "block's count");
 
 std::int64_t padded(std::int64_t count) {
     return (count + kPad - 1) / kPad * kPad;

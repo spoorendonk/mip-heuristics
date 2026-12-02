@@ -4216,7 +4216,8 @@ The grid climber on the GPU (`gpu_fj::GridClimber`,
   related cells, the rows, the escape row's columns, the objective columns,
   or the admissible bitmap's words; `select_reduce` and the escapes' reduces (`escape_reduce`,
   `escape_break_reduce`, `escape_sat_reduce`) then reduce the blocks' best
-  keys in one block, so it is at most 256. Moves no
+  keys in one block, and each `select_block` block sums the blocks'
+  counts, a thread per count, so it is at most 256. Moves no
   result: each argmax ties to the larger column (or later cell), a total
   order any reduction finds. A starting point for #322's load balancing.
 

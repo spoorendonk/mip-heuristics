@@ -83,7 +83,7 @@ class GridModel;
 // constexpr host code, which the device calls through
 // `--expt-relaxed-constexpr`.
 enum class GridDraw : std::uint64_t {
-    kOffset,       // where a selection's scan of the admissible list starts
+    kOffset,       // the rank a selection's scan of the admissible columns starts at
     kNoMove,       // a small admissible set's chance of no move
     kRandomPick,   // the chance of a random admissible candidate
     kRandomIndex,  // which one
