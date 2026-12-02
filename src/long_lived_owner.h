@@ -93,9 +93,10 @@ struct LongLivedSlotSpec {
 // `mip_heuristic_long_lived_threads` says, and `mip_heuristic_presolve_only`
 // off: the owner starts before that exit, so a presolve-only run would race
 // only the chain's wall time.  Always false in a tree without
-// `MIP_HEURISTICS_HAS_GPU_FJ`.  A main solve it is false for warns that
-// `mip_heuristic_fj_gpu` is ignored (`run_presolve`).  Defined beside the
-// chain table (mode_dispatch.cpp).
+// `MIP_HEURISTICS_HAS_GPU_FJ`.  Where it is false, a main solve with
+// `mip_heuristic_fj_gpu` on and FJ's chain entry enabled warns that the
+// option is ignored (`run_presolve`).  Defined beside the chain table
+// (mode_dispatch.cpp).
 [[nodiscard]] bool long_lived_gpu_requested(const HighsOptions& options);
 
 // Whether Scylla is enabled and its slot is withheld all the same: the GPU
