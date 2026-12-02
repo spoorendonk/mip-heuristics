@@ -665,8 +665,8 @@ if(_bench_py)
     )
 
     # The landing figure's alt text, from the figure's committed trajectories;
-    # and the Method page's numbers from runs, from committed per-run rows,
-    # listing those with no rows yet.  Each regenerates with --write.
+    # and the Method page's numbers from runs, from committed per-run rows.
+    # Each regenerates with --write.
     add_test(
         NAME figure_numbers
         COMMAND ${_bench_py} ${CMAKE_CURRENT_SOURCE_DIR}/docs/figures/make_figure.py

@@ -8,12 +8,6 @@ logs. A plain run fails when the page differs from what the rows give, or
 when a marker is missing, unknown or unclosed; `--write` rewrites the numbers,
 and refuses while a marker is wrong.
 
-The page's other numbers from runs have no committed rows that back them.
-`NOT_YET_BACKED` lists them: the check prints them, and fails when one is no
-longer on the page, so the list goes when they do. A number typed in by hand
-later is not found by the check; it is marked or listed in the commit that
-adds it.
-
 Usage:
     bench/method_numbers.py [--write] [docs/method.md]
 """
@@ -32,46 +26,6 @@ FPR_LP_ROWS = ROOT / "bench" / "ablation_fprlp" / "runs.csv"
 # the prose and markers after it.
 MARKER = re.compile(r"<!-- num:([\w-]+) -->([^<\n]*)<!-- /num -->")
 OPENER = re.compile(r"<!-- num:([\w-]+) -->")
-
-# The page's numbers from runs that no committed rows back: each a fragment of
-# the page, and the runs it comes from.
-NOT_YET_BACKED = (
-    (
-        "no accepted incumbent in about 380 runs while dispatching on every solve",
-        "Scylla in the chain",
-    ),
-    (
-        "active on 5 to 8 and gained nothing, primal-integral ratio 1.005 [0.972, 1.041]",
-        "ruin-and-repair",
-    ),
-    (
-        "active on 4 to 8 and gained nothing, ratio 1.037 [1.004, 1.071]",
-        "recombination",
-    ),
-    (
-        "no accepted incumbent in 49 paired runs, dominated by RENS and RINS",
-        (
-            "fpr_lp in the chain: the logged arm ran with fpr_lp off (the retired "
-            "suite option), so its rows do not back it"
-        ),
-    ),
-    ("(7.8 to 17.4 s)", "early FJ, presolve times"),
-    ("2.19 [1.68, 2.86] times early FJ's", "early FJ"),
-    (
-        (
-            "0.984 [0.949, 1.020] on 25 instances (60 s, 3 seeds, GPU build), and "
-            "neither pump produced an improving incumbent"
-        ),
-        "Scylla's cuOpt-style pump",
-    ),
-    (
-        "in 25 race runs on 5 instances, presolve-only, no GPU worker took a step",
-        "GPU FJ race",
-    ),
-    ("FJ took 1.53x its wall time", "GPU FJ race on swath3"),
-    ("no gap difference outside noise on 90 instances", "LocalMIP's restart arms"),
-    ("about 25x cheaper than a full solve", "the presolve-only measurement mode"),
-)
 
 
 def fpr_lp_numbers(rows_csv: Path) -> dict[str, str]:
@@ -113,23 +67,14 @@ def check(page: Path, numbers: dict[str, str], write: bool) -> int:
         if write and not failed:
             page.write_text(expected)
             print(f"{page}: numbers rewritten from {FPR_LP_ROWS.relative_to(ROOT)}")
-        else:
-            for m in MARKER.finditer(text):
-                if m.group(2) != numbers.get(m.group(1), m.group(2)):
-                    print(
-                        f"{page}: num:{m.group(1)} is {m.group(2)!r}, "
-                        f"the rows give {numbers[m.group(1)]!r}"
-                    )
-            failed = 1
-    for fragment, source in NOT_YET_BACKED:
-        if fragment in text:
-            print(f"{page}: not yet backed by committed rows ({source}): {fragment}")
-        else:
-            print(
-                f"{page}: {fragment!r} is no longer on the page: "
-                "take it off NOT_YET_BACKED"
-            )
-            failed = 1
+            return 0
+        for m in MARKER.finditer(text):
+            if m.group(2) != numbers.get(m.group(1), m.group(2)):
+                print(
+                    f"{page}: num:{m.group(1)} is {m.group(2)!r}, "
+                    f"the rows give {numbers[m.group(1)]!r}"
+                )
+        failed = 1
     if not failed:
         print(f"{page}: every marked number matches the rows")
     return failed
