@@ -311,7 +311,7 @@ $$
 
 - `mip_heuristic_long_lived_threads` threads, on top of `threads`, from the end of the chain to the end of the solve, dealt round-robin over the enabled FJ, LocalMIP, Scylla, ruin and recombination entries.
 - Each runs one worker that restarts from one pool spanning the solve, which also takes B&B's incumbents; HiGHS installs their points at its external-solution poll points. While they run, RENS/RINS sub-MIPs skip their chain.
-- Over a solve: the slots start after the chain; at a restart they are joined, their points installed and the pool carried into the new presolved model, and they start again after its setup; at the end they are joined before postsolve. Only the solving thread installs points or reads the solver's state; a slot reads a frozen copy of the model. With the GPU race on, one GPU worker runs beside them from setup to the end, paused across restarts the same way.
+- Over a solve: the slots start after the chain; at a restart they are joined, their points installed and the pool carried into the new presolved model, and they start again after its setup; at the end they are joined before postsolve. Only the solving thread installs points or reads the solver's state; a slot reads a frozen copy of the model. The GPU race (below) pauses across restarts the same way.
 - Off by default: with two slots (one FJ, one LocalMIP) on 25 instances (60 s, 2 seeds), the primal-integral ratio to the default was 0.970 [0.882, 1.067] on a CPU build and 0.964 [0.831, 1.119] with the GPU race, both within noise, and both lost optimality proofs the default reached within the limit.
 
 ### Solution pool radius
