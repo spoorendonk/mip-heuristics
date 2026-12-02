@@ -9,7 +9,8 @@ rewrites it.
 
 The page's other numbers from runs have no committed rows yet. `NOT_YET_BACKED`
 lists them: the check prints them, and fails when one is no longer on the page,
-so the list goes when they do.
+so the list goes when they do. A number typed in by hand later is not found by
+the check; it is marked or listed in the commit that adds it.
 
 Usage:
     bench/method_numbers.py [--write] [docs/method.md]
@@ -46,6 +47,7 @@ NOT_YET_BACKED = (
     ("in 25 race runs on 5 instances", "GPU FJ race"),
     ("FJ took 1.53x its wall time", "GPU FJ race on swath3"),
     ("no gap difference outside noise on 90 instances", "LocalMIP's restart arms"),
+    ("about 25x cheaper than a full solve", "the presolve-only measurement mode"),
 )
 
 
@@ -57,9 +59,11 @@ def fpr_lp_numbers(rows_csv: Path) -> dict[str, str]:
             by_stage[row["stage"]][row["instance"]] = int(row["yields"])
     capability, control, arm = (by_stage[s] for s in ("capability", "control", "arm"))
     paired = control.keys() & arm.keys()
+    if not capability or not paired:
+        sys.exit(f"{rows_csv}: needs capability rows and paired control and arm rows")
     yielded = sum(1 for y in capability.values() if y > 0)
     return {
-        "fprlp-chain-incumbents": str(sum(arm[i] for i in paired)),
+        "fprlp-chain-yielded": str(sum(1 for i in paired if arm[i] > 0)),
         "fprlp-chain-runs": str(len(paired)),
         "fprlp-alone-share": f"{yielded / len(capability):.0%}",
         "fprlp-alone-instances": str(len(capability)),

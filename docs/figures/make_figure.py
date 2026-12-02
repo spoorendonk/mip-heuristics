@@ -110,7 +110,10 @@ def primal_integral(steps: Steps) -> float:
     return area / TIME_LIMIT
 
 
-ALT = re.compile(r"Primal gap over time on [^\"\n]*")
+# The alt text where it stands: an HTML `alt` attribute or a MyST `:alt:` option.
+ALT = re.compile(
+    r'(?<=alt=")Primal gap over time on [^"\n]*|(?<=:alt: )Primal gap over time on [^\n]*'
+)
 
 
 def seconds(t: float) -> str:
