@@ -24,12 +24,19 @@ that matters.)
 | read it | `bench/analyze_ablation_c.py capability <tree>/fpr_lp/seed0` | `capability.txt` here |
 | C1, contribution | `bench/run_ablation_c.sh contribution 6` | `bench/results/finalists/confirm/F-selected-plus-fprlp/` |
 | read it | `bench/analyze_ablation_c.py contribution <control>/<config> <arm>/<config> --labels <C0>/fpr_lp/seed0` | `contribution.txt` here |
-| the rows | `bench/analyze_ablation_c.py rows bench/ablation_fprlp/runs.csv <C0>/fpr_lp/seed0 <control>/fj+fpr+local_mip/seed0 <arm>/fj+fpr+local_mip/seed0` | `runs.csv` here |
+| the rows | `bench/analyze_ablation_c.py rows bench/ablation_fprlp/runs.csv capability=<C0>/fpr_lp/seed0` | `runs.csv` here |
 
 Results trees are gitignored (`bench/results*`); every derived artifact needed
-to read the result is in this directory. `runs.csv` holds both stages' counts,
-one row per run (C0's 49, and C1's control and arm, 49 each); the Method page's
-`fpr_lp` numbers are built from it (`bench/method_numbers.py`).
+to read the result is in this directory. `runs.csv` holds C0's counts, one row
+per run; the Method page's `fpr_lp` numbers are built from it
+(`bench/method_numbers.py`).
+
+**C1's arm did not run `fpr_lp`.** Its tree, `fj+fpr+local_mip`, was recorded
+under the retired suite option, whose config switched `fpr_lp` off whatever
+`mip_heuristic_fpr_lp_effort` said (`bench/run_finalists.sh` now names that arm
+`fj+fpr+local_mip+fpr_lp`). Its zero yields and `contribution.txt` therefore
+compare the control with itself, and do not back the verdict below; C1 is not
+in `runs.csv`.
 
 Both stages ran on the 16-core / 32-thread benchmark machine at HiGHS's default
 worker count — every log reads `Thread count 16 (of 32 threads). Using 1 max

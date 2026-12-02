@@ -110,9 +110,12 @@ def primal_integral(steps: Steps) -> float:
     return area / TIME_LIMIT
 
 
-# The alt text where it stands: an HTML `alt` attribute or a MyST `:alt:` option.
-ALT = re.compile(
-    r'(?<=alt=")Primal gap over time on [^"\n]*|(?<=:alt: )Primal gap over time on [^\n]*'
+# Every alt text in a checked file, whatever it says: an HTML `alt` attribute
+# or a MyST `:alt:` option, the text in group 2.  The files checked carry no
+# image but the figure's.
+ALTS = (
+    re.compile(r'((?<![\w-])alt=")([^"\n]*)(")'),
+    re.compile(r"(^[ \t]*:alt: )(.*)()$", re.MULTILINE),
 )
 
 
@@ -138,14 +141,16 @@ def check_alt(paths: list[str], write: bool) -> int:
     failed = 0
     for path in map(Path, paths):
         text = path.read_text()
-        found = ALT.findall(text)
+        found = [m.group(2) for pattern in ALTS for m in pattern.finditer(text)]
         if not found:
             print(f"{path}: no figure alt text")
             failed = 1
         elif all(a == alt for a in found):
             print(f"{path}: the figure alt text matches {DATA.name}")
         elif write:
-            path.write_text(ALT.sub(lambda _: alt, text))
+            for pattern in ALTS:
+                text = pattern.sub(lambda m: m.group(1) + alt + m.group(3), text)
+            path.write_text(text)
             print(f"{path}: figure alt text rewritten from {DATA.name}")
         else:
             for a in found:

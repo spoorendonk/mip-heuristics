@@ -263,7 +263,8 @@ ogp_image = "_static/primal-gap-card.png"
 # The card is the README's figure, so it takes the figure's alt text, whose
 # numbers figures/make_figure.py writes and checks.
 _figure_alt = re.search(
-    r'alt="(Primal gap over time on [^"]*)"', (ROOT / "README.md").read_text()
+    r'<img src="docs/figures/primal-gap-light.svg" alt="([^"]*)"',
+    (ROOT / "README.md").read_text(),
 )
 if _figure_alt is None:
     raise RuntimeError("README.md: no figure alt text for the link card")

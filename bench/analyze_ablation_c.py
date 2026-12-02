@@ -41,13 +41,13 @@ instances where the heuristic never ran; **the instances where C0 saw no
 dispatch are the null control**, and their ratio is the check that the pairing
 is tight enough for anything else here to mean something.
 
-`rows` writes both stages' counts, one row per run, to the CSV the Method
+`rows` writes stages' counts, one row per run, to the CSV the Method
 page's numbers are built from (`bench/method_numbers.py`).
 
 Usage:
     bench/analyze_ablation_c.py capability <seed-dir>
     bench/analyze_ablation_c.py contribution <control-dir> <arm-dir> [--labels <c0-dir>]
-    bench/analyze_ablation_c.py rows <out.csv> <c0-dir> <control-dir> <arm-dir>
+    bench/analyze_ablation_c.py rows <out.csv> capability=<c0-dir>
 """
 
 from __future__ import annotations
@@ -406,8 +406,10 @@ ROW_FIELDS = (
 def write_rows(out: Path, stages: list[tuple[str, Path]]) -> int:
     """Write each stage's counts, one row per run (`InstanceCounts`), to `out`.
 
-    The stages are C0 (`capability`), and C1's control and arm (`control`,
-    `arm`), each a seed directory of logs.
+    Each stage is a name and a seed directory of logs.  The committed rows
+    hold C0 (`capability`) alone: the C1 arm on disk was recorded under the
+    retired suite option, which switched `fpr_lp` off, so its runs do not
+    measure what the arm names.
     """
     rows: list[list[object]] = []
     for stage, seed_dir in stages:
@@ -449,23 +451,22 @@ def main(argv: list[str] | None = None) -> int:
         help="a stage C0 seed directory, to partition by fire/yield",
     )
 
-    rows = sub.add_parser("rows", help="both stages' counts, one CSV row per run")
+    rows = sub.add_parser("rows", help="stages' counts, one CSV row per run")
     rows.add_argument("out", type=Path, help="the CSV to write")
-    rows.add_argument("capability_dir", type=Path, help="stage C0's seed directory")
-    rows.add_argument("control_dir", type=Path, help="C1's control seed directory")
-    rows.add_argument("arm_dir", type=Path, help="C1's arm seed directory")
+    rows.add_argument(
+        "stages",
+        nargs="+",
+        metavar="STAGE=DIR",
+        help="a stage name and its seed directory of logs",
+    )
 
     args = p.parse_args(argv)
 
     if args.stage == "rows":
-        return write_rows(
-            args.out,
-            [
-                ("capability", args.capability_dir),
-                ("control", args.control_dir),
-                ("arm", args.arm_dir),
-            ],
-        )
+        stages = [s.partition("=") for s in args.stages]
+        if any(not name or not sep or not d for name, sep, d in stages):
+            p.error("rows: each stage is STAGE=DIR")
+        return write_rows(args.out, [(name, Path(d)) for name, _, d in stages])
     if args.stage == "capability":
         logs = sorted(args.results_dir.glob("*.log"))
         if not logs:
