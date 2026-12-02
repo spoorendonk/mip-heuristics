@@ -4207,8 +4207,7 @@ The grid climber on the GPU (`gpu_fj::GridClimber`,
   the move's related columns filled. Fixed because the list's length is
   known only on the device. It also caps the grids of the periodic LHS
   recompute (`recompute_lhs`, a warp per row) and its full
-  `refresh_candidates`, which every step launches and the device skips
-  unless due: most steps' blocks only return, and both kernels stride; and
+  `refresh_candidates`, both of which stride; and
   the grid of the lift and breakthrough moves' kernel (`objective_moves`,
   #417, a block per objective column at a time). The load-balanced refresh (`GridClimber::Options::load_balance`, #322, off by
   default) runs its warp-per-column and warp-per-slice kernels (`lb_gather`,

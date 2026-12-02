@@ -2069,6 +2069,20 @@ __global__ void __launch_bounds__(kThreads)
     }
 }
 
+// One block: sets `due` (an IF node's condition) to whether any climber's
+// periodic recompute is due this step, one thread making the one call.
+__global__ void __launch_bounds__(kThreads)
+    set_due(Climbers c, std::int32_t climbers, cudaGraphConditionalHandle due) {
+    int any = 0;
+    for (std::int32_t k = threadIdx.x; k < climbers; k += kThreads) {
+        any |= runs(c, k, Gate::kPeriodic) ? 1 : 0;
+    }
+    any = __syncthreads_or(any);
+    if (threadIdx.x == 0) {
+        cudaGraphSetConditional(due, any != 0 ? 1U : 0U);
+    }
+}
+
 // A block per climber, after the step's move: the fewest violated rows
 // seen; at a feasible point, its objective summed again (`point_objective`),
 // and an improvement on that sum below the target (`target_of`) becomes the
@@ -2295,6 +2309,11 @@ struct GridClimber::Impl {
     DeviceBuffer<Score> lb_flip, lb_score;
     DeviceBuffer<double> lb_value;
     cudaStream_t side = nullptr;
+    // What a graph's conditional body is captured on, and its flips' branch
+    // (`capture`): nothing else runs on either, and neither is `stream` or
+    // `side`, whose capture is the graph's.
+    cudaStream_t body = nullptr;
+    cudaStream_t body_side = nullptr;
     cudaEvent_t fork = nullptr;
     cudaEvent_t join = nullptr;
     // Per climber: whether its last `seed` succeeded, and whether its
@@ -2345,7 +2364,7 @@ struct GridClimber::Impl {
                 cudaEventDestroy(e);
             }
         }
-        for (cudaStream_t s : {stream, side}) {
+        for (cudaStream_t s : {stream, side, body, body_side}) {
             if (s != nullptr) {
                 cudaStreamDestroy(s);
             }
@@ -2466,6 +2485,8 @@ struct GridClimber::Impl {
             }
         }
         if (!ok(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
+                "grid climber: cudaStreamCreateWithFlags", error) ||
+            !ok(cudaStreamCreateWithFlags(&body, cudaStreamNonBlocking),
                 "grid climber: cudaStreamCreateWithFlags", error)) {
             return false;
         }
@@ -2534,6 +2555,8 @@ struct GridClimber::Impl {
             !lb_value.allocate(cells, what, error) || !lb_score.allocate(cells, what, error) ||
             !ok(cudaStreamCreateWithFlags(&side, cudaStreamNonBlocking),
                 "grid climber: cudaStreamCreateWithFlags", error) ||
+            !ok(cudaStreamCreateWithFlags(&body_side, cudaStreamNonBlocking),
+                "grid climber: cudaStreamCreateWithFlags", error) ||
             !ok(cudaEventCreateWithFlags(&fork, cudaEventDisableTiming),
                 "grid climber: cudaEventCreateWithFlags", error) ||
             !ok(cudaEventCreateWithFlags(&join, cudaEventDisableTiming),
@@ -2551,10 +2574,10 @@ struct GridClimber::Impl {
 
     // Climbers `first` to `first + climbers - 1`'s listed candidates, scored
     // and kept under `gate`: by `refresh_candidates` on `blocks` blocks per
-    // climber, or load-balanced.  The flips' scoring forks onto `side` and
+    // climber, or load-balanced.  The flips' scoring forks onto `flips` and
     // joins back before `lb_finish`, so a graph captures both branches.
     bool refresh_listed(std::int32_t first, std::int32_t climbers, Gate gate, int blocks,
-                        std::string& error) {
+                        cudaStream_t stream, cudaStream_t flips, std::string& error) {
         const GridModelView& m = *model;
         if (!options.load_balance) {
             refresh_candidates<<<dim3(blocks, climbers), kThreads, 0, stream>>>(m, view, first,
@@ -2566,19 +2589,19 @@ struct GridClimber::Impl {
         lb_gather<<<grid, kThreads, 0, stream>>>(m, view, first, gate);
         lb_scan<<<climbers, kThreads, 0, stream>>>(m, view, first, gate);
         if (!ok(cudaEventRecord(fork, stream), what, error) ||
-            !ok(cudaStreamWaitEvent(side, fork, 0), what, error)) {
+            !ok(cudaStreamWaitEvent(flips, fork, 0), what, error)) {
             return false;
         }
         // A failed join leaves the flips' scoring unordered against what the
         // caller enqueues next: wait for it (a capture fails either way).
-        lb_slice<<<grid, kThreads, 0, side>>>(m, view, first, gate, true);
-        if (!ok(cudaEventRecord(join, side), what, error)) {
-            static_cast<void>(cudaStreamSynchronize(side));
+        lb_slice<<<grid, kThreads, 0, flips>>>(m, view, first, gate, true);
+        if (!ok(cudaEventRecord(join, flips), what, error)) {
+            static_cast<void>(cudaStreamSynchronize(flips));
             return false;
         }
         lb_slice<<<grid, kThreads, 0, stream>>>(m, view, first, gate, false);
         if (!ok(cudaStreamWaitEvent(stream, join, 0), what, error)) {
-            static_cast<void>(cudaStreamSynchronize(side));
+            static_cast<void>(cudaStreamSynchronize(flips));
             return false;
         }
         lb_finish<<<grid, kThreads, 0, stream>>>(m, view, first, gate);
@@ -2660,7 +2683,7 @@ struct GridClimber::Impl {
         }
         mark_all<<<dim3(grid_for((view.col_words + kThreads - 1) / kThreads), 1), kThreads, 0,
                    stream>>>(view, k, m.ncol, Gate::kSeed);
-        return refresh_listed(k, 1, Gate::kSeed, grid_for(m.ncol), error);
+        return refresh_listed(k, 1, Gate::kSeed, grid_for(m.ncol), stream, side, error);
     }
 
     // Climber `k`'s LHS and violated set from its point (a `seed`'s).
@@ -2686,10 +2709,10 @@ struct GridClimber::Impl {
     // at a local minimum change the weights and find the escape move (with
     // `objective_moves`, the breakthrough and satisfied-row escapes after
     // it), apply, check the point, mark the related columns, refresh them; then
-    // the periodic recompute of each climber it is due for.  The host
-    // decides nothing between two steps, so a graph replays them as they
-    // are.
-    bool step(bool listen, std::string& error) {
+    // the periodic recompute of each climber it is due for (`periodic`,
+    // which a graph replaces by `periodic_if_due`).  The host decides
+    // nothing between two steps, so a graph replays them as they are.
+    bool advance(bool listen, std::string& error) {
         const GridModelView& m = *model;
         const std::int32_t cl = options.climbers;
         begin_step<<<1, 1, 0, stream>>>(view, listen);
@@ -2721,18 +2744,20 @@ struct GridClimber::Impl {
         // A fixed grid: the kernel strides over the listed columns, which
         // the host does not know, and an ncol-sized grid would schedule
         // blocks per column for a handful of them.
-        if (!refresh_listed(0, cl, Gate::kStep, kRefreshBlocks, error)) {
+        if (!refresh_listed(0, cl, Gate::kStep, kRefreshBlocks, stream, side, error)) {
             return false;
         }
-        // The periodic recompute, launched every step and skipped on the
-        // device unless due: the recompute's and the refresh's grids capped
-        // at `kRefreshBlocks`, since both stride and most steps only return
-        // (`mark_all`'s, a bitmap word per thread, is small).  The graph cannot
-        // leave them out (a climber's phase is its own), so every step pays
-        // five launches that only return (nine load-balanced, whose refresh
-        // is five); #322 prices that against the step.  With no rows the
-        // violated count stays the 0 a `seed` set.  The objective is summed
-        // again with the LHS, clearing the kept value's drift.
+        return ok(cudaGetLastError(), "grid climber: step", error);
+    }
+
+    // The periodic recompute, skipped on the device for a climber it is not
+    // due for: the recompute's and the refresh's grids capped at
+    // `kRefreshBlocks`, since both stride.  With no rows the violated count
+    // stays the 0 a `seed` set.  The objective is summed again with the LHS,
+    // clearing the kept value's drift.
+    bool periodic(cudaStream_t stream, cudaStream_t flips, std::string& error) {
+        const GridModelView& m = *model;
+        const std::int32_t cl = options.climbers;
         if (m.nrow > 0) {
             recompute_lhs<<<dim3(std::min(grid_for((m.nrow + kWarps - 1) / kWarps), kRefreshBlocks),
                                  cl),
@@ -2743,11 +2768,56 @@ struct GridClimber::Impl {
             recompute_objective<<<cl, kThreads, 0, stream>>>(m, view, 0, Gate::kPeriodic);
             mark_all<<<dim3(grid_for((view.col_words + kThreads - 1) / kThreads), cl), kThreads, 0,
                        stream>>>(view, 0, m.ncol, Gate::kPeriodic);
-            if (!refresh_listed(0, cl, Gate::kPeriodic, kRefreshBlocks, error)) {
+            if (!refresh_listed(0, cl, Gate::kPeriodic, kRefreshBlocks, stream, flips, error)) {
                 return false;
             }
         }
-        return ok(cudaGetLastError(), "grid climber: step", error);
+        return ok(cudaGetLastError(), "grid climber: periodic recompute", error);
+    }
+
+    // Under `stream`'s capture: `periodic` as the body of an IF node, its
+    // condition set by `set_due` just before it, so a step no climber's
+    // recompute is due at launches none of its kernels (#426).  Each node
+    // needs a handle of its own, and the body its own streams.
+    bool periodic_if_due(std::string& error) {
+        const GridModelView& m = *model;
+        if (m.nrow == 0 && m.ncol == 0) {
+            return true;
+        }
+        const char* what = "grid climber: conditional recompute";
+        cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+        cudaGraph_t g = nullptr;
+        cudaGraphConditionalHandle due = 0;
+        if (!ok(cudaStreamGetCaptureInfo(stream, &status, nullptr, &g), what, error) ||
+            !ok(cudaGraphConditionalHandleCreate(&due, g), what, error)) {
+            return false;
+        }
+        set_due<<<1, kThreads, 0, stream>>>(view, options.climbers, due);
+        const cudaGraphNode_t* after = nullptr;
+        std::size_t count = 0;
+        if (!ok(cudaGetLastError(), what, error) ||
+            !ok(cudaStreamGetCaptureInfo(stream, &status, nullptr, &g, &after, nullptr, &count),
+                what, error)) {
+            return false;
+        }
+        cudaGraphNodeParams params = {};
+        params.type = cudaGraphNodeTypeConditional;
+        params.conditional.handle = due;
+        params.conditional.type = cudaGraphCondTypeIf;
+        params.conditional.size = 1;
+        cudaGraphNode_t node = nullptr;
+        if (!ok(cudaGraphAddNode(&node, g, after, nullptr, count, &params), what, error) ||
+            !ok(cudaStreamUpdateCaptureDependencies(stream, &node, nullptr, 1,
+                                                    cudaStreamSetCaptureDependencies),
+                what, error) ||
+            !ok(cudaStreamBeginCaptureToGraph(body, params.conditional.phGraph_out[0], nullptr,
+                                              nullptr, 0, cudaStreamCaptureModeThreadLocal),
+                what, error)) {
+            return false;
+        }
+        const bool filled = periodic(body, body_side, error);
+        const cudaError_t end = cudaStreamEndCapture(body, nullptr);
+        return filled && ok(end, what, error);
     }
 
     // `steps_per_replay` steps captured into a graph and instantiated, in
@@ -2755,9 +2825,11 @@ struct GridClimber::Impl {
     // CPU worker's PDLP) are not refused meanwhile.  Kernel arguments are
     // baked in: everything a step reads that changes between launches is in
     // device memory (`Control`).  The graph holds about
-    // `steps_per_replay x 17` nodes at any climber count (25 load-balanced,
-    // whose two refreshes are five kernels each, the flips' on a branch; 6
-    // more with `objective_moves`), outside `create`'s fit check: a graph
+    // `steps_per_replay x 14` nodes at any climber count (18 load-balanced,
+    // whose refresh is five kernels, the flips' on a branch; 6 more with
+    // `objective_moves`), one of them an IF node whose body holds the
+    // periodic recompute's 5 (9 load-balanced) and runs only when a climber
+    // is due, outside `create`'s fit check: a graph
     // too large to instantiate fails the first `launch`, which leaves the
     // climbers as they were.
     bool capture(std::string& error) {
@@ -2767,7 +2839,7 @@ struct GridClimber::Impl {
         }
         bool stepped = true;
         for (std::int32_t i = 0; i < options.steps_per_replay && stepped; ++i) {
-            stepped = step(true, error);
+            stepped = advance(true, error) && periodic_if_due(error);
         }
         cudaGraph_t g = nullptr;
         const cudaError_t end = cudaStreamEndCapture(stream, &g);
@@ -3104,7 +3176,7 @@ bool GridClimber::run(std::uint64_t steps, std::string& error) {
             return false;
         }
         for (std::uint64_t i = 0; i < steps; ++i) {
-            if (!s.step(false, error)) {
+            if (!s.advance(false, error) || !s.periodic(s.stream, s.side, error)) {
                 return false;
             }
         }

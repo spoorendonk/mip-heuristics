@@ -1882,10 +1882,12 @@ TEST_CASE("gpu_fj: a grid climber's objective escapes follow escape 1 in cuOpt's
 
 // A launch replays the steps `run` takes, bit for bit (#320): the graph's
 // steps, its budget halting it part way through the fourth replay, and the
-// launch's queued replays leave every climber where `run` does.  The
-// launch goes first, so the `run` behind it also shows that polling left
-// no error behind.
+// launch's queued replays leave every climber where `run` does, with the
+// climbers due for their periodic recompute on different steps.  The launch
+// goes before the `run` it is compared with, so that `run` also shows that
+// polling left no error behind.
 TEST_CASE("gpu_fj: a grid climber's launch takes the steps run takes, bit for bit", "[gpu]") {
+    constexpr std::uint64_t kStagger = 30;
     std::int64_t unfinished = 0;
     for (const char* instance : gpu_test::kInstances) {
         INFO(instance);
@@ -1909,6 +1911,10 @@ TEST_CASE("gpu_fj: a grid climber's launch takes the steps run takes, bit for bi
             INFO("pass " << pass);
             REQUIRE(climber->seed(0, gpu_test::interior_start(d), 99, false, error));
             REQUIRE(climber->seed(1, gpu_test::bound_start(d), 5, false, error));
+            // Reseeded `kStagger` steps later, climber 1 is due for its
+            // periodic recompute on other steps than climber 0 (#426).
+            REQUIRE(climber->run(kStagger, error));
+            REQUIRE(climber->seed(1, gpu_test::bound_start(d), 5, false, error));
             if (pass == 0) {
                 REQUIRE(climber->launch(n, error));
                 REQUIRE(finish(*climber, error) == GridClimber::Poll::kDone);
@@ -1927,7 +1933,7 @@ TEST_CASE("gpu_fj: a grid climber's launch takes the steps run takes, bit for bi
             require_same(states[k], states[2 + k]);
             require_same(stats[k], stats[2 + k]);
             if (!stats[k].finished) {
-                REQUIRE(stats[k].steps == n);
+                REQUIRE(stats[k].steps == n + (k == 0 ? kStagger : 0));
                 ++unfinished;
             }
         }
