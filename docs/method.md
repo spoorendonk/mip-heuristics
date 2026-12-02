@@ -309,8 +309,10 @@ $$
 
 ### Long-lived threads beside branch and bound
 
-- `mip_heuristic_long_lived_threads` threads, on top of `threads`, from the end of the chain to the end of the solve, dealt round-robin over the enabled FJ, LocalMIP, Scylla, ruin and recombination entries; paused across each restart.
+- `mip_heuristic_long_lived_threads` threads, on top of `threads`, from the end of the chain to the end of the solve, dealt round-robin over the enabled FJ, LocalMIP, Scylla, ruin and recombination entries.
 - Each runs one worker that restarts from one pool spanning the solve, which also takes B&B's incumbents; HiGHS installs their points at its external-solution poll points. While they run, RENS/RINS sub-MIPs skip their chain.
+- Over a solve: the slots start after the chain; at a restart they are joined, their points installed and the pool carried into the new presolved model, and they start again after its setup; at the end they are joined before postsolve. Only the solving thread installs points or reads the solver's state; a slot reads a frozen copy of the model. With the GPU race on, one GPU worker runs beside them from setup to the end, paused across restarts the same way.
+- Off by default: with two slots (one FJ, one LocalMIP) on 25 instances (60 s, 2 seeds), the primal-integral ratio to the default was 0.970 [0.882, 1.067] on a CPU build and 0.964 [0.831, 1.119] with the GPU race, both within noise, and both lost optimality proofs the default reached within the limit.
 
 ### Solution pool radius
 
@@ -352,7 +354,7 @@ $$
 ### Restart points
 
 - What a rebuilt FJ or LocalMIP worker restarts from: `0` the default (FJ the pool's best, LocalMIP a perturbed pool draw), `1` the pool's best unperturbed, `2` Local-MIP v2's hybrid (each column the best's value or a random one, 50/50). The LocalMIP weight draw starts a rebuilt worker's weights at draws from {1, 2} half the time.
-- LocalMIP's three arms showed no gap difference outside noise on 90 instances, presolve-only. At FJ's default patience of 0 a presolve FJ worker is rebuilt only when its search runs out of moves or, on lanes 4, 8 and 12, when a find's lift from the equality-reduced model is rejected.
+- LocalMIP's three arms showed no gap difference outside noise on 90 instances, presolve-only. At FJ's default patience of 0 a presolve FJ worker is rebuilt only when its search runs out of moves, when it has spent its own share of the budget while the dispatch runs on, or, on lanes 4, 8 and 12, when a find's lift from the equality-reduced model is rejected.
 
 ### Sub-MIP chain skip
 
