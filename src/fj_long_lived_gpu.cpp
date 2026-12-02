@@ -175,9 +175,9 @@ private:
     }
 
     // Climber `c` from the source's point, else FJ's own start, clamped
-    // into FJ's bounds as `fj_race.cpp`'s `start_point` clamps it, with its
-    // weights kept or reset (#320); then its counters as the seed left
-    // them, so its charge is booked even if no launch follows.
+    // into FJ's bounds, with its weights kept or reset (#320); then its
+    // counters as the seed left them, so its charge is booked even if no
+    // launch follows.
     bool seed(size_t c, bool keep_weights) {
         Lane& lane = lanes_[c];
         Rng rng(lane.seed);
@@ -226,9 +226,9 @@ private:
 
 void race_on_gpu(const ProblemView& problem, const ExecutionContext& exec, int worker,
                  const RestartSource& source, SolutionSink& sink, GpuRaceReport& report) {
-    // The host model first, as the chain's race: FJ refuses these bounds
-    // on the CPU too, so the option changes nothing and no warning is due
-    // (`climb_on_gpu`), not even a failed context's.
+    // The host model first: FJ refuses these bounds on the CPU too, so the
+    // option changes nothing and no warning is due, not even a failed
+    // context's.
     const gpu_fj::GridHostModel host(problem);
     if (!host.legal_bounds() || !await_context(exec, report)) {
         return;

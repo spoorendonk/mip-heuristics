@@ -76,8 +76,9 @@ namespace heuristics {
 // A user's MIP start takes upstream's path, which has no such check.
 //
 // In a `MIP_HEURISTICS_CUDA` build the constructor also starts the GPU FJ
-// race's CUDA context (`fj::warm_gpu`, #289) when `mip_heuristic_fj_gpu` is
-// set and FJ is enabled, outside a sub-MIP, whatever the early FJ option.
+// race's CUDA context (`fj::warm_gpu`, #289) when the race is requested
+// (`long_lived_gpu_requested`), outside a sub-MIP, whatever the early FJ
+// option.
 //
 // The destructor stops and joins as well, so every early return of
 // `HighsMipSolver::run` leaves no thread behind.  That includes the context's

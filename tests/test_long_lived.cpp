@@ -181,7 +181,7 @@ TEST_CASE("long-lived: an owner exists only with the option on, once per solve",
 // #337: a RINS/RENS sub-MIP copies every option of its parent, so with slots
 // asked for it would start its own unless `submip` kept it out.  It gets no
 // owner, so every long-lived call there is a null test and no slot starts.
-// Its chain, and with it the chain's GPU race, is skipped too ("Options:
+// Its chain is skipped too ("Options:
 // long-lived slots skip the chain in a sub-MIP only").
 TEST_CASE("long-lived: a sub-MIP has no owner and starts no slot", "[long-lived][submip]") {
     // `build_bare_mipsolver`'s precondition; a no-op once started.  One
@@ -1640,19 +1640,15 @@ TEST_CASE("long-lived gpu: the race spans the solve and the time limit stops it"
 }
 
 // The owner starts before the presolve-only exit, so a race there would
-// span the chain alone: there is none, and the chain's FJ keeps the GPU.
-TEST_CASE("long-lived gpu: a presolve-only run keeps the chain's race", "[gpu][long-lived]") {
+// span the chain alone: there is none, and the option is warned about (#423).
+TEST_CASE("long-lived gpu: a presolve-only run has no race and says so", "[gpu][long-lived]") {
     const OwnerSolve solve = solve_with_owner("lseu.mps", [](Highs& h) {
         gpu_on(h, 0);
         require_option(h, "mip_heuristic_presolve_only", true);
     });
     REQUIRE(solve.status == HighsModelStatus::kSolutionLimit);
     REQUIRE(gpu_lines(solve.lines).empty());
-    const auto chain = std::ranges::find_if(solve.lines, [](const std::string& l) {
-        return l.contains("[Heur] name=fj phase=presolve ");
-    });
-    REQUIRE(chain != solve.lines.end());
-    REQUIRE_FALSE(field(*chain, "gpu_steps").empty());
+    REQUIRE(log_contains(solve.lines, "FeasibilityJump runs on the CPU only"));
 }
 
 // Each restart pauses the race (one line) and, when the solve goes on,
@@ -1797,11 +1793,14 @@ TEST_CASE("long-lived gpu: the race leaves the pump slot out of the deal", "[gpu
                   return spec.run == nullptr;
               }) == !c.withheld);
     }
-    // FJ's effort at zero leaves no race either.
+    // Long-lived mode off, or FJ's effort at zero, leaves no race either.
     Highs h;
     h.setOptionValue("output_flag", false);
     enable_scylla(h);
     require_option(h, "mip_heuristic_fj_gpu", true);
+    CHECK_FALSE(heuristics::long_lived_gpu_requested(h.getOptions()));
+    require_option(h, "mip_heuristic_long_lived", true);
+    CHECK(heuristics::long_lived_gpu_requested(h.getOptions()));
     require_option(h, "mip_heuristic_fj_effort", 0.0);
     CHECK_FALSE(heuristics::long_lived_pump_withheld(h.getOptions()));
 }

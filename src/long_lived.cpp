@@ -233,8 +233,8 @@ Deadline LongLivedOwner::slot_deadline() const {
 
 void LongLivedOwner::start_gpu() {
     const HighsOptions& options = *mipsolver_.options_mip_;
-    // A device that failed once stays failed for the solve, as the chain's
-    // race tries only the first dispatch (#283's review).
+    // A device that failed once stays failed for the solve, so a restart
+    // neither redoes its setup nor warns again (#283's review).
     if (gpu_slot_ || gpu_failed_ || !long_lived_gpu_requested(options) || stop_requested() ||
         deadline_.expired()) {
         return;

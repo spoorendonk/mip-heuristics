@@ -179,15 +179,12 @@ mip_heuristic_scylla_pdlp_per_worker = false
 # [type: bool, advanced: false, range: {false, true}, default: false]
 mip_heuristic_scylla_objective_cut = false
 
-# Race GPU FeasibilityJump workers against the CPU FeasibilityJump presolve
-# workers. Needs a MIP_HEURISTICS_CUDA build. Any other build warns and runs
+# Race a GPU FeasibilityJump worker beside the whole solve in long-lived mode.
+# Needs a MIP_HEURISTICS_CUDA build, mip_heuristic_long_lived on and
+# mip_heuristic_presolve_only off. Any other run warns and runs
 # FeasibilityJump on the CPU only
 # [type: bool, advanced: false, range: {false, true}, default: false]
 mip_heuristic_fj_gpu = false
-
-# Reserved. Read by nothing, so setting it changes no run
-# [type: bool, advanced: false, range: {false, true}, default: false]
-mip_heuristic_fj_gpu_grid = false
 
 # Similarity radius of the heuristics' shared solution pool. 0 none. 1
 # cuOpt's, 1 to 10 integer columns by model size. 2 starting there, widened as

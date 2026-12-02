@@ -53,6 +53,27 @@ std::uint64_t grid_model_builds() {
     return model_builds().load(std::memory_order_relaxed);
 }
 
+bool create_context(std::string& error) {
+    // `cudaSetDeviceFlags` initializes an uninitialized device with the
+    // flags; `cudaFree(nullptr)` makes sure the context exists either way.
+    // On a device already initialized the runtime overwrites the flags and
+    // succeeds (#409); `cudaErrorSetOnActiveProcess` comes only from a
+    // driver-API context current on the calling thread, which the warm-up's
+    // own thread never has.
+    return ok(cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync), "create_context", error) &&
+           ok(cudaFree(nullptr), "create_context", error);
+}
+
+double init_context_seconds(std::string& error) {
+    const auto start = std::chrono::steady_clock::now();
+    // `cudaFree(nullptr)` is the conventional no-op that forces the runtime
+    // to create the primary context.
+    if (!ok(cudaFree(nullptr), "init_context", error)) {
+        return -1.0;
+    }
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
 namespace {
 
 constexpr int kThreads = 256;

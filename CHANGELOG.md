@@ -51,9 +51,8 @@ linked from each entry.
   finds reach HiGHS through the long-lived queue. It books a
   `[Heur] name=fj phase=longlived` line with its `gpu_steps` (real
   steps), and `gpu_context=pending` when the CUDA context never came. The
-  chain's FJ then runs on the CPU only. With `mip_heuristic_presolve_only`
-  on there is no race, and the chain's FJ keeps the GPU as before. A
-  default run is unchanged: both options are off.
+  chain's FJ runs on the CPU only. With `mip_heuristic_presolve_only` on
+  there is no race. A default run is unchanged: both options are off.
 
 - **FJ's lane 5 tries cuOpt's p-median start** (#396, part of #373): with
   `mip_heuristic_fj_personas` on, lane 5's first worker recognises a
@@ -117,26 +116,18 @@ linked from each entry.
   Scylla's effort above zero a slot now runs, and sub-MIPs then skip their
   chain. A default run
   is unchanged: `0` starts none.
-- **`mip_heuristic_fj_gpu`** (bool, default `false`; #265, #282, #283): in a
-  `MIP_HEURISTICS_CUDA` build, an option-on run races a batch of GPU
-  FeasibilityJump climbers, one per streaming multiprocessor, against FJ's
-  CPU workers in the main MIP's first FJ presolve dispatch (not in sub-MIPs
-  or after a root restart). Both offer into one pool, the
-  climbers' effort is charged with FJ's, and the run is not reproducible,
-  even at `threads=1`. A build without `MIP_HEURISTICS_CUDA` that runs FJ
-  warns once per solve and runs FJ on the CPU only, as a GPU build does when
-  its device setup fails. The CUDA context is created on a thread of its
-  own from before presolve, with blocking-sync scheduling, and the race
-  never waits for it: where CPU FJ ends first, FJ's dispatch ends without
-  the GPU. Only the solve's end waits for a creation still running
-  (#289), and the race's end stops a related-variable table still being
-  built (#304). A default run is unchanged.
-- **`mip_heuristic_fj_gpu_grid`** (bool, default `false`; #317, part of
-  #315): registered in every tree and **not yet functional**: nothing reads
-  it, so no run changes whatever its value. It is reserved to make
-  `mip_heuristic_fj_gpu` race one cuOpt-style grid climber in place of
-  today's batch; the climber's interface is `src/gpu/grid_climber.h`, a
-  stub until its kernels land. A default run is unchanged.
+- **`mip_heuristic_fj_gpu`** (bool, default `false`; #265, #282, #340,
+  #423): in a `MIP_HEURISTICS_CUDA` build in long-lived mode, an option-on
+  run races one GPU grid climber for the whole solve (the entry above), and
+  is not reproducible, even at `threads=1`. Where no race can run (any other
+  build, `mip_heuristic_long_lived` off, or `mip_heuristic_presolve_only`
+  on), a run that runs FJ warns once per solve and runs FJ on the CPU only,
+  as a GPU build does when its device setup fails. The CUDA context is
+  created on a thread of its own from before presolve, with blocking-sync
+  scheduling, and no dispatch waits for it; only the solve's end waits for a
+  creation still running (#289). The batch of upstream-FJ climbers that
+  raced FJ's first presolve dispatch outside long-lived mode, a race never
+  released, is removed (#423). A default run is unchanged.
 - **`mip_heuristic_scylla_cuopt_pump`** (bool, default `false`; #290, part of
   #211): Scylla's pump projects with cuOpt's technique instead of Mexi et
   al.'s: an exact L1 distance (auxiliary columns for general integers), an
@@ -153,10 +144,9 @@ linked from each entry.
   2.092 [1.538, 2.844] against main (Mexi's pump: 2.125), and neither pump
   found an improving incumbent. A default run, and a Scylla run without the
   option, are unchanged.
-- **`[Heur] gpu_steps=`** (#305): when FJ's GPU race ran, FJ's `[Heur]`
-  line ends with how many times the climbers launched; `0` is a race in
-  which no climber stepped. Measured with it, the race stepped no climber
-  in 25 of 25 runs on 5 instances. A default run is unchanged.
+- **`[Heur] gpu_steps=`** (#305, #340): the long-lived GPU race's `[Heur]`
+  line carries the steps its climbers took; `0` is a race in which no
+  climber stepped. A default run is unchanged.
 - **`[Heur] stopped_by=`** (#303): every presolve-chain and `fpr_lp`
   `[Heur]` line ends with what stopped the dispatch — `deadline`,
   `interrupt`, `budget`, `patience` or `done` — appended after
@@ -384,11 +374,6 @@ linked from each entry.
   within one FJ step past FJ's setup plus their budget, where they could
   overshoot a budget below FJ's 500000-effort callback period (patch
   version 47). All three are off by default; a default run is unchanged.
-- **A GPU find counts as FJ's progress** (#309): with
-  `mip_heuristic_fj_gpu` and `mip_heuristic_fj_patience` above zero, a
-  climber's improving offer resets the runner's patience gate, which
-  could otherwise run out while the GPU was still improving. A default
-  run is unchanged.
 - **FJ's persona starts are charged and stop at the deadline** (#326): with
   `mip_heuristic_fj_personas` or `mip_heuristic_fj_exchange` on, the row
   structure pass counts against FJ's effort, and with personas on each

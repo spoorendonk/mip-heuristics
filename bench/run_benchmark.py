@@ -622,8 +622,9 @@ def write_options_file(options: dict[str, str], path: str) -> None:
 # range-checks, so that whole failure mode is now an exit-255 refusal at
 # `check_known_options` time rather than a warning to grep for.
 #
-# `mip_heuristic_fj_gpu=true` in a binary built without the GPU FJ (#282)
-# runs FJ on the CPU alone, so an option-on row would hold option-off runs.
+# `mip_heuristic_fj_gpu=true` where no GPU race can run (a CPU binary,
+# long-lived mode off, or presolve-only; #282, #423) runs FJ on the CPU
+# alone, so an option-on row would hold option-off runs.
 #
 # Each string is a contract with `run_presolve` in `src/mode_dispatch.cpp`,
 # which carries the matching note.  Both ends are pinned by the

@@ -106,8 +106,8 @@ class HeuristicSample:
     # (#356): the bound a stop's latency is documented against.  None on
     # every other line.
     join_ms: float | None = None
-    # FJ's GPU race (#305): its launches on the chain's `name=fj` line, its
-    # climbers' steps on the long-lived race's (#340).  The race's
+    # The long-lived GPU race's steps (#340; on logs before #423 a chain
+    # `name=fj` line's count is the old race's launches, #305).  The race's
     # `phase=longlived` line shares `name=fj` with the CPU FJ slots' and is
     # told from them by this field alone, so an aggregate over long-lived
     # FJ separates on it.  None on every line without a GPU race.
@@ -833,8 +833,8 @@ def _tagged_fields(line: str, tag: str) -> dict[str, str] | None:
 # `abandoned_setup` likewise for logs written before #119, `stopped_by`
 # for logs before #303 and for `early_fj`, `dispatch` on `dive` and
 # `early_fj` lines and on chain lines before #361, and `join_ms` on every
-# line but a long-lived slot's; `gpu_steps` and `gpu_context` on FJ's GPU
-# race lines only.  None of them is in
+# line but a long-lived slot's; `gpu_steps` and `gpu_context` on the GPU
+# race's lines only.  None of them is in
 # `_HEUR_KEYS`: a required key drops the whole line, which would discard
 # every archived log rather than read the fields it does carry.
 _HEUR_TAG = "[Heur]"

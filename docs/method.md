@@ -348,8 +348,8 @@ $$
 
 ### GPU FJ race
 
-- In a CUDA build, GPU workers running upstream FJ race FJ's CPU workers in the main MIP's first FJ dispatch and offer into the same pool; in long-lived mode one GPU worker races for the whole solve instead.
-- Off by default: in 25 race runs on 5 instances, presolve-only, no GPU worker took a step; on swath3, with GPU workers stepping, FJ took 1.53x its wall time for no better outcome.
+- In a CUDA build's long-lived mode, one GPU worker running a cuOpt-style FJ races for the whole solve and offers into the long-lived pool; elsewhere the option warns and FJ runs on the CPU only.
+- Off by default, as long-lived mode is.
 
 ### Restart points
 

@@ -4,12 +4,6 @@
 #include "parallel/HighsParallel.h"
 #include "test_common.h"
 
-#ifdef MIP_HEURISTICS_HAS_GPU_FJ
-#include "core_test_support.h"
-#include "gpu/device_model.h"
-#include "gpu/host_model.h"
-#endif
-
 #include <algorithm>
 #include <array>
 #include <catch2/catch_approx.hpp>
@@ -294,26 +288,23 @@ TEST_CASE("Options: pool_radius is off by default and reaches the chain's pool",
     }
 }
 
-// #265: off by default, and in a build without the GPU FJ an option-on
-// solve warns once (a bench-contract warning, `CONFIG_IGNORED_WARNINGS`)
-// and FJ still runs on the CPU.  Not a byte comparison against an
-// option-off run: FJ's workers race into one pool, so two multi-worker
-// runs differ (dev/benchmarking.md).  A row without FJ does not warn.
-// A GPU build races instead (#283), without the warning.
+// #265: off by default, and an option-on solve where no GPU race can run (a
+// CPU build, long-lived mode off, or presolve-only) warns once (a
+// bench-contract warning, `CONFIG_IGNORED_WARNINGS`) and FJ still runs on the
+// CPU.  Not a byte comparison against an option-off run: FJ's workers race
+// into one pool, so two multi-worker runs differ (dev/benchmarking.md).  A
+// row without FJ does not warn.  A GPU build races in long-lived mode (#340),
+// without the warning.
 namespace {
 constexpr const char* kBenchWarningCpuOnly = "FeasibilityJump runs on the CPU only";
 }  // namespace
 
-TEST_CASE("Options: fj_gpu is off by default and a CPU build runs FJ on the CPU",
+TEST_CASE("Options: fj_gpu is off by default and warns where no GPU race can run",
           "[options][fj_gpu][bench-contract]") {
     Highs defaults;
     bool fj_gpu = true;
     REQUIRE(defaults.getOptionValue("mip_heuristic_fj_gpu", fj_gpu) == HighsStatus::kOk);
     REQUIRE_FALSE(fj_gpu);
-    // Registered in every tree, off, and read by nothing yet (#317).
-    bool fj_gpu_grid = true;
-    REQUIRE(defaults.getOptionValue("mip_heuristic_fj_gpu_grid", fj_gpu_grid) == HighsStatus::kOk);
-    REQUIRE_FALSE(fj_gpu_grid);
 
     // `build_bare_mipsolver`'s precondition; a no-op once started.
     highs::parallel::initialize_scheduler();
@@ -328,102 +319,28 @@ TEST_CASE("Options: fj_gpu is off by default and a CPU build runs FJ on the CPU"
         REQUIRE(mipsolver->mipdata_->heuristic_effort_used > 0);
     }
 
-    auto warnings = [](const char* heuristics) {
-        const auto lines = solve_capturing_log("flugpl.mps", [heuristics](Highs& h) {
-            select_heuristics(h, heuristics);
-            require_option(h, "mip_heuristic_fj_gpu", true);
-        });
+    auto warnings = [](const char* heuristics, bool long_lived, bool presolve_only = false) {
+        const auto lines = solve_capturing_log(
+            "flugpl.mps",
+            [&](Highs& h) {
+                select_heuristics(h, heuristics);
+                require_option(h, "mip_heuristic_fj_gpu", true);
+                require_option(h, "mip_heuristic_long_lived", long_lived);
+                require_option(h, "mip_heuristic_presolve_only", presolve_only);
+            },
+            [](Highs&) {}, presolve_only ? HighsStatus::kWarning : HighsStatus::kOk);
         return std::ranges::count_if(
             lines, [](const std::string& line) { return line.contains(kBenchWarningCpuOnly); });
     };
-    REQUIRE(warnings("fpr") == 0);
+    REQUIRE(warnings("fpr", /*long_lived=*/false) == 0);
+    REQUIRE(warnings("fj", /*long_lived=*/false) == 1);
+    REQUIRE(warnings("fj", /*long_lived=*/true, /*presolve_only=*/true) == 1);
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
-    REQUIRE(warnings("fj") == 0);
+    REQUIRE(warnings("fj", /*long_lived=*/true) == 0);
 #else
-    REQUIRE(warnings("fj") == 1);
+    REQUIRE(warnings("fj", /*long_lived=*/true) == 1);
 #endif
 }
-
-#ifdef MIP_HEURISTICS_HAS_GPU_FJ
-// #283: with the option on, GPU climbers race FJ's CPU workers in FJ's
-// dispatch.  One CPU worker and a large FJ budget leave the climbers time
-// to land a find the pool accepts, as a slot past the CPU workers'
-// (`worker >= threads`).  egout, not p0548: there the CPU worker goes
-// stale before a climber's first feasible point, so the race ends with no
-// GPU offer; on egout the climbers land about 25 accepted finds a run, in
-// every one of 20 runs.  The dispatch is charged once, on one
-// `[Sequential] heur=fj` line, and that charge holds every slot's effort:
-// the largest `effort_at` of each slot, CPU and GPU, sums to no more.
-// The CUDA context is created off the race's path (#289), which takes
-// longer than egout's whole CPU run, and a race that ends first ends
-// without the GPU.  So the test uploads a tiny model first, which creates
-// the context, and the race starts with only egout's upload ahead of the
-// climbers.
-TEST_CASE("fj_race: GPU climbers offer as their own slots and are charged once", "[gpu][fj_gpu]") {
-    static constexpr int kThreads = 1;
-    {
-        Highs highs;
-        highs.setOptionValue("output_flag", false);
-        const HighsLp lp = core_test::maximisation_model();
-        const core_test::Setup tiny(lp, highs.getOptions().log_options);
-        const gpu_fj::HostModel host(tiny.problem);
-        std::string error;
-        const auto device = gpu_fj::DeviceModel::upload(host.pod(), error);
-        INFO(error);
-        REQUIRE(device != nullptr);
-    }
-    const auto lines = solve_capturing_log("egout.mps", [](Highs& h) {
-        select_heuristics(h, "fj");
-        require_option(h, "mip_heuristic_fj_gpu", true);
-        require_option(h, "mip_heuristic_fj_effort", 20.0);
-        require_option(h, "threads", kThreads);
-        require_option(h, "log_dev_level", 3);
-    });
-    auto field = [](const std::string& line, const std::string& key) {
-        const auto at = line.find(key);
-        REQUIRE(at != std::string::npos);
-        return std::stoull(line.substr(at + key.size()));
-    };
-    std::vector<size_t> sequential;
-    std::vector<size_t> slot_effort;
-    std::vector<size_t> gpu_steps;
-    bool gpu_offer = false;
-    for (const std::string& line : lines) {
-        REQUIRE_FALSE(line.contains(kBenchWarningCpuOnly));
-        if (line.contains("[Heur] name=fj ")) {
-            gpu_steps.push_back(field(line, " gpu_steps="));
-        } else if (line.contains("[Sequential] heur=fj ")) {
-            sequential.push_back(field(line, " effort="));
-        } else if (line.contains("[HeurSol] name=fj ")) {
-            const auto worker = static_cast<size_t>(field(line, " worker="));
-            gpu_offer = gpu_offer || worker >= static_cast<size_t>(kThreads);
-            slot_effort.resize(std::max(slot_effort.size(), worker + 1), 0);
-            slot_effort[worker] = std::max<size_t>(slot_effort[worker], field(line, " effort_at="));
-        }
-    }
-    REQUIRE(gpu_offer);
-    REQUIRE(sequential.size() == 1);
-    size_t offered = 0;
-    for (const size_t e : slot_effort) {
-        offered += e;
-    }
-    REQUIRE(offered <= sequential.front());
-    // A climber's offer means the batch was launched (#305).
-    REQUIRE(gpu_steps.size() == 1);
-    REQUIRE(gpu_steps.front() > 0);
-}
-
-TEST_CASE("fj_race: FJ's line has no GPU steps when no race ran", "[gpu][fj_gpu]") {
-    const auto lines = solve_capturing_log("egout.mps", [](Highs& h) {
-        select_heuristics(h, "fj");
-        require_option(h, "log_dev_level", 3);
-    });
-    const auto fj_line = std::ranges::find_if(
-        lines, [](const std::string& line) { return line.contains("[Heur] name=fj "); });
-    REQUIRE(fj_line != lines.end());
-    REQUIRE_FALSE(fj_line->contains("gpu_steps="));
-}
-#endif
 
 // #178: a RINS/RENS sub-MIP copies its parent's options, so the skip is
 // keyed on `mipsolver.submip`.  The chain's work is read off the ledger's
@@ -456,8 +373,7 @@ TEST_CASE("Options: skip_submip_chain skips the chain in a sub-MIP only", "[opti
 // only then: the mode on, a thread asked for, and a heuristic a slot can run.
 // FPR alone has no run-until-stopped entry point, so it starts no slot and
 // the sub-MIP's chain is all that runs it.  `mip_heuristic_fj_gpu` is on
-// throughout: the GPU race lives in FJ's dispatch, so nothing charged means
-// no race either.
+// throughout: the race is the owner's, so it changes no chain.
 TEST_CASE("Options: long-lived slots skip the chain in a sub-MIP only", "[options][submip]") {
     highs::parallel::initialize_scheduler();
     struct Case {

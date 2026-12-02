@@ -207,10 +207,10 @@ TEST_CASE("execution-mode: threads=1 same seed reproduces the run", "[mode-matri
     REQUIRE_FALSE(first.effort_trace.empty());
 }
 
-#ifndef MIP_HEURISTICS_HAS_GPU_FJ
-// #282: a build without the GPU FJ runs FJ on the CPU with the option on,
-// so the reproducible run is the option-off run, effort trace and all.
-TEST_CASE("execution-mode: threads=1 fj_gpu in a CPU build matches option off",
+// #282, #423: outside long-lived mode every build runs FJ on the CPU with
+// the option on, so the reproducible run is the option-off run, effort trace
+// and all.
+TEST_CASE("execution-mode: threads=1 fj_gpu without long-lived mode matches option off",
           "[mode-matrix][fj_gpu]") {
     const auto off = run_seeded(7);
     const auto on = run_seeded(7, /*fj_gpu=*/true);
@@ -219,7 +219,6 @@ TEST_CASE("execution-mode: threads=1 fj_gpu in a CPU build matches option off",
     REQUIRE(on.effort_trace == off.effort_trace);
     REQUIRE(off.effort_trace.contains("heur=fj "));
 }
-#endif
 
 TEST_CASE("execution-mode: threads=1 different seeds take different search paths",
           "[mode-matrix]") {

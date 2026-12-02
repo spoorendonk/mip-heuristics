@@ -121,8 +121,8 @@ public:
     // rather than by name — and `join_ms`, how long it took to return after
     // it was told to stop, appended last.  It sets up on its own thread, so
     // it never abandons a setup.  The GPU race's slot (#340) passes `gpu`:
-    // its `gpu_steps` go where a chain race's do, and `gpu_context=pending`
-    // after `join_ms` when it ended before the CUDA context existed.
+    // `gpu_steps`, before `dispatch`, and `gpu_context=pending` after
+    // `join_ms` when it ended before the CUDA context existed.
     void charge_long_lived(const char* name, size_t effort, bool found, double t0_s, double t1_s,
                            const char* stopped_by, uint64_t dispatch, double join_ms,
                            std::optional<LongLivedGpu> gpu = std::nullopt);
@@ -133,7 +133,7 @@ private:
     // suppression lives at the definition.
     // `stopped_by` is null for a line that has no reason to report
     // (`charge_early`), which then omits the field; `gpu_steps` is empty,
-    // and omitted the same way, unless FJ's GPU race ran; `dispatch` is
+    // and omitted the same way, except on the long-lived GPU race's line; `dispatch` is
     // empty, and omitted, except on a chain entry's and a long-lived slot's
     // line, and `join_ms` except on a slot's; `gpu_context_pending` is the
     // long-lived GPU race's alone.

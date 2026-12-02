@@ -955,6 +955,48 @@ TEST_CASE("gpu_fj: a grid climber's seed reproduces bit for bit", "[gpu]") {
     }
 }
 
+// Upstream's cuPDLP-C wrapper ended every GPU solve in `cudaDeviceReset()`,
+// which frees every device allocation in the process and destroys the
+// context under any other thread still on the device (#299).  The patch
+// drops the reset, so a climber seeded before a PDLP solve still reads back,
+// and still runs, after it.
+TEST_CASE("gpu_fj: a cuPDLP solve leaves other device allocations alive (#299)", "[gpu]") {
+    Highs highs;
+    gpu_test::read(highs, "flugpl.mps");
+    const Setup s(highs.getLp(), highs.getOptions().log_options);
+    const gpu_fj::GridHostModel host(s.problem);
+    const gpu_fj::GridModelData d = host.data();
+    const GridClimber::Options options = never_finishing();
+    const auto model = build_model(d, options);
+    std::string error;
+    auto climber = GridClimber::create(*model, options, error);
+    INFO(error);
+    REQUIRE(climber != nullptr);
+    const std::vector<double> start = gpu_test::bound_start(d);
+    REQUIRE(climber->seed(0, start, 0, false, error));
+    REQUIRE(climber->run(100, error));
+    REQUIRE(steps_of(*climber, 0) > 0);
+    GridClimber::State before;
+    REQUIRE(climber->read_state(0, before, error));
+
+    Highs pdlp;
+    pdlp.setOptionValue("output_flag", false);
+    pdlp.setOptionValue("solver", "pdlp");
+    pdlp.setOptionValue("solve_relaxation", true);
+    pdlp.setOptionValue("presolve", "off");
+    REQUIRE(pdlp.passModel(highs.getLp()) == HighsStatus::kOk);
+    REQUIRE(pdlp.run() == HighsStatus::kOk);
+    REQUIRE(pdlp.getInfo().pdlp_iteration_count > 0);
+
+    GridClimber::State after;
+    REQUIRE(climber->read_state(0, after, error));
+    require_same(after, before);
+    REQUIRE(climber->seed(0, start, 0, false, error));
+    REQUIRE(climber->run(100, error));
+    REQUIRE(climber->read_state(0, after, error));
+    require_same(after, before);
+}
+
 // With the tabu, a selected move never reverses a column's move within
 // that move's tenure, and an escape never reverses the step before's move:
 // read off the device's own state, step by step, on a climber that never
@@ -1081,7 +1123,7 @@ TEST_CASE("gpu_fj: a grid climber finds a feasible point on presolved bundled MI
         INFO(error);
         REQUIRE(climber != nullptr);
         REQUIRE(climber->seed(0, gpu_test::bound_start(d), 0, false, error));
-        // SCIP's 128 x nnz, as the old climber's test.
+        // SCIP's 128 x nnz (`test_core.cpp`).
         const std::uint64_t cap = 128 * static_cast<std::uint64_t>(d.nnz);
         GridClimber::Stats stats;
         do {

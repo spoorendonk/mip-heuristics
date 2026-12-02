@@ -9,6 +9,7 @@
 #include "highs_context.h"
 #include "incumbent_sink.h"
 #include "io/HighsIO.h"
+#include "long_lived_owner.h"
 #include "lp_data/HighsLp.h"
 #include "lp_data/HighsSolution.h"
 #include "mip/HighsMipSolver.h"
@@ -244,8 +245,7 @@ struct EarlyFj::Run {
 EarlyFj::EarlyFj(HighsMipSolver& mipsolver) : mipsolver_(mipsolver) {
     const HighsOptions& options = *mipsolver.options_mip_;
     // The GPU FJ race's CUDA context, created while presolve runs (#289).
-    gpu_race_ = !mipsolver.submip && options.mip_heuristic_fj_gpu &&
-                options.mip_heuristic_fj_effort > 0.0 && options.mip_heuristic_run_feasibility_jump;
+    gpu_race_ = !mipsolver.submip && heuristics::long_lived_gpu_requested(options);
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
     if (gpu_race_) {
         fj::warm_gpu();

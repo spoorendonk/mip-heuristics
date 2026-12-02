@@ -320,14 +320,15 @@ def test_the_fj_taken_away_warning_is_detected():
     assert "no heuristic will run" in find_ignored_config_warning(output)
 
 
-def test_the_gpu_fj_on_a_cpu_binary_warning_is_detected():
-    """mip_heuristic_fj_gpu=true on a binary with no GPU FJ runs CPU FJ only.
+def test_the_ignored_gpu_fj_warning_is_detected():
+    """mip_heuristic_fj_gpu=true where no GPU race can run runs CPU FJ only.
 
     Verbatim text from src/mode_dispatch.cpp's run_presolve (#265).
     """
     output = (
         "Running HiGHS 1.16.0\n"
-        "WARNING: mip_heuristic_fj_gpu=true needs a MIP_HEURISTICS_CUDA build; "
+        "WARNING: mip_heuristic_fj_gpu=true needs a MIP_HEURISTICS_CUDA build and "
+        "mip_heuristic_long_lived=true, not presolve-only; "
         "FeasibilityJump runs on the CPU only.\n"
         "  Status            Optimal\n"
     )

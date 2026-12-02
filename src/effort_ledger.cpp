@@ -17,8 +17,7 @@ double EffortLedger::now_s() const {
 void EffortLedger::charge_presolve(const char* name, const DispatchOutcome& outcome, bool found,
                                    double t0_s, double t1_s, uint64_t dispatch) {
     book(name, "presolve", outcome.effort, found, presolved_nnz(), t0_s, t1_s,
-         outcome.abandoned_setup, stop_reason_name(outcome.stopped_by), outcome.gpu_steps,
-         dispatch);
+         outcome.abandoned_setup, stop_reason_name(outcome.stopped_by), std::nullopt, dispatch);
 }
 
 void EffortLedger::charge_early(const char* name, size_t effort, bool found, size_t nnz,
@@ -136,9 +135,8 @@ void EffortLedger::book(const char* name, const char* phase, size_t effort, bool
     // `early_fj` has no reason to give and its line ends at
     // `abandoned_setup`; see `charge_early`.
     //
-    // `gpu_steps` (#305) comes last, on FJ's line only when its GPU race
-    // ran.  `0` is a race that ended before any climber stepped, which
-    // `found` and `effort` cannot show: the CPU workers fill both.
+    // `gpu_steps` (#305) comes next, on the long-lived GPU race's line only
+    // (#340): the climbers' steps.
     //
     // `dispatch` (#356) is last on a chain entry's and a long-lived slot's
     // line: the sink's `[HeurSol]` dispatch id, which binds its offers to

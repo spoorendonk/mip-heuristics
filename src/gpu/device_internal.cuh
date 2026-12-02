@@ -1,11 +1,7 @@
 #pragma once
 
 // What the GPU feasibility jump's `.cu` files share and no host file sees:
-// CUDA error reporting, an owning device buffer, and `DeviceModel`'s device
-// arrays.
-
-#include "device_model.h"
-#include "gpu_fj_model.h"
+// CUDA error reporting and an owning device buffer.
 
 #include <atomic>
 #include <cstddef>
@@ -93,56 +89,6 @@ public:
 
 private:
     T* ptr_ = nullptr;
-};
-
-// The model's device arrays, as raw pointers a kernel takes by value.
-struct DeviceModelView {
-    double equality_tol;
-    double violation_tol;
-    std::int32_t ncol;
-    std::int32_t nrow;
-    std::int32_t ncon;
-    const std::int32_t* row_start;
-    const std::int32_t* row_index;
-    const double* row_value;
-    const std::int32_t* col_start;
-    const std::int32_t* col_row;
-    const double* col_value;
-    const double* col_lower;
-    const double* col_upper;
-    const double* col_cost;
-    const std::uint8_t* col_is_int;
-    const std::int32_t* con_row;
-    const double* con_rhs;
-    const ConSense* con_sense;
-    const std::int32_t* row_con_start;
-    // Column `j`'s jump-value breakpoints go in a climber's scratch at
-    // `break_start[j] .. break_start[j + 1]`: two per constraint the column
-    // is in, plus its two bounds.  `ncol + 1` starts.
-    const std::int64_t* break_start;
-    // The related-variable table (#277), or null `rel_start` without one.
-    // Column `v`'s related columns are `rel_col[rel_start[v] ..
-    // rel_start[v + 1])`, in the order a move of `v` first meets them in
-    // its constraints' cells (`collect`'s).  Related entry `r`'s cells are
-    // `rel_cell[r] .. rel_cell[r + 1]`, in its column's order, each the
-    // constraint's place `cell_k` in `v`'s constraint list (as `move`
-    // builds it) and the cell's CSC position `cell_p`.
-    const std::int32_t* rel_start;
-    const std::int32_t* rel_col;
-    const std::int32_t* rel_cell;
-    const std::int32_t* cell_k;
-    const std::int32_t* cell_p;
-};
-
-struct DeviceModel::Impl {
-    DeviceModelView view{};
-    DeviceBuffer<std::int32_t> row_start, row_index, col_start, col_row, con_row, row_con_start;
-    DeviceBuffer<std::int32_t> rel_start, rel_col, rel_cell, cell_k, cell_p;
-    DeviceBuffer<double> row_value, col_value, col_lower, col_upper, col_cost, con_rhs;
-    DeviceBuffer<std::uint8_t> col_is_int;
-    DeviceBuffer<ConSense> con_sense;
-    DeviceBuffer<std::int64_t> break_start;
-    std::int64_t num_breaks = 0;
 };
 
 }  // namespace gpu_fj

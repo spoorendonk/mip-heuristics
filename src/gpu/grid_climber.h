@@ -6,7 +6,7 @@
 // copied).  This header is the climber's interface with the race that
 // drives it (#311, #340).  The design note on #315 has the step's kernels,
 // the device memory formula, the effort unit and the threshold the climber
-// is measured against.  Like `climber.h` it names no CUDA type, and every
+// is measured against.  It names no CUDA type, and every
 // call that takes an `error` reports a CUDA failure through it and returns
 // false (or null); the others make no CUDA call that can fail
 // (`request_stop` writes mapped host memory, `set_target_objective` a host
@@ -27,8 +27,7 @@
 // same steps blocking, for tests.  A climber finishes at its first
 // feasible point (feasibility mode) or past `minima_for_exit` minima; `read_best` and `stats`
 // read the result, `read_state` the state, for tests, and the weights
-// export and import.  No run reaches it yet: `mip_heuristic_fj_gpu_grid`
-// is registered but read by nothing.
+// export and import.
 //
 // What the race provides (#311, #340):
 //   - **The fit, decided first.**  `device_bytes` before the model's upload,

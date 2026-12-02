@@ -145,10 +145,7 @@ private:
 //
 // Submission is immediate rather than batched: `on_accept` runs as soon as
 // the pool takes a solution, so a HiGHS incumbent timestamp reflects find
-// time rather than end-of-dispatch flush time.  The one exception is the
-// first-dispatch GPU race's finds (`SolutionSink::offer_held`, #409): their
-// `on_accept`, `trySolution` and `[HeurSol]` stamp come at the release, on a
-// CPU worker after an attempt or on the dispatching thread after the join.
+// time rather than end-of-dispatch flush time.
 class IncumbentSink final : public HighsSink {
 public:
     IncumbentSink(HighsMipSolver& mipsolver, int source);

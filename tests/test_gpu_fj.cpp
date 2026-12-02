@@ -1,9 +1,9 @@
-// The GPU feasibility jump's model (#261) and its climbers' initial state
-// (#262).  The host half runs in every tree: `HostModel` must hand the
-// device the constraints and bounds `FjWorker` hands upstream FJ.  The
-// `[gpu]` cases, compiled only in a `MIP_HEURISTICS_CUDA` tree, compare a
-// climber's state after `init` with upstream FJ's, recomputed on the host;
-// they fail, never skip, on a machine with no usable device.
+// The GPU feasibility jump's host model, device model and race (#261, #318,
+// #340); the grid climber's own cases are `test_gpu_grid.cpp`'s.  The host
+// half runs in every tree: `GridHostModel` must hand the device the columns
+// `FjWorker` hands upstream FJ.  The `[gpu]` cases, compiled only in a
+// `MIP_HEURISTICS_CUDA` tree, fail, never skip, on a machine with no usable
+// device.
 
 #include "core_test_support.h"
 #include "gpu/grid_climber.h"
@@ -13,18 +13,12 @@
 #include "test_paths.h"
 
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
-#include "fj_personas.h"
 #include "fj_race.h"
 #include "fj_worker.h"
-#include "gpu/climber.h"
-#include "gpu/device_model.h"
 #include "gpu/grid_model.h"
-#include "parallel/HighsParallel.h"
-#include "parallel/HighsTaskExecutor.h"
 
 #include <algorithm>
 #include <atomic>
-#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -32,7 +26,6 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <span>
 #include <string>
 #include <thread>
 #endif
@@ -49,62 +42,6 @@
 using namespace core_test;
 using gpu_test::kInstances;
 using gpu_test::read;
-
-TEST_CASE("gpu_fj: the host model expands rows as FjWorker does", "[gpu_fj]") {
-    for (const char* instance : kInstances) {
-        INFO(instance);
-        Highs highs;
-        read(highs, instance);
-        const Setup s(highs.getLp(), highs.getOptions().log_options);
-        const ProblemView& p = s.problem;
-        const gpu_fj::HostModel host(p);
-        const gpu_fj::GpuFjModel m = host.pod();
-        REQUIRE(host.legal_bounds());
-        REQUIRE(m.ncol == p.ncol);
-        REQUIRE(m.nrow == p.nrow);
-        REQUIRE(std::cmp_equal(m.nnz, p.nnz));
-
-        // Every finite bound of a nonempty row is one constraint, `>=`
-        // before `<=`, in row order.
-        REQUIRE(m.equality_tol == p.epsilon);
-        REQUIRE(m.violation_tol == p.feastol);
-        std::int32_t con = 0;
-        for (HighsInt row = 0; row < p.nrow; ++row) {
-            REQUIRE(m.row_con_start[row] == con);
-            const bool empty = (*p.ar_start)[row + 1] == (*p.ar_start)[row];
-            const double lower = empty ? -kHighsInf : (*p.row_lower)[row];
-            const double upper = empty ? kHighsInf : (*p.row_upper)[row];
-            if (std::isfinite(lower)) {
-                REQUIRE(con < m.ncon);
-                REQUIRE(m.con_row[con] == row);
-                REQUIRE(m.con_sense[con] == gpu_fj::ConSense::kGte);
-                REQUIRE(m.con_rhs[con] == lower);
-                ++con;
-            }
-            if (std::isfinite(upper)) {
-                REQUIRE(con < m.ncon);
-                REQUIRE(m.con_row[con] == row);
-                REQUIRE(m.con_sense[con] == gpu_fj::ConSense::kLte);
-                REQUIRE(m.con_rhs[con] == upper);
-                ++con;
-            }
-        }
-        REQUIRE(con == m.ncon);
-        REQUIRE(m.row_con_start[p.nrow] == con);
-
-        for (HighsInt col = 0; col < p.ncol; ++col) {
-            const bool is_int = (*p.integrality)[col] != HighsVarType::kContinuous;
-            REQUIRE(m.col_is_int[col] == (is_int ? 1 : 0));
-            if (is_int) {
-                REQUIRE(m.col_lower[col] == std::ceil((*p.col_lower)[col] - p.feastol));
-                REQUIRE(m.col_upper[col] == std::floor((*p.col_upper)[col] + p.feastol));
-            } else {
-                REQUIRE(m.col_lower[col] == (*p.col_lower)[col]);
-                REQUIRE(m.col_upper[col] == (*p.col_upper)[col]);
-            }
-        }
-    }
-}
 
 TEST_CASE("gpu_fj: an empty integer domain is not legal for FJ", "[gpu_fj]") {
     Highs highs;
@@ -124,61 +61,8 @@ TEST_CASE("gpu_fj: an empty integer domain is not legal for FJ", "[gpu_fj]") {
     upper[col] = 0.8;
     p.col_lower = &lower;
     p.col_upper = &upper;
-    const gpu_fj::HostModel host(p);
+    const gpu_fj::GridHostModel host(p);
     REQUIRE_FALSE(host.legal_bounds());
-}
-
-namespace {
-
-// A one-column-per-entry model: `cols` columns with the given bounds,
-// costs and integrality, and `rows` given column-wise as one coefficient
-// per (row, column) pair, `0` for none.
-HighsLp tiny_lp(const std::vector<double>& col_lower, const std::vector<double>& col_upper,
-                const std::vector<double>& cost, const std::vector<double>& row_lower,
-                const std::vector<double>& row_upper,
-                const std::vector<std::vector<double>>& coeff_by_col, bool integer) {
-    HighsLp lp;
-    lp.num_col_ = static_cast<HighsInt>(col_lower.size());
-    lp.num_row_ = static_cast<HighsInt>(row_lower.size());
-    lp.col_lower_ = col_lower;
-    lp.col_upper_ = col_upper;
-    lp.col_cost_ = cost;
-    lp.row_lower_ = row_lower;
-    lp.row_upper_ = row_upper;
-    lp.a_matrix_.format_ = MatrixFormat::kColwise;
-    lp.a_matrix_.num_col_ = lp.num_col_;
-    lp.a_matrix_.num_row_ = lp.num_row_;
-    lp.a_matrix_.start_.assign(1, 0);
-    for (const std::vector<double>& col : coeff_by_col) {
-        for (size_t row = 0; row < col.size(); ++row) {
-            if (col[row] != 0.0) {
-                lp.a_matrix_.index_.push_back(static_cast<HighsInt>(row));
-                lp.a_matrix_.value_.push_back(col[row]);
-            }
-        }
-        lp.a_matrix_.start_.push_back(static_cast<HighsInt>(lp.a_matrix_.index_.size()));
-    }
-    lp.integrality_.assign(col_lower.size(),
-                           integer ? HighsVarType::kInteger : HighsVarType::kContinuous);
-    return lp;
-}
-
-}  // namespace
-
-TEST_CASE("gpu_fj: an empty row gives no constraint, as upstream stores none", "[gpu_fj]") {
-    Highs highs;
-    highs.setOptionValue("output_flag", false);
-    // Row 0 holds x; row 1 is empty, ranged (`make_problem` refuses an
-    // empty row its zero activity violates).
-    const HighsLp lp = tiny_lp({0.0}, {10.0}, {1.0}, {1.0, -1.0}, {5.0, 2.0}, {{1.0, 0.0}}, true);
-    const Setup s(lp, highs.getOptions().log_options);
-    const gpu_fj::HostModel host(s.problem);
-    const gpu_fj::GpuFjModel m = host.pod();
-    REQUIRE(m.ncon == 2);
-    REQUIRE(m.con_row[0] == 0);
-    REQUIRE(m.con_row[1] == 0);
-    REQUIRE(m.row_con_start[1] == 2);
-    REQUIRE(m.row_con_start[2] == 2);
 }
 
 // #317: the grid climber's fit is the design note's formula on #315, the
@@ -202,240 +86,62 @@ TEST_CASE("gpu_fj: the grid climber's device bytes are the model plus each climb
 }
 
 // #389: the grid model keeps every row as one `[lo, hi]` constraint and
-// takes the columns as FJ does; its binary columns are the integer ones on
-// `[0, 1]`, listed apart from the rest.
+// takes the columns as `FjWorker` hands them to upstream FJ; its binary
+// columns are the integer ones on `[0, 1]`, listed apart from the rest.
 TEST_CASE("gpu_fj: the grid host model keeps rows whole and lists binaries", "[gpu_fj]") {
+    size_t negative = 0;
+    size_t general_int = 0;
     for (const char* instance : kInstances) {
         INFO(instance);
         Highs highs;
         read(highs, instance);
         const Setup s(highs.getLp(), highs.getOptions().log_options);
-        const gpu_fj::GridHostModel grid(s.problem);
-        const gpu_fj::HostModel fj(s.problem);
-        REQUIRE(grid.legal_bounds() == fj.legal_bounds());
-        const gpu_fj::GridModelData d = grid.data();
-        const gpu_fj::GpuFjModel m = fj.pod();
-        REQUIRE(d.ncol == s.problem.ncol);
-        REQUIRE(d.nrow == s.problem.nrow);
-        REQUIRE(std::cmp_equal(d.nnz, s.problem.nnz));
-        REQUIRE(d.row_lower == s.problem.row_lower->data());
-        REQUIRE(d.row_upper == s.problem.row_upper->data());
-        REQUIRE(d.row_start == m.row_start);
-        REQUIRE(d.col_start == m.col_start);
+        const ProblemView& p = s.problem;
+        const gpu_fj::GridHostModel host(p);
+        REQUIRE(host.legal_bounds());
+        const gpu_fj::GridModelData d = host.data();
+        REQUIRE(d.ncol == p.ncol);
+        REQUIRE(d.nrow == p.nrow);
+        REQUIRE(std::cmp_equal(d.nnz, p.nnz));
+        REQUIRE(d.equality_tol == p.epsilon);
+        REQUIRE(d.violation_tol == p.feastol);
+        REQUIRE(d.row_lower == p.row_lower->data());
+        REQUIRE(d.row_upper == p.row_upper->data());
+        REQUIRE(d.row_start == p.ar_start->data());
+        REQUIRE(d.col_start == p.csc->col_start.data());
         std::vector<std::int32_t> bin;
         std::vector<std::int32_t> nonbin;
         for (std::int32_t j = 0; j < d.ncol; ++j) {
-            REQUIRE(d.col_lower[j] == m.col_lower[j]);
-            REQUIRE(d.col_upper[j] == m.col_upper[j]);
-            REQUIRE(d.col_is_int[j] == m.col_is_int[j]);
-            const bool binary =
-                m.col_is_int[j] != 0 && m.col_lower[j] == 0.0 && m.col_upper[j] == 1.0;
+            const bool is_int = (*p.integrality)[j] != HighsVarType::kContinuous;
+            double lower = (*p.col_lower)[j];
+            double upper = (*p.col_upper)[j];
+            if (is_int) {
+                lower = std::ceil(lower - p.feastol);
+                upper = std::floor(upper + p.feastol);
+            }
+            REQUIRE(d.col_is_int[j] == (is_int ? 1 : 0));
+            REQUIRE(d.col_lower[j] == lower);
+            REQUIRE(d.col_upper[j] == upper);
+            const bool binary = is_int && lower == 0.0 && upper == 1.0;
             REQUIRE((d.col_is_bin[j] != 0) == binary);
             (binary ? bin : nonbin).push_back(j);
+            general_int += is_int && !binary ? 1 : 0;
         }
         REQUIRE(std::cmp_equal(d.nbin, bin.size()));
         REQUIRE(std::vector<std::int32_t>(d.bin_cols, d.bin_cols + d.nbin) == bin);
         REQUIRE(std::vector<std::int32_t>(d.nonbin_cols, d.nonbin_cols + (d.ncol - d.nbin)) ==
                 nonbin);
+        for (std::int64_t k = 0; k < d.nnz; ++k) {
+            negative += d.row_value[k] < 0.0 ? 1 : 0;
+        }
     }
+    // What `kInstances` promises.
+    REQUIRE(negative > 0);
+    REQUIRE(general_int > 0);
 }
 
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
-namespace {
-
-// Upstream FJ's state after `FeasibilityJumpSolver::init`, recomputed on
-// the host from the model as `FjWorker` hands it to upstream: each
-// constraint's cells from the row-wise matrix, a column's cells in
-// constraint order, then `resetIncumbent`, `JumpMove::updateValue` and
-// `resetMoves` transliterated from v1.16.0's `feasibilityjump.hh`.
-class Oracle {
-public:
-    Oracle(const gpu_fj::GpuFjModel& m, std::span<const double> start)
-        : m_(m), cells_(static_cast<size_t>(m.ncol)), x_(start.begin(), start.end()) {
-        const auto ncon = static_cast<size_t>(m.ncon);
-        state_.lhs.assign(ncon, 0.0);
-        state_.weight.assign(ncon, 1.0);
-        state_.violated_pos.assign(ncon, -1);
-        for (std::int32_t c = 0; c < m.ncon; ++c) {
-            const std::int32_t row = m.con_row[c];
-            double lhs = 0.0;
-            for (std::int32_t k = m.row_start[row]; k < m.row_start[row + 1]; ++k) {
-                cells_[m.row_index[k]].push_back({c, m.row_value[k]});
-                lhs += m.row_value[k] * x_[m.row_index[k]];
-            }
-            state_.lhs[c] = lhs;
-            if (con_score(c, lhs) < -m.violation_tol) {
-                state_.violated_pos[c] = static_cast<std::int32_t>(state_.violated.size());
-                state_.violated.push_back(c);
-            }
-        }
-        state_.x = x_;
-        reset_moves(0.0);
-    }
-
-    // `init`'s `resetMoves` loop under objective weight `w`.
-    void reset_moves(double w) {
-        const auto ncol = static_cast<size_t>(m_.ncol);
-        state_.objective_weight = w;
-        state_.jump.assign(ncol, 0.0);
-        state_.score.assign(ncol, 0.0);
-        state_.good.clear();
-        state_.good_pos.assign(ncol, -1);
-        for (std::int32_t j = 0; j < m_.ncol; ++j) {
-            const double value = update_value(j);
-            double score = 0.0;
-            score -= w * m_.col_cost[j] * (value - x_[j]);
-            for (const Cell& cell : cells_[j]) {
-                const double lhs = state_.lhs[cell.con];
-                const double candidate = lhs + (cell.coeff * (value - x_[j]));
-                score += state_.weight[cell.con] *
-                         (con_score(cell.con, candidate) - con_score(cell.con, lhs));
-            }
-            state_.jump[j] = value;
-            state_.score[j] = score;
-            if (score > 0.0) {
-                state_.good_pos[j] = static_cast<std::int32_t>(state_.good.size());
-                state_.good.push_back(j);
-            }
-        }
-    }
-
-    [[nodiscard]] const gpu_fj::Climber::State& state() const { return state_; }
-
-private:
-    struct Cell {
-        std::int32_t con;
-        double coeff;
-    };
-
-    [[nodiscard]] double con_score(std::int32_t c, double lhs) const {
-        const double rhs = m_.con_rhs[c];
-        return m_.con_sense[c] == gpu_fj::ConSense::kLte ? -(std::max(0., lhs - rhs))
-                                                         : -(std::max(0., rhs - lhs));
-    }
-
-    static bool eq(double a, double b, double tol) { return std::fabs(a - b) < tol; }
-
-    [[nodiscard]] double update_value(std::int32_t j) {
-        const double tol = m_.equality_tol;
-        const double incumbent = x_[j];
-        const double lower = m_.col_lower[j];
-        const double upper = m_.col_upper[j];
-        double current_value = lower;
-        double current_slope = 0.0;
-        buffer_.clear();
-        for (const Cell& cell : cells_[j]) {
-            const bool lte = m_.con_sense[cell.con] == gpu_fj::ConSense::kLte;
-            const double rhs = m_.con_rhs[cell.con];
-            const std::pair<double, double> bound =
-                lte ? std::pair{-kHighsInf, rhs} : std::pair{rhs, kHighsInf};
-            const double residual = state_.lhs[cell.con] - (cell.coeff * incumbent);
-            std::pair<double, double> range = {(1.0 / cell.coeff) * (bound.first - residual),
-                                               (1.0 / cell.coeff) * (bound.second - residual)};
-            if (cell.coeff < 0.0) {
-                std::swap(range.first, range.second);
-            }
-            if (m_.col_is_int[j] != 0) {
-                range = {std::ceil(range.first - tol), std::floor(range.second + tol)};
-            }
-            const double w = state_.weight[cell.con];
-            if (range.first > current_value) {
-                current_slope -= w;
-                if (range.first < upper) {
-                    buffer_.emplace_back(range.first, w);
-                }
-            }
-            if (range.second <= current_value) {
-                current_slope += w;
-            } else if (range.second < upper) {
-                buffer_.emplace_back(range.second, w);
-            }
-        }
-        if (std::isfinite(lower)) {
-            buffer_.emplace_back(lower, 0);
-        }
-        if (std::isfinite(upper)) {
-            buffer_.emplace_back(upper, 0);
-        }
-        std::ranges::sort(buffer_);
-        double current_score = 0.0;
-        current_value = buffer_.empty() ? incumbent : buffer_[0].first;
-        double best_score = current_score;
-        double best_value = current_value;
-        for (const auto& [value, weight] : buffer_) {
-            current_score += (value - current_value) * current_slope;
-            current_slope += weight;
-            current_value = value;
-            if (eq(best_value, incumbent, tol) ||
-                (!eq(current_value, incumbent, tol) && current_score < best_score)) {
-                best_score = current_score;
-                best_value = current_value;
-            }
-            if (!eq(best_value, incumbent, tol) && current_slope >= 0.) {
-                break;
-            }
-        }
-        return best_value;
-    }
-
-    const gpu_fj::GpuFjModel& m_;
-    std::vector<std::vector<Cell>> cells_;
-    std::vector<double> x_;
-    std::vector<std::pair<double, double>> buffer_;
-    gpu_fj::Climber::State state_;
-};
-
-// Relative tolerance 1e-9; `bitwise` counts the values whose bits differ,
-// a zero of the other sign included.
-void require_close(const std::vector<double>& got, const std::vector<double>& want,
-                   size_t& bitwise) {
-    REQUIRE(got.size() == want.size());
-    for (size_t i = 0; i < got.size(); ++i) {
-        INFO("index " << i << ": " << got[i] << " vs " << want[i]);
-        REQUIRE(std::fabs(got[i] - want[i]) <=
-                1e-9 * std::max(std::fabs(got[i]), std::fabs(want[i])));
-        bitwise +=
-            std::bit_cast<std::uint64_t>(got[i]) == std::bit_cast<std::uint64_t>(want[i]) ? 0 : 1;
-    }
-}
-
-void require_state(const gpu_fj::Climber::State& got, const gpu_fj::Climber::State& want,
-                   size_t& bitwise) {
-    REQUIRE(got.x == want.x);
-    REQUIRE(got.weight == want.weight);
-    REQUIRE(got.objective_weight == want.objective_weight);
-    require_close(got.lhs, want.lhs, bitwise);
-    REQUIRE(got.violated == want.violated);
-    REQUIRE(got.violated_pos == want.violated_pos);
-    require_close(got.jump, want.jump, bitwise);
-    require_close(got.score, want.score, bitwise);
-    REQUIRE(got.good == want.good);
-    REQUIRE(got.good_pos == want.good_pos);
-}
-
 using gpu_test::bound_start;
-using gpu_test::interior_start;
-
-// A climber's state after `init(start)` and, if `objective_weight` is
-// set, `reset_moves(objective_weight)`.
-gpu_fj::Climber::State device_state(const gpu_fj::GpuFjModel& m, std::span<const double> start,
-                                    double objective_weight = 0.0) {
-    std::string error;
-    auto device = gpu_fj::DeviceModel::upload(m, error);
-    INFO(error);
-    REQUIRE(device != nullptr);
-    auto climber = gpu_fj::Climber::create(*device, 1, error);
-    REQUIRE(climber != nullptr);
-    REQUIRE(climber->init(0, start, 0, error));
-    if (objective_weight != 0.0) {
-        REQUIRE(climber->reset_moves(0, objective_weight, error));
-    }
-    gpu_fj::Climber::State state;
-    REQUIRE(climber->read(0, state, error));
-    return state;
-}
-
-}  // namespace
 
 // #409: setting the device flags on a context already live in the process
 // succeeds (the runtime overwrites them), so a second `create_context`
@@ -446,84 +152,6 @@ TEST_CASE("gpu_fj: create_context succeeds on a context that is already live", "
     REQUIRE(error.empty());
     REQUIRE(gpu_fj::create_context(error));
     REQUIRE(error.empty());
-    REQUIRE(gpu_fj::default_climbers(error) > 0);
-    REQUIRE(error.empty());
-}
-
-TEST_CASE("gpu_fj: a climber's init state is upstream FJ's", "[gpu]") {
-    std::string error;
-    const double init = gpu_fj::init_context_seconds(error);
-    INFO(error);
-    REQUIRE(init >= 0.0);
-    WARN("CUDA context init: " << init << " s");
-
-    size_t negative = 0;
-    size_t general_int = 0;
-    size_t compared = 0;
-    size_t bitwise = 0;
-    for (const char* instance : kInstances) {
-        INFO(instance);
-        Highs highs;
-        read(highs, instance);
-        const Setup s(highs.getLp(), highs.getOptions().log_options);
-        const gpu_fj::HostModel host(s.problem);
-        const gpu_fj::GpuFjModel m = host.pod();
-        for (std::int64_t k = 0; k < m.nnz; ++k) {
-            negative += m.row_value[k] < 0.0 ? 1 : 0;
-        }
-        for (std::int32_t j = 0; j < m.ncol; ++j) {
-            general_int +=
-                m.col_is_int[j] != 0 && (m.col_lower[j] != 0.0 || m.col_upper[j] != 1.0) ? 1 : 0;
-        }
-        for (const std::vector<double>& start : {bound_start(m), interior_start(m)}) {
-            Oracle oracle(m, start);
-            require_state(device_state(m, start), oracle.state(), bitwise);
-            // The objective term, which `init`'s zero weight leaves out.
-            oracle.reset_moves(0.5);
-            require_state(device_state(m, start, 0.5), oracle.state(), bitwise);
-            compared += 2 * (static_cast<size_t>(m.ncon) + (2 * static_cast<size_t>(m.ncol)));
-        }
-    }
-    REQUIRE(negative > 0);
-    REQUIRE(general_int > 0);
-    WARN(bitwise << " of " << compared << " values differ from upstream's bitwise");
-}
-
-TEST_CASE("gpu_fj: a negative coefficient's valid range is swapped", "[gpu]") {
-    Highs highs;
-    highs.setOptionValue("output_flag", false);
-    // -x <= -2.5, x integer in [0, 10], from x = 0: the valid range is
-    // [2.5, inf], rounded to [3, inf], so the jump is to 3, the least move
-    // that satisfies the row.  Unswapped, it would come out as [inf, 2.5],
-    // whose finite end rounds down to 2: the rhs is fractional so that the
-    // two differ.
-    const HighsLp lp = tiny_lp({0.0}, {10.0}, {0.0}, {-kHighsInf}, {-2.5}, {{-1.0}}, true);
-    const Setup s(lp, highs.getOptions().log_options);
-    const gpu_fj::HostModel host(s.problem);
-    const std::vector<double> start = {0.0};
-    const gpu_fj::Climber::State state = device_state(host.pod(), start);
-    REQUIRE(state.violated == std::vector<std::int32_t>{0});
-    REQUIRE(state.jump == std::vector<double>{3.0});
-    // The violation of 2.5 is removed at weight 1.
-    REQUIRE(state.score == std::vector<double>{2.5});
-    REQUIRE(state.good == std::vector<std::int32_t>{0});
-}
-
-TEST_CASE("gpu_fj: the objective term is subtracted from a move's score", "[gpu]") {
-    Highs highs;
-    highs.setOptionValue("output_flag", false);
-    // Two unconstrained integers in [0, 10] at 5, minimising +x0 - x1: each
-    // jumps to its lower bound, so x0's move improves the objective by 5
-    // and x1's worsens it by 5.  At objective weight 1 the scores are +5
-    // and -5; an added term (HiGHS before v1.16.0) would give -5 and +5.
-    const HighsLp lp = tiny_lp({0.0, 0.0}, {10.0, 10.0}, {1.0, -1.0}, {}, {}, {{}, {}}, true);
-    const Setup s(lp, highs.getOptions().log_options);
-    const gpu_fj::HostModel host(s.problem);
-    const std::vector<double> start = {5.0, 5.0};
-    const gpu_fj::Climber::State state = device_state(host.pod(), start, 1.0);
-    REQUIRE(state.jump == std::vector<double>{0.0, 0.0});
-    REQUIRE(state.score == std::vector<double>{5.0, -5.0});
-    REQUIRE(state.good == std::vector<std::int32_t>{0});
 }
 
 namespace {
@@ -534,323 +162,10 @@ void require_ok(bool ok, const std::string& error) {
     REQUIRE(ok);
 }
 
-// A climber on `m`, set up with `init(start, seed)`.  `device` must
-// outlive it.
-std::unique_ptr<gpu_fj::Climber> climber_on(const gpu_fj::DeviceModel& device,
-                                            std::span<const double> start, std::uint64_t seed) {
-    std::string error;
-    auto climber = gpu_fj::Climber::create(device, 1, error);
-    INFO(error);
-    REQUIRE(climber != nullptr);
-    require_ok(climber->init(0, start, seed, error), error);
-    return climber;
-}
-
-std::unique_ptr<gpu_fj::DeviceModel> upload(
-    const gpu_fj::GpuFjModel& m, std::int64_t max_related_cells = gpu_fj::kRelatedMaxCells) {
-    std::string error;
-    auto device = gpu_fj::DeviceModel::upload(m, error, max_related_cells);
-    INFO(error);
-    REQUIRE(device != nullptr);
-    return device;
-}
-
-gpu_fj::Climber::State read_state(const gpu_fj::Climber& climber, std::int32_t k = 0) {
-    std::string error;
-    gpu_fj::Climber::State state;
-    require_ok(climber.read(k, state, error), error);
-    return state;
-}
-
-// Upstream's cells: a constraint's are its row's, a column's one per
-// constraint of each of its rows.
-std::int32_t con_cells(const gpu_fj::GpuFjModel& m, std::int32_t c) {
-    const std::int32_t row = m.con_row[c];
-    return m.row_start[row + 1] - m.row_start[row];
-}
-
-std::int32_t col_cells(const gpu_fj::GpuFjModel& m, std::int32_t j) {
-    std::int32_t n = 0;
-    for (std::int32_t p = m.col_start[j]; p < m.col_start[j + 1]; ++p) {
-        const std::int32_t row = m.col_row[p];
-        n += m.row_con_start[row + 1] - m.row_con_start[row];
-    }
-    return n;
-}
-
-double con_score(const gpu_fj::GpuFjModel& m, std::int32_t c, double lhs) {
-    const double d =
-        m.con_sense[c] == gpu_fj::ConSense::kLte ? lhs - m.con_rhs[c] : m.con_rhs[c] - lhs;
-    return -std::max(0.0, d);
-}
-
-// Close up to rounding that grows with the weights' size.
-void require_near(double got, double want, double scale) {
-    INFO(got << " vs " << want << " at scale " << scale);
-    REQUIRE(std::fabs(got - want) <= 1e-7 * (1.0 + scale + std::fabs(want)));
-}
-
-// A climber's state after any number of steps against a recomputation from
-// its point, weights and (stale) jump values: every LHS, the violated set,
-// every score, and the good set within the scores' positive ones.  Not all
-// of them: upstream's objective-weight bump moves every score and leaves the
-// good set alone, so a positive score joins it only once a move touches it.
-void require_consistent(const gpu_fj::GpuFjModel& m, const gpu_fj::Climber::State& got) {
-    const auto ncon = static_cast<size_t>(m.ncon);
-    double max_weight = 1.0;
-    for (const double w : got.weight) {
-        max_weight = std::max(max_weight, w);
-    }
-    std::vector<double> lhs(ncon, 0.0);
-    for (std::int32_t c = 0; c < m.ncon; ++c) {
-        const std::int32_t row = m.con_row[c];
-        double scale = 0.0;
-        for (std::int32_t p = m.row_start[row]; p < m.row_start[row + 1]; ++p) {
-            lhs[c] += m.row_value[p] * got.x[m.row_index[p]];
-            scale += std::fabs(m.row_value[p] * got.x[m.row_index[p]]);
-        }
-        require_near(got.lhs[c], lhs[c], scale);
-        const bool violated = con_score(m, c, got.lhs[c]) < -m.violation_tol;
-        REQUIRE((got.violated_pos[c] != -1) == violated);
-        if (violated) {
-            REQUIRE(got.violated[got.violated_pos[c]] == c);
-        }
-    }
-    REQUIRE(std::ranges::count_if(got.violated_pos, [](std::int32_t p) { return p != -1; }) ==
-            static_cast<std::ptrdiff_t>(got.violated.size()));
-    for (std::int32_t j = 0; j < m.ncol; ++j) {
-        const double shift = got.jump[j] - got.x[j];
-        double score = -got.objective_weight * m.col_cost[j] * shift;
-        double scale = std::fabs(score);
-        for (std::int32_t p = m.col_start[j]; p < m.col_start[j + 1]; ++p) {
-            const std::int32_t row = m.col_row[p];
-            for (std::int32_t c = m.row_con_start[row]; c < m.row_con_start[row + 1]; ++c) {
-                const double term =
-                    got.weight[c] *
-                    (con_score(m, c, lhs[c] + (m.col_value[p] * shift)) - con_score(m, c, lhs[c]));
-                score += term;
-                scale += std::fabs(term) + (max_weight * std::fabs(lhs[c]));
-            }
-        }
-        INFO("column " << j);
-        require_near(got.score[j], score, scale);
-        if (got.good_pos[j] != -1) {
-            REQUIRE(got.score[j] > 0.0);
-            REQUIRE(got.good[got.good_pos[j]] == j);
-        }
-    }
-    REQUIRE(std::ranges::count_if(got.good_pos, [](std::int32_t p) { return p != -1; }) ==
-            static_cast<std::ptrdiff_t>(got.good.size()));
-}
-
 template <typename T>
 bool same_bytes(const std::vector<T>& a, const std::vector<T>& b) {
     return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0;
 }
-
-}  // namespace
-
-TEST_CASE("gpu_fj: the step loop's chunks end at upstream's callback effort", "[gpu]") {
-    STATIC_REQUIRE(gpu_fj::kCallbackEffort == kFjCallbackEffort);
-}
-
-// Upstream's cuPDLP-C wrapper ended every GPU solve in `cudaDeviceReset()`,
-// which frees every device allocation in the process and destroys the
-// context under any other thread still on the device: concurrent RINS
-// sub-MIPs, each with its own Scylla PDLP, crashed one another (#299).  The
-// patch drops the reset, so a climber uploaded before a PDLP solve still
-// reads back, and still runs, after it.
-TEST_CASE("gpu_fj: a cuPDLP solve leaves other device allocations alive (#299)", "[gpu]") {
-    Highs highs;
-    read(highs, "flugpl.mps");
-    const Setup s(highs.getLp(), highs.getOptions().log_options);
-    const gpu_fj::HostModel host(s.problem);
-    const gpu_fj::GpuFjModel m = host.pod();
-    const std::vector<double> start = bound_start(m);
-    const auto device = upload(m);
-    const auto climber = climber_on(*device, start, 0);
-    const gpu_fj::Climber::State before = read_state(*climber);
-
-    Highs pdlp;
-    pdlp.setOptionValue("output_flag", false);
-    pdlp.setOptionValue("solver", "pdlp");
-    pdlp.setOptionValue("solve_relaxation", true);
-    pdlp.setOptionValue("presolve", "off");
-    REQUIRE(pdlp.passModel(highs.getLp()) == HighsStatus::kOk);
-    REQUIRE(pdlp.run() == HighsStatus::kOk);
-    REQUIRE(pdlp.getInfo().pdlp_iteration_count > 0);
-
-    size_t bitwise = 0;
-    require_state(read_state(*climber), before, bitwise);
-    std::string error;
-    require_ok(climber->init(0, start, 0, error), error);
-    require_state(read_state(*climber), before, bitwise);
-    REQUIRE(bitwise == 0);
-}
-
-TEST_CASE("gpu_fj: a climber finds a feasible point on presolved bundled MIPs", "[gpu]") {
-    // The instances `fj::run_until_stopped` must solve at SCIP's patience,
-    // from FJ's own start, one climber with no restart.
-    for (const char* instance : {"egout.mps", "bell5.mps", "lseu.mps", "gt2.mps"}) {
-        INFO(instance);
-        Highs highs;
-        read(highs, instance);
-        REQUIRE(highs.presolve() == HighsStatus::kOk);
-        const HighsLp lp = highs.getPresolvedLp();
-        const Setup s(lp, highs.getOptions().log_options);
-        const gpu_fj::HostModel host(s.problem);
-        const gpu_fj::GpuFjModel m = host.pod();
-        const auto device = upload(m);
-        const auto climber = climber_on(*device, bound_start(m), 0);
-        // SCIP's 128 x nnz (`test_core.cpp`).
-        const std::uint64_t cap = 128 * static_cast<std::uint64_t>(m.nnz);
-        std::string error;
-        gpu_fj::Climber::Chunk chunk;
-        do {
-            require_ok(climber->run(~std::uint64_t{0}, {&chunk, 1}, error), error);
-        } while (!chunk.improved && !chunk.finished && chunk.total_effort < cap);
-        REQUIRE(chunk.improved);
-        std::vector<double> best;
-        require_ok(climber->read_best(0, best, error), error);
-        REQUIRE(is_feasible(lp, best));
-        double objective = 0.0;
-        for (std::int32_t j = 0; j < m.ncol; ++j) {
-            objective += m.col_cost[j] * best[j];
-        }
-        // `incumbentObjective` is kept incrementally, so up to rounding.
-        REQUIRE(std::fabs(objective - chunk.objective) <= 1e-9 * (1.0 + std::fabs(objective)));
-    }
-}
-
-TEST_CASE("gpu_fj: after its chunks a climber's state matches a recomputation, per seed", "[gpu]") {
-    constexpr int kChunks = 4;
-    for (const char* instance : kInstances) {
-        INFO(instance);
-        Highs highs;
-        read(highs, instance);
-        const Setup s(highs.getLp(), highs.getOptions().log_options);
-        const gpu_fj::HostModel host(s.problem);
-        const gpu_fj::GpuFjModel m = host.pod();
-        const auto device = upload(m);
-        const std::vector<double> start = interior_start(m);
-        const auto first = climber_on(*device, start, 7);
-        const auto second = climber_on(*device, start, 7);
-        std::string error;
-        // Upstream's `effortAtLastCallback` starts at 0, before `init`'s effort.
-        std::uint64_t last_effort = 0;
-        for (int k = 0; k < kChunks; ++k) {
-            gpu_fj::Climber::Chunk a;
-            gpu_fj::Climber::Chunk b;
-            require_ok(first->run(~std::uint64_t{0}, {&a, 1}, error), error);
-            require_ok(second->run(~std::uint64_t{0}, {&b, 1}, error), error);
-            REQUIRE(a.total_effort == b.total_effort);
-            REQUIRE(a.improved == b.improved);
-            // A chunk with no new best ends at the first step past one
-            // callback period.
-            if (!a.improved) {
-                REQUIRE(a.total_effort - last_effort > gpu_fj::kCallbackEffort);
-            }
-            last_effort = a.total_effort;
-        }
-        const gpu_fj::Climber::State a = read_state(*first);
-        const gpu_fj::Climber::State b = read_state(*second);
-        REQUIRE(a.steps > 0);
-        require_consistent(m, a);
-        // The same seed, the same bytes.
-        REQUIRE(same_bytes(a.x, b.x));
-        REQUIRE(same_bytes(a.lhs, b.lhs));
-        REQUIRE(same_bytes(a.weight, b.weight));
-        REQUIRE(same_bytes(a.jump, b.jump));
-        REQUIRE(same_bytes(a.score, b.score));
-        REQUIRE(a.violated == b.violated);
-        REQUIRE(a.good == b.good);
-        REQUIRE(a.bumps == b.bumps);
-        std::vector<double> best_a;
-        std::vector<double> best_b;
-        require_ok(first->read_best(0, best_a, error), error);
-        require_ok(second->read_best(0, best_b, error), error);
-        REQUIRE(same_bytes(best_a, best_b));
-    }
-}
-
-TEST_CASE("gpu_fj: a stop ends the related-variable table's build", "[gpu]") {
-    bool periodic = false;
-    for (const char* instance : kInstances) {
-        INFO(instance);
-        Highs highs;
-        read(highs, instance);
-        const Setup s(highs.getLp(), highs.getOptions().log_options);
-        const gpu_fj::HostModel host(s.problem);
-        const gpu_fj::GpuFjModel m = host.pod();
-        std::string error;
-        int polls = 0;
-        const auto built =
-            gpu_fj::DeviceModel::upload(m, error, gpu_fj::kRelatedMaxCells, [&polls] {
-                ++polls;
-                return false;
-            });
-        INFO(error);
-        REQUIRE(built != nullptr);
-        REQUIRE(built->has_related_table());
-        // Between two looks the build gathers under `kRelatedPollCells`
-        // cells and then at most one row's, so the table's size sets how
-        // few looks it can have taken.
-        std::int64_t cells = 0;
-        std::int64_t longest_row = 0;
-        for (std::int32_t row = 0; row < m.nrow; ++row) {
-            const std::int64_t len = m.row_start[row + 1] - m.row_start[row];
-            const std::int64_t cons = m.row_con_start[row + 1] - m.row_con_start[row];
-            cells += cons * len * (len - 1);
-            longest_row = std::max(longest_row, cons * (len - 1));
-        }
-        const std::int64_t fewest =
-            cells / (static_cast<std::int64_t>(gpu_fj::kRelatedPollCells) + longest_row);
-        REQUIRE(polls >= std::max<std::int64_t>(fewest, 1));
-        periodic = periodic || fewest >= 2;
-        // A stop at any look ends the build there: no partial table reaches
-        // the device, and a stop is no failure.
-        for (const int stop_at : {1, (polls + 1) / 2, polls}) {
-            int seen = 0;
-            const auto stopped = gpu_fj::DeviceModel::upload(
-                m, error, gpu_fj::kRelatedMaxCells, [&seen, stop_at] { return ++seen == stop_at; });
-            REQUIRE(stopped == nullptr);
-            REQUIRE(error.empty());
-            REQUIRE(seen == stop_at);
-        }
-    }
-    // At least one instance's table is long enough to need a second look.
-    REQUIRE(periodic);
-}
-
-TEST_CASE("gpu_fj: the related-variable table's build looks inside a dense column", "[gpu]") {
-    // Every column is in every row, so each one gathers more cells than a
-    // look allows.  Looks between columns alone would number at most `ncol`.
-    constexpr std::size_t kRows = 70;
-    constexpr std::size_t kCols = 71;
-    STATIC_REQUIRE(kRows * (kCols - 1) > gpu_fj::kRelatedPollCells);
-    Highs highs;
-    highs.setOptionValue("output_flag", false);
-    const HighsLp lp =
-        tiny_lp(std::vector<double>(kCols, 0.0), std::vector<double>(kCols, 1.0),
-                std::vector<double>(kCols, 0.0), std::vector<double>(kRows, -kHighsInf),
-                std::vector<double>(kRows, 1.0),
-                std::vector<std::vector<double>>(kCols, std::vector<double>(kRows, 1.0)), true);
-    const Setup s(lp, highs.getOptions().log_options);
-    const gpu_fj::HostModel host(s.problem);
-    const gpu_fj::GpuFjModel m = host.pod();
-    std::string error;
-    int polls = 0;
-    const auto built = gpu_fj::DeviceModel::upload(m, error, gpu_fj::kRelatedMaxCells, [&polls] {
-        ++polls;
-        return false;
-    });
-    INFO(error);
-    REQUIRE(built != nullptr);
-    REQUIRE(built->has_related_table());
-    REQUIRE(polls > m.ncol);
-}
-
-namespace {
 
 std::unique_ptr<gpu_fj::GridModel> grid_model(
     const gpu_fj::GridModelData& d,
@@ -1109,87 +424,6 @@ TEST_CASE("gpu_fj: a grid model that does not fit is refused", "[gpu]") {
     REQUIRE(error.starts_with("grid model: needs "));
 }
 
-TEST_CASE("fj_race: a race no climber stepped in reports zero GPU steps", "[gpu][fj_gpu]") {
-    highs::parallel::initialize_scheduler();
-    Highs highs;
-    read(highs, "egout.mps");
-    Setup s(highs.getLp(), highs.getOptions().log_options);
-    ProblemView p = s.problem;
-    HighsInt col = 0;
-    while ((*p.integrality)[col] == HighsVarType::kContinuous) {
-        ++col;
-    }
-    // Bounds the host model refuses, so the GPU thread ends before a launch.
-    std::vector<double> lower = *p.col_lower;
-    std::vector<double> upper = *p.col_upper;
-    lower[col] = 0.2;
-    upper[col] = 0.8;
-    p.col_lower = &lower;
-    p.col_upper = &upper;
-    HeuristicBudget budget = make_budget(kAttemptBudget, 1, kAttemptBudget);
-    budget.fj_gpu = true;
-    BestSink sink(*p.integrality, 0);
-    const DispatchOutcome outcome = fj::race(p, budget, s.exec, sink);
-    // An absent count reads as 1, so only a reported zero passes.
-    REQUIRE(outcome.gpu_steps.value_or(1) == 0);
-}
-
-namespace {
-
-// Records, for each accepted GPU find (slot `num_workers` and up), whether
-// `on_accept` ran on a thread with a HiGHS executor, and stops the race at
-// the first.
-class GpuReleaseSink : public SolutionSink {
-public:
-    GpuReleaseSink(const std::vector<HighsVarType>& integrality, int first_gpu_slot,
-                   std::atomic<bool>& stop)
-        : SolutionSink(integrality, 0), first_gpu_slot_(first_gpu_slot), stop_(stop) {}
-
-    std::atomic<int> released{0};
-    std::atomic<int> without_executor{0};
-
-private:
-    void on_accept(double /*objective*/, const std::vector<double>& /*solution*/, int /*source*/,
-                   const WorkerTrace& trace, size_t /*effort_at*/) override {
-        if (trace.worker < first_gpu_slot_) {
-            return;
-        }
-        if (HighsTaskExecutor::getThisWorkerDeque() == nullptr) {
-            without_executor.fetch_add(1, std::memory_order_relaxed);
-        }
-        released.fetch_add(1, std::memory_order_relaxed);
-        stop_.store(true, std::memory_order_relaxed);
-    }
-
-    int first_gpu_slot_;
-    std::atomic<bool>& stop_;
-};
-
-}  // namespace
-
-// #409: the first-dispatch race's GPU finds reach `on_accept` on a thread
-// with a HiGHS executor, never on the climbers' own plain thread: the chain's
-// `IncumbentSink` calls `trySolution` there, whose repair LP builds an
-// executor on a thread with none.  No clock: the CPU side runs until the
-// first GPU find is released, which stops the race.
-TEST_CASE("fj_race: a GPU find reaches on_accept on a thread with an executor", "[gpu][fj_gpu]") {
-    highs::parallel::initialize_scheduler();
-    Highs highs;
-    read(highs, "bell5.mps");
-    Setup s(highs.getLp(), highs.getOptions().log_options);
-    std::atomic<bool> stop{false};
-    s.exec.stop = &stop;
-    HeuristicBudget budget = make_until_stopped_budget(kAttemptBudget, 0);
-    // Finite, so a GPU that never finds ends the test, failing it below.
-    budget.total = kAttemptBudget << 20;
-    budget.fj_gpu = true;
-    GpuReleaseSink sink(*s.problem.integrality, static_cast<int>(s.exec.num_workers), stop);
-    const DispatchOutcome outcome = fj::race(s.problem, budget, s.exec, sink);
-    REQUIRE(outcome.gpu_steps.value_or(0) > 0);
-    REQUIRE(sink.released.load() > 0);
-    REQUIRE(sink.without_executor.load() == 0);
-}
-
 // Long-lived mode's race (#340) on a thread of its own, as the owner runs
 // it: it seeds from FJ's own start when the source has no point, offers a
 // feasible find through its sink with its climber's slot, and returns once
@@ -1233,210 +467,6 @@ TEST_CASE("fj_race: the long-lived race offers a feasible find and ends on its s
         REQUIRE(report.effort > 0);
         REQUIRE(is_feasible(highs.getLp(), sink.solution));
     }
-}
-
-TEST_CASE("gpu_fj: the related-variable table takes the touched-cell scan's steps", "[gpu]") {
-    // A cap of 0 forces the fallback; both paths must agree bit for bit,
-    // since the table holds each neighbour's cells in the scan's order.
-    constexpr int kChunks = 4;
-    for (const char* instance : kInstances) {
-        INFO(instance);
-        Highs highs;
-        read(highs, instance);
-        const Setup s(highs.getLp(), highs.getOptions().log_options);
-        const gpu_fj::HostModel host(s.problem);
-        const gpu_fj::GpuFjModel m = host.pod();
-        const auto with = upload(m);
-        const auto without = upload(m, 0);
-        REQUIRE(with->has_related_table());
-        REQUIRE_FALSE(without->has_related_table());
-        const std::vector<double> start = interior_start(m);
-        const auto first = climber_on(*with, start, 11);
-        const auto second = climber_on(*without, start, 11);
-        std::string error;
-        for (int k = 0; k < kChunks; ++k) {
-            gpu_fj::Climber::Chunk a;
-            gpu_fj::Climber::Chunk b;
-            require_ok(first->run(~std::uint64_t{0}, {&a, 1}, error), error);
-            require_ok(second->run(~std::uint64_t{0}, {&b, 1}, error), error);
-            REQUIRE(a.total_effort == b.total_effort);
-            REQUIRE(a.improved == b.improved);
-        }
-        const gpu_fj::Climber::State a = read_state(*first);
-        const gpu_fj::Climber::State b = read_state(*second);
-        REQUIRE(a.steps > 0);
-        REQUIRE(a.steps == b.steps);
-        require_consistent(m, a);
-        REQUIRE(same_bytes(a.x, b.x));
-        REQUIRE(same_bytes(a.lhs, b.lhs));
-        REQUIRE(same_bytes(a.weight, b.weight));
-        REQUIRE(same_bytes(a.jump, b.jump));
-        REQUIRE(same_bytes(a.score, b.score));
-        REQUIRE(a.violated == b.violated);
-        REQUIRE(a.good == b.good);
-    }
-}
-
-TEST_CASE("gpu_fj: a step's effort is upstream's", "[gpu]") {
-    constexpr int kSteps = 400;
-    std::uint64_t bumps = 0;
-    for (const char* instance : {"p0548.mps", "bell5.mps", "flugpl.mps"}) {
-        INFO(instance);
-        Highs highs;
-        read(highs, instance);
-        const Setup s(highs.getLp(), highs.getOptions().log_options);
-        const gpu_fj::HostModel host(s.problem);
-        const gpu_fj::GpuFjModel m = host.pod();
-        const auto device = upload(m);
-        const auto climber = climber_on(*device, bound_start(m), 3);
-        gpu_fj::Climber::State pre = read_state(*climber);
-        // `init`: `nNonzeros`, then each `resetMoves`'s cells.
-        std::uint64_t cells = 0;
-        for (std::int32_t c = 0; c < m.ncon; ++c) {
-            cells += static_cast<std::uint64_t>(con_cells(m, c));
-        }
-        REQUIRE(pre.total_effort == 2 * cells);
-        std::string error;
-        for (int step = 0; step < kSteps; ++step) {
-            gpu_fj::Climber::Chunk chunk;
-            require_ok(climber->run(1, {&chunk, 1}, error), error);
-            const gpu_fj::Climber::State post = read_state(*climber);
-            if (post.steps == pre.steps) {
-                // Stopped at a callback before the step.
-                REQUIRE(post.total_effort == pre.total_effort);
-                continue;
-            }
-            REQUIRE(post.steps == pre.steps + 1);
-            const std::int32_t v = post.last_var;
-            auto want = static_cast<std::uint64_t>(col_cells(m, v));
-            for (std::int32_t p = m.col_start[v]; p < m.col_start[v + 1]; ++p) {
-                const std::int32_t row = m.col_row[p];
-                for (std::int32_t c = m.row_con_start[row]; c < m.row_con_start[row + 1]; ++c) {
-                    want += static_cast<std::uint64_t>(con_cells(m, c));
-                }
-            }
-            const std::uint64_t got = post.total_effort - pre.total_effort;
-            if (post.bumps != pre.bumps) {
-                ++bumps;
-                REQUIRE(pre.good.empty());
-                auto bump = static_cast<std::uint64_t>(m.ncol);
-                if (!pre.violated.empty()) {
-                    bump = 0;
-                    for (const std::int32_t c : pre.violated) {
-                        bump += static_cast<std::uint64_t>(con_cells(m, c));
-                    }
-                }
-                REQUIRE(got == want + bump);
-            } else {
-                // The sample, unless the step took a random good variable.
-                const auto sample =
-                    static_cast<std::uint64_t>(std::min<size_t>(25, pre.good.size()));
-                REQUIRE((got == want + sample || got == want));
-            }
-            pre = post;
-        }
-    }
-    REQUIRE(bumps > 0);
-}
-
-TEST_CASE("gpu_fj: climber k of a batch takes a lone climber's steps, bytes and all", "[gpu]") {
-    constexpr std::int32_t kBatch = 4;
-    constexpr int kChunks = 3;
-    for (const char* instance : kInstances) {
-        INFO(instance);
-        Highs highs;
-        read(highs, instance);
-        const Setup s(highs.getLp(), highs.getOptions().log_options);
-        const gpu_fj::HostModel host(s.problem);
-        const gpu_fj::GpuFjModel m = host.pod();
-        const auto device = upload(m);
-        const std::array<std::vector<double>, 2> starts = {bound_start(m), interior_start(m)};
-        auto start_of = [&](std::int32_t k) -> std::span<const double> {
-            return starts[static_cast<size_t>(k % 2)];
-        };
-        auto seed_of = [](std::int32_t k) { return 11 + static_cast<std::uint64_t>(k); };
-        std::string error;
-        auto batch = gpu_fj::Climber::create(*device, kBatch, error);
-        INFO(error);
-        REQUIRE(batch != nullptr);
-        REQUIRE(batch->count() == kBatch);
-        for (std::int32_t k = 0; k < kBatch; ++k) {
-            require_ok(batch->init(k, start_of(k), seed_of(k), error), error);
-        }
-        std::vector<gpu_fj::Climber::Chunk> chunks(kBatch);
-        std::vector<std::vector<gpu_fj::Climber::Chunk>> batch_chunks(kChunks);
-        for (int i = 0; i < kChunks; ++i) {
-            require_ok(batch->run(~std::uint64_t{0}, chunks, error), error);
-            batch_chunks[static_cast<size_t>(i)] = chunks;
-        }
-        for (std::int32_t k = 0; k < kBatch; ++k) {
-            INFO("climber " << k);
-            const auto lone = climber_on(*device, start_of(k), seed_of(k));
-            for (int i = 0; i < kChunks; ++i) {
-                gpu_fj::Climber::Chunk chunk;
-                require_ok(lone->run(~std::uint64_t{0}, {&chunk, 1}, error), error);
-                const gpu_fj::Climber::Chunk& got =
-                    batch_chunks[static_cast<size_t>(i)][static_cast<size_t>(k)];
-                REQUIRE(got.total_effort == chunk.total_effort);
-                REQUIRE(got.effort_since_improvement == chunk.effort_since_improvement);
-                REQUIRE(got.improved == chunk.improved);
-                REQUIRE(std::bit_cast<std::uint64_t>(got.objective) ==
-                        std::bit_cast<std::uint64_t>(chunk.objective));
-                REQUIRE(got.finished == chunk.finished);
-            }
-            const gpu_fj::Climber::State a = read_state(*batch, k);
-            const gpu_fj::Climber::State b = read_state(*lone);
-            REQUIRE(a.steps > 0);
-            REQUIRE(a.steps == b.steps);
-            REQUIRE(same_bytes(a.x, b.x));
-            REQUIRE(same_bytes(a.lhs, b.lhs));
-            REQUIRE(same_bytes(a.weight, b.weight));
-            REQUIRE(same_bytes(a.jump, b.jump));
-            REQUIRE(same_bytes(a.score, b.score));
-            REQUIRE(a.violated == b.violated);
-            REQUIRE(a.good == b.good);
-            REQUIRE(a.bumps == b.bumps);
-            REQUIRE(std::bit_cast<std::uint64_t>(a.objective_weight) ==
-                    std::bit_cast<std::uint64_t>(b.objective_weight));
-            std::vector<double> best_a;
-            std::vector<double> best_b;
-            require_ok(batch->read_best(k, best_a, error), error);
-            require_ok(lone->read_best(0, best_b, error), error);
-            REQUIRE(same_bytes(best_a, best_b));
-        }
-    }
-}
-
-TEST_CASE("gpu_fj: a batch is refused when it does not fit, or is misused", "[gpu]") {
-    std::string error;
-    REQUIRE(gpu_fj::default_climbers(error) > 0);
-    Highs highs;
-    read(highs, "p0548.mps");
-    const Setup s(highs.getLp(), highs.getOptions().log_options);
-    const gpu_fj::HostModel host(s.problem);
-    const gpu_fj::GpuFjModel m = host.pod();
-    const auto device = upload(m);
-    // Hundreds of bytes a climber, two billion climbers: far past any
-    // device, so refused before a byte is allocated.
-    REQUIRE(gpu_fj::Climber::create(*device, std::numeric_limits<std::int32_t>::max(), error) ==
-            nullptr);
-    INFO(error);
-    REQUIRE(error.contains("needs"));
-    REQUIRE(gpu_fj::Climber::create(*device, 0, error) == nullptr);
-
-    auto batch = gpu_fj::Climber::create(*device, 2, error);
-    REQUIRE(batch != nullptr);
-    std::vector<gpu_fj::Climber::Chunk> chunks(2);
-    const std::vector<double> start = bound_start(m);
-    REQUIRE_FALSE(batch->init(2, start, 0, error));
-    require_ok(batch->init(0, start, 0, error), error);
-    // Climber 1 has had no init.
-    REQUIRE_FALSE(batch->run(~std::uint64_t{0}, chunks, error));
-    require_ok(batch->init(1, start, 1, error), error);
-    REQUIRE_FALSE(batch->run(~std::uint64_t{0}, {chunks.data(), 1}, error));
-    require_ok(batch->run(~std::uint64_t{0}, chunks, error), error);
-    gpu_fj::Climber::State state;
-    REQUIRE_FALSE(batch->read(-1, state, error));
 }
 
 namespace {
@@ -1636,8 +666,7 @@ BenchInput read_bench_input(const char* file = "gpu_fj_bench.txt") {
 // `FjWorker`, by steps/s and
 // upstream's effort/s, the unit both count, and by time to the first
 // feasible point and the best objective (or, without one, the fewest
-// violated rows) at the end.  Simon's decision on #315 dropped the old
-// batch's arm.  Hidden: run it by hand from a directory holding
+// violated rows) at the end.  Hidden: run it by hand from a directory holding
 // `gpu_fj_bench.txt` (see `read_bench_input`; `.mps.gz` reads too), three
 // repeats of each run.  It prints one CSV line per instance, configuration
 // and repeat.  Each model is presolved first, as FJ's dispatch sees it.
@@ -1760,43 +789,19 @@ TEST_CASE("gpu_fj: the grid climber's steps/s with and without load balancing",
     }
 }
 
-namespace {
-
-// Whether today's race would get its `default_climbers()` batch onto the
-// device for `m`: with the related table, else without it, as `fj_race`
-// tries them.  A refusal's last reason goes to stderr, so one that is not
-// memory shows.
-const char* old_batch_fit(const gpu_fj::GpuFjModel& m, std::int32_t climbers) {
-    std::string error;
-    for (const std::int64_t cap : {gpu_fj::kRelatedMaxCells, std::int64_t{0}}) {
-        error.clear();
-        const auto device = gpu_fj::DeviceModel::upload(m, error, cap);
-        if (device != nullptr && gpu_fj::Climber::create(*device, climbers, error) != nullptr) {
-            return cap > 0 ? "table" : "no_table";
-        }
-    }
-    std::fprintf(stderr, "old batch refused: %s\n", error.c_str());
-    return "refused";
-}
-
-}  // namespace
-
 // #389: the grid model's build on each listed model, presolved as FJ's
 // dispatch sees it: the whole build's and the table's seconds, slices,
-// cells and bytes, and whether today's batch fits the same model.
+// cells and bytes.
 // Hidden: run it by hand from a directory holding `grid_model_bench.txt`
 // (`read_bench_input`'s format; `seconds=` is ignored).  One CSV line per
 // model.
 TEST_CASE("gpu_fj: the grid model's build time and bytes", "[.grid_model_bench]") {
     const BenchInput input = read_bench_input("grid_model_bench.txt");
     std::string error;
-    const std::int32_t k_default = gpu_fj::default_climbers(error);
-    INFO(error);
-    REQUIRE(k_default > 0);
     REQUIRE(gpu_fj::init_context_seconds(error) >= 0.0);
     std::printf(
         "instance,ncol,nrow,nnz,model_bytes,build_s,table_s,slices,table,cells,table_bytes,"
-        "scratch_bytes,old_batch\n");
+        "scratch_bytes\n");
     for (const std::string& path : input.paths) {
         INFO(path);
         Highs highs;
@@ -1808,9 +813,6 @@ TEST_CASE("gpu_fj: the grid model's build time and bytes", "[.grid_model_bench]"
         const gpu_fj::GridHostModel host(s.problem);
         REQUIRE(host.legal_bounds());
         const gpu_fj::GridModelData d = host.data();
-        // Before the grid model is on the device, so the two do not share it.
-        const gpu_fj::HostModel fj(s.problem);
-        const char* old = old_batch_fit(fj.pod(), k_default);
         const Clock::time_point t0 = Clock::now();
         const auto model = gpu_fj::GridModel::build(d, gpu_fj::GridClimber::Options{}, error);
         const double build_s = seconds_since(t0);
@@ -1818,14 +820,14 @@ TEST_CASE("gpu_fj: the grid model's build time and bytes", "[.grid_model_bench]"
         REQUIRE(model != nullptr);
         const std::string name = path.substr(path.find_last_of('/') + 1);
         std::printf(
-            "%s,%d,%d,%lld,%llu,%.4f,%.4f,%lld,%d,%lld,%llu,%llu,%s\n", name.c_str(), d.ncol,
-            d.nrow, static_cast<long long>(d.nnz),
+            "%s,%d,%d,%lld,%llu,%.4f,%.4f,%lld,%d,%lld,%llu,%llu\n", name.c_str(), d.ncol, d.nrow,
+            static_cast<long long>(d.nnz),
             static_cast<unsigned long long>(gpu_fj::GridClimber::device_bytes(
                 d.ncol, d.nrow, d.nnz, gpu_fj::GridClimber::Options{})),
             build_s, model->related_seconds(), static_cast<long long>(model->related_slices()),
             model->has_related_table() ? 1 : 0, static_cast<long long>(model->related_cells()),
             static_cast<unsigned long long>(model->related_bytes()),
-            static_cast<unsigned long long>(model->related_scratch_bytes()), old);
+            static_cast<unsigned long long>(model->related_scratch_bytes()));
         std::fflush(stdout);
     }
 }

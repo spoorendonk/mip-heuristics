@@ -27,33 +27,12 @@ struct GpuRaceReport {
     bool context_pending = false;
 };
 
-// FJ's chain entry in a `MIP_HEURISTICS_CUDA` build (#283, design on #210):
-// with `budget.fj_gpu` set, a batch of GPU climbers (`gpu/climber.h`) runs
-// on its own thread while `fj::run` runs unchanged on the dispatching
-// thread, both offering into `sink`.  The GPU thread polls only its own
-// stop flag and the deadline, offers as slots `num_workers + c`, and never
-// reads `mipdata`.  Nor does it run `sink`'s `on_accept`, which may call
-// `trySolution` (#409): its accepted finds are held, and a CPU worker
-// usually hands them on after its next attempt, the dispatching thread the
-// rest after the join.  When `fj::run` returns the GPU thread is stopped and joined, and its
-// effort is added to the outcome, which the dispatcher charges once.  With
-// the option off, or when the GPU side cannot start (it warns, the
-// bench-contract `FeasibilityJump runs on the CPU only`), this is `fj::run`.
-//
-// Same runner contract as `fj::run`; see heuristic_context.h.
-//
-// The climbers need the process's CUDA context, which `warm_gpu` creates on
-// a thread of its own; the race never waits for it (#289).  Until it exists
-// the GPU thread only builds its host model and polls, so a race whose CPU
-// workers stop first ends without the GPU, unwarned.
-DispatchOutcome race(const ProblemView& problem, const HeuristicBudget& budget,
-                     ExecutionContext& exec, SolutionSink& sink);
-
 // Starts creating the CUDA context (`gpu_fj::create_context`, blocking
 // sync) on a thread of its own, once per process; later calls do nothing.
-// `EarlyFj`'s constructor calls it before presolve when the option is on,
-// so the context is usually ready by FJ's dispatch; `race` calls it too.
-// Any thread may call it: it reads nothing of the solve.
+// `EarlyFj`'s constructor calls it before presolve when the race is
+// requested (`long_lived_gpu_requested`), so the context is usually ready
+// when the race starts; `race_long_lived` calls it too.  Any thread may call
+// it: it reads nothing of the solve.
 void warm_gpu();
 
 // Waits for a creation `warm_gpu` started and joins its thread; returns at
@@ -64,8 +43,8 @@ void warm_gpu();
 // creation never runs into the CUDA runtime's exit-time teardown.  No
 // dispatch waits: the wait costs a solve shorter than the creation the rest
 // of it.  A caller of `warm_gpu` outside a solve (directly, or through
-// `race` or `race_long_lived`) must call this itself before exit, as the
-// test binary's listener does after every case (#424).
+// `race_long_lived`) must call this itself before exit, as the test
+// binary's listener does after every case (#424).
 void wait_gpu_warmup();
 
 // Where the creation `warm_gpu` started stands; `error` is set to why it

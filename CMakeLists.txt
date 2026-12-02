@@ -274,11 +274,7 @@ if(MIP_HEURISTICS_CUDA)
     set(MIP_HEURISTICS_CUDA_ARCHITECTURES native CACHE STRING
         "CUDA architectures for the GPU feasibility jump")
     add_library(mip_heuristics_gpu OBJECT
-        src/gpu/climber.cu
-        src/gpu/climber.h
         src/gpu/device_internal.cuh
-        src/gpu/device_model.cu
-        src/gpu/device_model.h
         src/gpu/grid_climber.cu
         src/gpu/grid_climber.h
         src/gpu/grid_internal.cuh
@@ -300,8 +296,8 @@ if(MIP_HEURISTICS_CUDA)
     # fresh tree failed at `nvlink: Could not open input file libhighs.a`
     # (#299).  The device link belongs to whatever finally links `highs`.
     set_target_properties(mip_heuristics_core PROPERTIES CUDA_RESOLVE_DEVICE_SYMBOLS OFF)
-    # The adapter's dispatch reads `mip_heuristic_fj_gpu` only here; any
-    # other build warns that it runs FJ on the CPU alone (#265).
+    # The long-lived owner's GPU race exists only here; any other build
+    # warns that `mip_heuristic_fj_gpu` runs FJ on the CPU alone (#265).
     target_compile_definitions(mip_heuristics PRIVATE MIP_HEURISTICS_HAS_GPU_FJ=1)
 endif()
 

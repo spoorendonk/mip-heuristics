@@ -127,14 +127,14 @@ public:
         bool crowded = false;
     };
 
-    // `offer`, except that an accepted offer's `on_accept`, or a crowded
-    // offer's retry, does not run: the offer is appended to `held`, for
-    // `release` on a thread `on_accept` may run on.  The verdicts and the
+    // Test seam: `offer` cut in two where another worker can come between,
+    // after the pool's verdict and before what follows it, so a test orders
+    // the two halves of several offers by hand (#432, #433).  An accepted
+    // offer's `on_accept`, or a crowded offer's retry, does not run: the
+    // offer is appended to `held`, for `release`.  The verdicts and the
     // count are `offer`'s for an accepted offer; a crowded one is reported
-    // refused, and counted only if its retry at `release` succeeds.  For an offering thread that
-    // must not submit to HiGHS itself: the first dispatch's GPU climbers, whose plain thread has no
-    // HiGHS executor for `trySolution`'s repair LP (#409).  Thread-safe as `offer` is; `held` is
-    // the caller's.
+    // refused, and counted only if its retry at `release` succeeds.
+    // Thread-safe as `offer` is; `held` is the caller's.
     [[nodiscard]] OfferResult offer_held(double objective, const std::vector<double>& solution,
                                          const WorkerTrace& trace, size_t effort_at,
                                          std::vector<Held>& held);

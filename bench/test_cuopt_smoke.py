@@ -536,37 +536,6 @@ def test_a_run_without_a_pair_is_named():
     assert notes == ["ruin: no paired run on b"]
 
 
-def fj_find(worker: int, dispatch: int = 1, wall_ms: float = 1.0) -> HeurSolSample:
-    return HeurSolSample("fj", dispatch, worker, 0, wall_ms, 1.0, True)
-
-
-def test_gpu_finds_are_the_slots_past_the_thread_pool():
-    on_gpu = solved(1.0)
-    on_gpu.thread_count = 4
-    # The CPU worker found later in the dispatch, so the first find is the GPU's.
-    on_gpu.heursol_samples = [fj_find(3, wall_ms=2.0), fj_find(4, wall_ms=1.0)]
-    on_cpu = solved(1.0)
-    on_cpu.thread_count = 4
-    on_cpu.heursol_samples = [
-        fj_find(0, wall_ms=1.0),
-        fj_find(5, wall_ms=2.0),
-        HeurSolSample("fpr", 2, 7, 0, 0.5, 1.0, True),
-    ]
-    unknown = solved(1.0)
-    results = {
-        BASELINE: {0: {"a": solved(1.0)}},
-        "fj_gpu": {0: {"a": on_gpu, "b": on_cpu, "c": unknown, "off_list": on_gpu}},
-    }
-    expected = (
-        "fj_gpu: 3 runs, 2 with FJ finds, 2 with GPU finds, 1 whose first FJ "
-        "find is a GPU one; 2 of 4 FJ acceptances on GPU slots; 1 runs without "
-        "a thread count"
-    )
-    lanes = cuopt_smoke.gpu_lane_rows
-    assert lanes(results, [0], ["a", "b", "c"]) == [expected]
-    assert lanes(results, [1], ["a"])[0].startswith("fj_gpu: 0 runs,")
-
-
 def lane_find(lane: int, dispatch: int = 1, wall_ms: float = 1.0) -> HeurSolSample:
     return HeurSolSample("fj", dispatch, 0, 0, wall_ms, 1.0, True, lane=lane)
 
@@ -617,23 +586,15 @@ def test_a_gpu_arm_without_dev_logs_warns(tmp_path: Path, monkeypatch, capsys):
     args = build_parser().parse_args(
         ["run", "--output", str(tmp_path / "out"), "--binary", str(binary)]
     )
-    gpu = next(arm for arm in ARMS if arm.name == "fj_gpu")
+    gpu = next(arm for arm in ARMS if arm.name == "long_lived_gpu")
     main, no_lanes = (a for a in ARMS if a.name in (BASELINE, "no_lanes"))
     run(plan(["a"], [0], (Arm("x"), gpu)), args)
-    assert "Warning: fj_gpu run without --dev-log" in capsys.readouterr().err
+    assert "Warning: long_lived_gpu run without --dev-log" in capsys.readouterr().err
     # Main's lane table is no reason to warn: every tree has it.
     run(plan(["a"], [0], (main, no_lanes)), args)
     args.output = tmp_path / "dev-log"  # a tree pinned with dev logs
     run(plan(["a"], [0], (gpu,)), args, dev_log=True)
     assert "Warning" not in capsys.readouterr().err
-
-
-def test_gpu_arms_pair_as_issue_266_asks():
-    arms = {arm.name: arm for arm in ARMS}
-    assert arms["fj_gpu"].base == BASELINE
-    assert arms["fj_only_gpu"].base == "fj_only"
-    assert set(arms["fj_only"].options) < set(arms["fj_only_gpu"].options)
-    assert cuopt_smoke.FJ_GPU in arms["fj_gpu"].options
 
 
 def test_a_tree_keeps_its_log_level(tmp_path: Path):
@@ -662,8 +623,8 @@ def test_a_bad_record_is_an_error_not_a_crash(tmp_path: Path, text: str):
 
 def test_the_gpu_arms_run_only_when_named():
     default = build_parser().parse_args(["run"]).arms
-    assert "fj_only" in default
-    for gpu in ("fj_gpu", "fj_only_gpu", "scylla", "scylla_cuopt", "long_lived_gpu"):
+    assert "long_lived" in default
+    for gpu in ("scylla", "scylla_cuopt", "long_lived_gpu"):
         assert gpu not in default
 
 
@@ -776,14 +737,6 @@ def test_long_lived_rows_count_the_modes_own_lines(monkeypatch):
     assert "deadline n=2 median 4.0 max 4.0 ms" in row
     assert "B&B nodes vs main 2.200 (n=2)" in row
     assert "incumbents by source J 3 (main: J 3)" in row
-
-
-def test_the_gpu_lane_rows_leave_the_long_lived_arm_out():
-    results = {
-        BASELINE: {0: {"a": solved(1.0)}},
-        "long_lived_gpu": {0: {"a": solved(1.0)}},
-    }
-    assert cuopt_smoke.gpu_lane_rows(results, [0], ["a"]) == []
 
 
 def test_a_core_count_is_positive():

@@ -14,7 +14,6 @@
 #include <expected>
 #include <functional>
 #include <limits>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -165,10 +164,6 @@ struct [[nodiscard]] DispatchOutcome {
     // reports a plain zero, because none of those is a dispatch the clock
     // cut short.
     bool abandoned_setup = false;
-
-    // How many times FJ's race launched its GPU climbers (#305), empty when
-    // no race ran.  Zero is a race that ended before any climber stepped.
-    std::optional<size_t> gpu_steps;
 
     // The bail, spelled once so the two sites cannot disagree.
     static DispatchOutcome abandoned() {
@@ -450,11 +445,6 @@ struct HeuristicBudget {
     // (`is_exchange_slot`) search with its cardinality exchange over the
     // model's exact-k rows, in the chain and in a long-lived slot alike.
     bool fj_exchange = false;
-
-    // FJ only, default off (#265): race GPU climbers against the CPU
-    // workers.  Read only in a `MIP_HEURISTICS_CUDA` build; any other build
-    // warns in `run_presolve` and runs the CPU workers alone.
-    bool fj_gpu = false;
 
     // This heuristic was handed nothing, and must therefore do nothing
     // (issue #106).

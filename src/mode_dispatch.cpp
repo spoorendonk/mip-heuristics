@@ -2,7 +2,6 @@
 
 #include "effort_ledger.h"
 #include "fj.h"
-#include "fj_race.h"
 #include "fpr.h"
 #include "heuristic_common.h"
 #include "heuristic_context.h"
@@ -112,8 +111,6 @@ struct HeuristicConfig {
     // (#218), FJ's alone; null for the rest.
     bool HighsOptionsStruct::* personas;
     bool HighsOptionsStruct::* exchange;
-    // `mip_heuristic_fj_gpu` (#265), FJ's alone; null for the rest.
-    bool HighsOptionsStruct::* gpu;
     DispatchOutcome (*run)(HighsMipSolver&, const ProblemView&, const HeuristicBudget&,
                            ExecutionContext&, SolutionSink&);
     // What a long-lived slot of this heuristic runs (#356).  Null for FPR,
@@ -146,35 +143,28 @@ constexpr auto kChain = std::to_array<HeuristicConfig>({
      &HighsOptionsStruct::mip_heuristic_run_feasibility_jump, true,
      &HighsOptionsStruct::mip_heuristic_fj_patience, &HighsOptionsStruct::mip_heuristic_fj_restart,
      nullptr, &HighsOptionsStruct::mip_heuristic_fj_personas,
-     &HighsOptionsStruct::mip_heuristic_fj_exchange, &HighsOptionsStruct::mip_heuristic_fj_gpu,
-// A GPU tree races GPU climbers against `fj::run` when the option is
-// on (#283); off, `fj::race` is `fj::run`.
-#ifdef MIP_HEURISTICS_HAS_GPU_FJ
-     &without_solver<&fj::race>,
-#else
-     &without_solver<&fj::run>,
-#endif
+     &HighsOptionsStruct::mip_heuristic_fj_exchange, &without_solver<&fj::run>,
      &fj::run_until_stopped, Policy::kMixed},
     {"fpr", kSolutionSourceFPR, &HighsOptionsStruct::mip_heuristic_fpr_effort, nullptr, false,
-     &HighsOptionsStruct::mip_heuristic_fpr_patience, nullptr, nullptr, nullptr, nullptr, nullptr,
-     &fpr::run, nullptr, Policy::kMixed},
+     &HighsOptionsStruct::mip_heuristic_fpr_patience, nullptr, nullptr, nullptr, nullptr, &fpr::run,
+     nullptr, Policy::kMixed},
     {"local_mip", kSolutionSourceLocalMIP, &HighsOptionsStruct::mip_heuristic_local_mip_effort,
      nullptr, false, &HighsOptionsStruct::mip_heuristic_local_mip_patience,
      &HighsOptionsStruct::mip_heuristic_local_mip_restart,
-     &HighsOptionsStruct::mip_heuristic_local_mip_restart_weights, nullptr, nullptr, nullptr,
+     &HighsOptionsStruct::mip_heuristic_local_mip_restart_weights, nullptr, nullptr,
      &without_solver<&local_mip::run>, &local_mip::run_until_stopped, Policy::kMixed},
     {"scylla", kSolutionSourceScylla, &HighsOptionsStruct::mip_heuristic_scylla_effort, nullptr,
      false, &HighsOptionsStruct::mip_heuristic_scylla_patience, nullptr, nullptr, nullptr, nullptr,
-     nullptr, &scylla::run, nullptr, Policy::kMixed},
+     &scylla::run, nullptr, Policy::kMixed},
     // After the four whose finds make up its population (#207).
     {"ruin", kSolutionSourceRuin, &HighsOptionsStruct::mip_heuristic_ruin_effort, nullptr, false,
-     &HighsOptionsStruct::mip_heuristic_ruin_patience, nullptr, nullptr, nullptr, nullptr, nullptr,
+     &HighsOptionsStruct::mip_heuristic_ruin_patience, nullptr, nullptr, nullptr, nullptr,
      &without_solver<&ruin_repair::run>, &ruin_repair::run_until_stopped, Policy::kBestOnly},
     // After ruin, so it runs once the others have stalled, on a pool holding
     // what they all found (#229).
     {"recombine", kSolutionSourceRecombine, &HighsOptionsStruct::mip_heuristic_recombine_effort,
      nullptr, false, &HighsOptionsStruct::mip_heuristic_recombine_patience, nullptr, nullptr,
-     nullptr, nullptr, nullptr, &without_solver<&recombine::run>, &recombine::run_until_stopped,
+     nullptr, nullptr, &without_solver<&recombine::run>, &recombine::run_until_stopped,
      Policy::kBestOnly},
 });
 
@@ -198,9 +188,9 @@ constexpr auto kChain = std::to_array<HeuristicConfig>({
 // own `mip_heuristic_run_feasibility_jump` still means what it says, so
 // setting it false disables FeasibilityJump exactly as a zero effort does.
 // The main MIP's first presolve dispatch: not a sub-MIP (which inherits
-// the options) and not a root restart.  The only one the GPU races FJ in
-// (#283), and the one a CPU build's `mip_heuristic_fj_gpu` warning is
-// keyed on (#265), so the warning comes once per solve either way.
+// the options) and not a root restart.  The one the ignored
+// `mip_heuristic_fj_gpu` warning is keyed on (#265), so it comes once per
+// solve.
 bool first_main_dispatch(const HighsMipSolver& mipsolver) {
     return !mipsolver.submip && mipsolver.mipdata_->numRestarts == 0;
 }
@@ -369,15 +359,6 @@ bool run_sequential(HighsMipSolver& mipsolver) {
         HeuristicBudget slice = make_budget(
             total, exec.num_workers, patience_threshold(problem.nnz, patience_per_base, total));
         apply_slot_options(options, h, slice);
-        if (h.gpu != nullptr) {
-            // A sub-MIP or a root restart would redo the device setup, and
-            // re-warn on a device that already failed (#283's review).  In
-            // long-lived mode the owner's GPU thread has the device for
-            // the whole solve (#340), so the chain's FJ runs on the CPU;
-            // a presolve-only run has no race, and keeps the chain's.
-            slice.fj_gpu = options.*h.gpu && first_main_dispatch(mipsolver) &&
-                           (mipsolver.long_lived_ == nullptr || !long_lived_gpu_requested(options));
-        }
         sink.set_source(h.source_tag);
         if (h.source_tag == kSolutionSourceRecombine) {
             sink.log_pool("recombine");  // the parents it starts from
@@ -434,8 +415,8 @@ bool any_enabled(const HighsOptions& options) {
 bool long_lived_gpu_requested(const HighsOptions& options) {
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
     static_assert(std::string_view(kChain[0].name) == "fj");
-    return options.mip_heuristic_fj_gpu && entry_enabled(options, kChain[0]) &&
-           !options.mip_heuristic_presolve_only;
+    return options.mip_heuristic_long_lived && options.mip_heuristic_fj_gpu &&
+           entry_enabled(options, kChain[0]) && !options.mip_heuristic_presolve_only;
 #else
     static_cast<void>(options);
     return false;
@@ -524,20 +505,20 @@ bool run_presolve(HighsMipSolver& mipsolver) {
                      options.mip_heuristic_fj_effort);
     }
 
-    // The same contract (#265): a binary with no GPU FJ asked to race it
-    // runs FJ on the CPU alone, so its row would be an option-off row under
-    // an option-on name.  Only when FJ runs at all, so a row that leaves FJ
-    // out is not discarded for naming the option.  Once per solve: a
-    // sub-MIP inherits the option, and a root restart runs this again.
-#ifndef MIP_HEURISTICS_HAS_GPU_FJ
+    // The same contract (#265): a solve asked to race GPU FJ where nothing
+    // races (a CPU build, long-lived mode off, or presolve-only) runs FJ on
+    // the CPU alone, so its row would be an option-off row under an option-on
+    // name.  Only when FJ runs at all, so a row that leaves FJ out is not
+    // discarded for naming the option.  Once per solve: a sub-MIP inherits
+    // the option, and a root restart runs this again.
     static_assert(std::string_view(kChain[0].name) == "fj");
     if (options.mip_heuristic_fj_gpu && entry_enabled(options, kChain[0]) &&
-        first_main_dispatch(mipsolver)) {
+        first_main_dispatch(mipsolver) && !long_lived_gpu_requested(options)) {
         highsLogUser(options.log_options, HighsLogType::kWarning,
-                     "mip_heuristic_fj_gpu=true needs a MIP_HEURISTICS_CUDA build; "
+                     "mip_heuristic_fj_gpu=true needs a MIP_HEURISTICS_CUDA build and "
+                     "mip_heuristic_long_lived=true, not presolve-only; "
                      "FeasibilityJump runs on the CPU only.\n");
     }
-#endif
 
     return run_sequential(mipsolver);
 }

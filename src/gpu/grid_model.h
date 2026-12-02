@@ -3,10 +3,10 @@
 // The grid climber's device model (#318, #389): a device copy of a
 // `GridModelData`, with the related-variable table built on the device.
 // Built once per presolved model and shared by every `GridClimber` on it
-// (`grid_climber.h` says what the race does with it).  Like `device_model.h`
-// it names no CUDA type, and every call reports a CUDA failure through
-// `error` and returns false (or null).  The design note on #315 (section 2)
-// has the layout and the memory formula.
+// (`grid_climber.h` says what the race does with it).  Included from `.cu`
+// and host files alike, so it names no CUDA type; every call reports a CUDA
+// failure through `error` and returns false (or null) rather than throwing.
+// The design note on #315 (section 2) has the layout and the memory formula.
 
 #include "gpu_fj_model.h"
 #include "grid_climber.h"
@@ -46,6 +46,22 @@ inline constexpr std::int64_t kGridRelatedMaxWork = std::int64_t{1} << 33U;
 // far, and the grid models built (uploaded).  Relaxed counts; any thread.
 [[nodiscard]] std::uint64_t device_allocations();
 [[nodiscard]] std::uint64_t grid_model_builds();
+
+// Creates the calling thread's current device's CUDA context (the default
+// device on a fresh thread) with `cudaDeviceScheduleBlockingSync`, so a host
+// thread waiting on the device blocks instead of spinning on a core the CPU
+// FJ workers share (#289).  On a context that already exists the flags
+// replace its own (`cudaSetDeviceFlags`).  False with `error` set on a CUDA
+// failure.  Slow on a process's first call (about 0.1-0.9 s on the laptop
+// RTX 3060) and uninterruptible, so `fj::warm_gpu` runs it off every
+// dispatch's path.
+[[nodiscard]] bool create_context(std::string& error);
+
+// Seconds to create this process's CUDA context on the current device, or a
+// negative value with `error` set.  Measured once, the first call in a
+// process; a later call finds the context made and returns its own (small)
+// cost.
+double init_context_seconds(std::string& error);
 
 class GridModel {
 public:

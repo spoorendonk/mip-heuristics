@@ -27,12 +27,11 @@ held per solve and a build can run between solves:
                                               which reduces overlap with a build
                                               rather than excluding it
 
-The GPU FJ arms (#266) need a MIP_HEURISTICS_CUDA binary, and `--dev-log` on
-the tree's first run for the report's GPU-lane counts (`[HeurSol] worker=`);
-the tree pins it, since dev logging inflates every solve's wall time.  The
-Scylla arms (#292) need one too, for cuPDLP on the GPU; `scylla_cuopt` reads
-against `scylla` and against main.  Main's per-lane counts of FJ's finds
-(`[HeurSol] lane=`, #312) need `--dev-log` the same way.  A lane is FJ slot
+The Scylla arms (#292) need a MIP_HEURISTICS_CUDA binary, for cuPDLP on the
+GPU; `scylla_cuopt` reads against `scylla` and against main.  Main's per-lane
+counts of FJ's finds (`[HeurSol] lane=`, #312) need `--dev-log` on the tree's
+first run; the tree pins it, since dev logging inflates every solve's wall
+time.  A lane is FJ slot
 `s % 16`, one slot per scheduler thread, so a host's `Thread count` caps which
 lanes run.
 
@@ -108,7 +107,6 @@ Results = dict[str, dict[int, dict[str, SolveResult]]]
 
 FJ_GPU = "mip_heuristic_fj_gpu=true"
 NO_LANES = ("mip_heuristic_fj_personas=false", "mip_heuristic_fj_exchange=false")
-FJ_ONLY = ("mip_heuristic_fpr_effort=0", "mip_heuristic_local_mip_effort=0")
 # Scylla ships off; its arms turn it on at one vanilla FJ budget, the unit of
 # every effort option, with the patience gate left at its default (off).
 SCYLLA = ("mip_heuristic_scylla_effort=1.0",)
@@ -149,12 +147,6 @@ ARMS: tuple[Arm, ...] = (
         ("mip_heuristic_fpr_lp_effort=1.0", "mip_heuristic_fj_lp_persona=true"),
         base="fpr_lp",
     ),
-    # GPU FJ (#266): climbers raced against the CPU FJ workers, on a
-    # MIP_HEURISTICS_CUDA binary.  The FJ-only pair takes FPR and LocalMIP out,
-    # so the first incumbent is FJ's or B&B's and the race shows on its own.
-    Arm("fj_gpu", (FJ_GPU,), gpu=True),
-    Arm("fj_only", FJ_ONLY),
-    Arm("fj_only_gpu", (*FJ_ONLY, FJ_GPU), base="fj_only", gpu=True),
     # The cuOpt pump variant (#211, #292): Mexi's pump on, then the same with
     # the variant, read against main and against Mexi's pump.  PDLP runs on
     # cuPDLP's GPU only in a MIP_HEURISTICS_CUDA binary.
@@ -335,13 +327,11 @@ def run(todo: list[Solve], args: argparse.Namespace, dev_log: bool = False) -> i
     """
     cap = 1.5 * len(todo) * TIME_LIMIT if args.wall_cap is None else args.wall_cap
     # Not for main's lane table: every tree has it, and most runs want no counts.
-    counted = sorted(
-        {s.arm.name for s in todo if {FJ_GPU, LONG_LIVED_ON} & set(s.arm.options)}
-    )
+    counted = sorted({s.arm.name for s in todo if LONG_LIVED_ON in s.arm.options})
     if counted and not dev_log:
         print(
             f"Warning: {', '.join(counted)} run without --dev-log, and the tree "
-            "pins that: report will have no GPU-lane or long-lived counts for them.  For "
+            "pins that: report will have no long-lived counts for them.  For "
             "counts, stop and use a fresh --output with --dev-log.",
             file=sys.stderr,
         )
@@ -742,59 +732,6 @@ def seed_spread(
     return lines
 
 
-def gpu_lane_rows(
-    results: Results, seeds: list[int], instances: list[str]
-) -> list[str]:
-    """Which FJ finds the GPU climbers made, per GPU arm, from `[HeurSol]`.
-
-    The race gives climber `c` the trace slot `num_workers + c`, and
-    `num_workers` is the thread pool's size, so an FJ acceptance from a slot at
-    or past the log's thread count is a GPU one.  Needs a dev-log tree: without
-    `[HeurSol]` lines a run counts as one without FJ finds.  Over `seeds`, as
-    the table is.
-    """
-    # Not the long-lived arms: their slots and the whole-solve race are numbered
-    # otherwise, and `long_lived_rows` counts them.
-    gpu_arms = {
-        arm.name
-        for arm in ARMS
-        if FJ_GPU in arm.options and LONG_LIVED_ON not in arm.options
-    }
-    lines: list[str] = []
-    for arm in results:
-        if arm not in gpu_arms:
-            continue
-        runs = with_finds = with_gpu = first_on_gpu = unknown = 0
-        accepted = on_gpu = 0
-        for seed in seeds:
-            seed_runs = results[arm].get(seed, {})
-            for instance in instances:
-                r = seed_runs.get(instance)
-                if r is None:
-                    continue
-                runs += 1
-                if r.thread_count is None:
-                    unknown += 1
-                    continue
-                fj = [s for s in r.heursol_samples if s.name == "fj" and s.accepted]
-                if not fj:
-                    continue
-                gpu = [s for s in fj if s.worker >= r.thread_count]
-                with_finds += 1
-                with_gpu += bool(gpu)
-                first = min(fj, key=lambda s: (s.dispatch, s.wall_ms))
-                first_on_gpu += first.worker >= r.thread_count
-                accepted += len(fj)
-                on_gpu += len(gpu)
-        lines.append(
-            f"{arm}: {runs} runs, {with_finds} with FJ finds, {with_gpu} with GPU "
-            f"finds, {first_on_gpu} whose first FJ find is a GPU one; "
-            f"{on_gpu} of {accepted} FJ acceptances on GPU slots"
-            + (f"; {unknown} runs without a thread count" if unknown else "")
-        )
-    return lines
-
-
 def fj_lane_rows(results: Results, seeds: list[int], instances: list[str]) -> list[str]:
     """Which lanes of FJ's lane table paid, in main's runs (#312).
 
@@ -804,7 +741,8 @@ def fj_lane_rows(results: Results, seeds: list[int], instances: list[str]) -> li
     so the header gives the runs' `Thread count`, past which no lane starts
     (a lane is slot `s % 16`, one slot per thread).  Lane -1 is an FJ find off
     the table, or any find in a log from before #365's `lane=`.  Needs a
-    dev-log tree, as `gpu_lane_rows` does; over `seeds`.
+    dev-log tree: without `[HeurSol]` lines a run counts as one without FJ
+    finds.  Over `seeds`.
     """
     runs = with_finds = unknown = 0
     threads: set[int] = set()
@@ -984,12 +922,6 @@ def report(args: argparse.Namespace) -> int:
         if verdicts:
             print("\nVerdicts by the rule on #341, this tree alone:\n")
             print("\n".join(verdicts))
-    gpu_lanes = gpu_lane_rows(results, args.seeds, instances)
-    if gpu_lanes and not dev_log:
-        print("\nNo GPU FJ lane counts: the tree ran without --dev-log.")
-    elif gpu_lanes:
-        print("\nGPU FJ lanes, from [HeurSol]:\n")
-        print("\n".join(gpu_lanes))
     long_lived = long_lived_rows(results, args.seeds, instances)
     if long_lived and not dev_log:
         print("\nNo long-lived counts: the tree ran without --dev-log.")

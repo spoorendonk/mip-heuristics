@@ -4,6 +4,7 @@
 // they run on and the start points they seed climbers with.
 
 #include "fj_personas.h"
+#include "gpu/gpu_fj_model.h"
 #include "Highs.h"
 #include "test_paths.h"
 
@@ -17,8 +18,8 @@
 namespace gpu_test {
 
 // Between them: negative coefficients, general integers, equality and
-// ranged rows (a `[gpu]` case in `test_gpu_fj.cpp` checks the first two
-// are present).
+// ranged rows (a case in `test_gpu_fj.cpp` checks the first two are
+// present).
 inline constexpr std::array<const char*, 6> kInstances = {"egout.mps", "flugpl.mps", "bell5.mps",
                                                           "p0548.mps", "gt2.mps",    "gesa2.mps"};
 
@@ -27,10 +28,8 @@ inline void read(Highs& highs, const char* instance) {
     REQUIRE(highs.readModel(instances_dir() + "/" + instance) == HighsStatus::kOk);
 }
 
-// FJ's own start, `FjWorker`'s with no point to take.  `Model` is either
-// GPU model (`GpuFjModel`, `GridModelData`): both name the bounds alike.
-template <typename Model>
-std::vector<double> bound_start(const Model& m) {
+// FJ's own start, `FjWorker`'s with no point to take.
+inline std::vector<double> bound_start(const gpu_fj::GridModelData& m) {
     std::vector<double> x(static_cast<size_t>(m.ncol));
     for (std::int32_t j = 0; j < m.ncol; ++j) {
         x[j] = fj_bound_start(m.col_lower[j], m.col_upper[j]);
@@ -40,8 +39,7 @@ std::vector<double> bound_start(const Model& m) {
 
 // A point with no special structure: inside each column's bounds, off
 // their midpoint, integral on integer columns.
-template <typename Model>
-std::vector<double> interior_start(const Model& m) {
+inline std::vector<double> interior_start(const gpu_fj::GridModelData& m) {
     std::vector<double> x(static_cast<size_t>(m.ncol));
     for (std::int32_t j = 0; j < m.ncol; ++j) {
         const double up = m.col_upper[j];

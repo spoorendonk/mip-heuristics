@@ -86,15 +86,16 @@ struct LongLivedSlotSpec {
     return slots != 0 && hardware != 0 && static_cast<size_t>(threads) + slots > hardware;
 }
 
-// Whether a solve with an owner runs the whole-solve GPU race (#340):
-// `mip_heuristic_fj_gpu` on and FJ's chain entry enabled (its effort above
-// zero and `mip_heuristic_run_feasibility_jump`), whatever
+// Whether a solve runs the whole-solve GPU race (#340), the only one (#423):
+// `mip_heuristic_long_lived` and `mip_heuristic_fj_gpu` on and FJ's chain
+// entry enabled (its effort above zero and
+// `mip_heuristic_run_feasibility_jump`), whatever
 // `mip_heuristic_long_lived_threads` says, and `mip_heuristic_presolve_only`
 // off: the owner starts before that exit, so a presolve-only run would race
-// only the chain's wall time, and its chain FJ keeps the GPU instead.  Always
-// false in a tree without
-// `MIP_HEURISTICS_HAS_GPU_FJ`.  Defined beside the chain table
-// (mode_dispatch.cpp).
+// only the chain's wall time.  Always false in a tree without
+// `MIP_HEURISTICS_HAS_GPU_FJ`.  A main solve it is false for warns that
+// `mip_heuristic_fj_gpu` is ignored (`run_presolve`).  Defined beside the
+// chain table (mode_dispatch.cpp).
 [[nodiscard]] bool long_lived_gpu_requested(const HighsOptions& options);
 
 // Whether Scylla is enabled and its slot is withheld all the same: the GPU
