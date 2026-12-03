@@ -285,7 +285,7 @@ $$
 
 ### Chain entries off by default
 
-- Scylla: on the benchmark it dispatched on every solve and produced no accepted incumbent.
+- Scylla: on the [benchmark](results.md) it dispatched on every solve and produced no accepted incumbent.
 - Ruin-and-repair: on instances HiGHS does not solve it was active on some and gained nothing; its primal integral was within noise of the default's.
 - Recombination: on the same instances it was active on some and gained nothing; its primal integral was slightly worse than the default's.
 
