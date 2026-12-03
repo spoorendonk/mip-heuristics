@@ -139,7 +139,8 @@ struct LongLivedOwner::Slot {
                // No terminator: `terminatorTerminated` writes, and only the
                // solving thread may.
                .terminator = {},
-               .stop = &owner.stop_} {}
+               .stop = &owner.stop_,
+               .fj_start_weights = owner.fj_start_weights()} {}
 
     LongLivedSlotSpec spec;
     LongLivedSink sink;
@@ -219,6 +220,7 @@ void LongLivedOwner::start_gpu() {
     }
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
     const ProblemView& problem = view();
+    fj_weights_.clear();
     const LongLivedSlotSpec spec{
         // FJ's name, as its `[HeurSol]` lines (from the source tag) carry
         // it, so the parser binds them by name and dispatch; `gpu_steps`
@@ -233,13 +235,22 @@ void LongLivedOwner::start_gpu() {
     const HighsTimer* timer = &mipsolver_.timer_;
     slot->start_s = timer->read();
     // `race_long_lived` throws nothing, so `end_s` is always written.
-    start([slot, timer, &problem](LongLivedOwner& /*owner*/) {
+    start([slot, timer, &problem](LongLivedOwner& owner) {
         fj::race_long_lived(problem, slot->exec, slot->spec.worker, slot->source, slot->sink,
-                            *slot->gpu);
+                            *slot->gpu, &owner.fj_weights_);
         slot->effort = slot->gpu->effort;
         slot->end_s = timer->read();
     });
 #endif
+}
+
+const SharedFjWeights* LongLivedOwner::fj_start_weights() const {
+#ifdef MIP_HEURISTICS_HAS_GPU_FJ
+    const bool raced = long_lived_gpu_requested(*mipsolver_.options_mip_);
+#else
+    const bool raced = false;
+#endif
+    return raced ? &fj_weights_ : nullptr;
 }
 
 size_t LongLivedOwner::start_slots(std::span<const LongLivedSlotSpec> specs) {
@@ -396,6 +407,9 @@ void LongLivedOwner::charge_slots(SlotStop why) {
     }
     slots_.clear();
     gpu_slot_.reset();
+    // The race is joined; what it published is over the model a restart
+    // replaces.
+    fj_weights_.clear();
     pump_setup_.reset();
     view_.reset();
     csc_ = CscMatrix{};

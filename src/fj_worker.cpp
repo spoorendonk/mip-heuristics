@@ -138,10 +138,9 @@ void FjWorker::reset(std::span<const double> start, uint32_t seed, size_t total_
     first_solve_done_ = false;
     network_basis_ = {};
     if (impl_) {
-        impl_->solver.setWeightPolicy(to_solver_policy(weight_policy_));
+        apply_weights(true);
         impl_->solver.setMovePolicy(to_solver_policy(move_policy_, seed_));
         impl_->solver.clearNetworkBasis();
-        impl_->solver.resetWeights();
         impl_->solver.resetSearch(static_cast<int>(seed_));
     }
 }
@@ -161,6 +160,7 @@ std::pair<double, double> fj_bounds(const ProblemView& problem, HighsInt col) {
 }
 
 std::atomic<size_t> g_models_built{0};
+std::function<void(const FjAppliedWeightsForTest&)> g_weights_observer;
 // Lifts left until one is refused (`reject_lift_for_test`); 0: none.
 std::atomic<size_t> g_lifts_until_reject{0};
 
@@ -196,7 +196,7 @@ void FjWorker::build_model() {
     // per-row scratch from the rows present.
     add_cutoff_row();
     add_exchange_groups();
-    impl_->solver.setWeightPolicy(to_solver_policy(weight_policy_));
+    apply_weights(false);
     impl_->solver.setMovePolicy(to_solver_policy(move_policy_, seed_));
     // After the columns and rows: the pivot's scratch is sized from them.
     set_network_basis(std::move(network_basis_), network_temperature_);
@@ -208,6 +208,52 @@ void FjWorker::set_weight_policy(const FjWeightPolicy& policy) {
 
 void FjWorker::set_move_policy(const FjMovePolicy& policy) {
     move_policy_ = policy;
+}
+
+void FjWorker::set_start_weights(const SharedFjWeights* shared) {
+    if (shared == nullptr || !shared->copy(start_weights_)) {
+        start_weights_.left.clear();
+        start_weights_.right.clear();
+    }
+}
+
+void FjWorker::set_weights_observer_for_test(
+    std::function<void(const FjAppliedWeightsForTest&)> observer) {
+    g_weights_observer = std::move(observer);
+}
+
+void FjWorker::apply_weights(bool reset_weights) {
+    // cuOpt's CPU climber beside the GPU FJ takes the GPU's objective weight
+    // in place of its lane's (`do_fj_solve`'s `h_objective_weight`, the
+    // field its portfolio otherwise sets per lane): here the policy's
+    // initial objective weight, which FJ scales as it does a lane's own.
+    const auto nrow = static_cast<size_t>(problem_.nrow);
+    const bool from_gpu = start_weights_.left.size() == nrow && start_weights_.right.size() == nrow;
+    FjWeightPolicy policy = weight_policy_;
+    if (from_gpu) {
+        policy.initial_objective_weight = static_cast<double>(start_weights_.objective);
+    }
+    impl_->solver.setWeightPolicy(to_solver_policy(policy));
+    if (reset_weights) {
+        impl_->solver.resetWeights();
+    }
+    if (from_gpu) {
+        for (size_t k = 0; k < constraint_side_.size(); ++k) {
+            const auto row = static_cast<size_t>(constraint_side_[k] / 2);
+            const std::int32_t weight =
+                constraint_side_[k] % 2 == 0 ? start_weights_.left[row] : start_weights_.right[row];
+            impl_->solver.setConstraintWeight(static_cast<int>(k), static_cast<double>(weight));
+        }
+    }
+    if (g_weights_observer) {
+        FjAppliedWeightsForTest applied{.constraint_side = constraint_side_,
+                                        .weights = std::vector<double>(constraint_side_.size()),
+                                        .objective_weight = impl_->solver.currentObjectiveWeight()};
+        for (size_t k = 0; k < constraint_side_.size(); ++k) {
+            applied.weights[k] = impl_->solver.constraintWeight(static_cast<int>(k));
+        }
+        g_weights_observer(applied);
+    }
 }
 
 void FjWorker::set_network_basis(FjNetworkBasis basis, double temperature) {
@@ -272,19 +318,25 @@ void FjWorker::add_rows() {
     const std::vector<HighsInt>& ar_start = *problem_.ar_start;
     const HighsInt* ar_index = problem_.ar_index->data();
     const double* ar_value = problem_.ar_value->data();
-    for (HighsInt row = 0; row < problem_.nrow; ++row) {
+    // FJ's constraint indices run from 0 in the order added; a row with no
+    // coefficients adds none, and `addConstraint` returns `INT_MAX` or
+    // `INT_MIN` for it instead of an index.
+    constraint_side_.clear();
+    const auto add = [&](HighsInt row, int side, RowType sense, double rhs) {
         const HighsInt row_num_nz = ar_start[row + 1] - ar_start[row];
-        const HighsInt* row_index = ar_index + ar_start[row];
-        const double* row_value = ar_value + ar_start[row];
+        const int added = impl_->solver.addConstraint(
+            sense, rhs, row_num_nz, ar_index + ar_start[row], ar_value + ar_start[row], 0);
+        fj_nonzeros_ += static_cast<size_t>(row_num_nz);
+        if (std::cmp_equal(added, constraint_side_.size())) {
+            constraint_side_.push_back(static_cast<std::int32_t>((2 * row) + side));
+        }
+    };
+    for (HighsInt row = 0; row < problem_.nrow; ++row) {
         if (std::isfinite(row_lower[row])) {
-            impl_->solver.addConstraint(RowType::Gte, row_lower[row], row_num_nz, row_index,
-                                        row_value, 0);
-            fj_nonzeros_ += static_cast<size_t>(row_num_nz);
+            add(row, 0, RowType::Gte, row_lower[row]);
         }
         if (std::isfinite(row_upper[row])) {
-            impl_->solver.addConstraint(RowType::Lte, row_upper[row], row_num_nz, row_index,
-                                        row_value, 0);
-            fj_nonzeros_ += static_cast<size_t>(row_num_nz);
+            add(row, 1, RowType::Lte, row_upper[row]);
         }
     }
 }

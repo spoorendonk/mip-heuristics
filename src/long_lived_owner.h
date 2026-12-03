@@ -19,6 +19,7 @@
 // Everything that reaches HiGHS goes through `drain`.
 
 #include "deadline.h"
+#include "fj_start_weights.h"
 #include "heuristic_context.h"
 #include "incumbent_sink.h"
 #include "solution_pool.h"
@@ -273,6 +274,14 @@ public:
     // `stop`.
     void rethrow();
 
+    // The GPU race's latest weights (#376), which the presolve chain's FJ
+    // and every long-lived FJ slot start their workers from, in a GPU tree
+    // with the race requested; null otherwise.  Empty until the current
+    // race's first launch ends: `start_gpu` and the booking of its slot
+    // (`charge_slots`) clear it, so a restart's model never sees an older
+    // epoch's.  Any thread.
+    [[nodiscard]] const SharedFjWeights* fj_start_weights() const;
+
     // Admit HiGHS's incumbent to the pool if its bound has fallen since the
     // pool last saw it.  HiGHS does not record which of its components
     // found an incumbent, so B&B, its own heuristics, sub-MIPs and
@@ -412,6 +421,8 @@ private:
     std::unique_ptr<scylla::Setup> pump_setup_;
     // The GPU race's slot, null while it does not run.
     std::unique_ptr<Slot> gpu_slot_;
+    // Its race publishes here (`fj_start_weights`).
+    SharedFjWeights fj_weights_;
     // Across restarts, for the solve's one warning: some phase's race had
     // every climber seeded; some phase's failed, so none starts again.
     bool gpu_raced_ = false;

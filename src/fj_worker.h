@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fj_personas.h"
+#include "fj_start_weights.h"
 #include "heuristic_context.h"
 #include "structure.h"
 #include "worker_base.h"
@@ -8,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <span>
@@ -21,6 +23,16 @@ struct EqualityReduction;
 // an attempt stops no sooner than this many effort units, unless its caller
 // holds it to its budget with `FjWorker::hold_to_budget` (#309).
 constexpr size_t kFjCallbackEffort = 500000;
+
+// What `FjWorker` handed FJ's solver as its starting weights, read back from
+// the solver right after (#376): per FJ constraint, the cutoff row left out,
+// its model row and side as `2 * row + side` (0 the lower side, 1 the upper)
+// and its weight, and the objective weight.  For the tests.
+struct FjAppliedWeightsForTest {
+    std::span<const std::int32_t> constraint_side;
+    std::vector<double> weights;
+    double objective_weight = 0.0;
+};
 
 // FeasibilityJump worker.  Owns a FeasibilityJumpSolver
 // and supports pause/resume across attempt boundaries via the `resume`
@@ -68,7 +80,8 @@ public:
     // per slot instead of building FJ's model for every attempt, and so do
     // FJ's own slots, fpr_lp's FJ lane and the Scylla pump (#323).  FJ's
     // constraint weights go back to 1 too.  `test_fj_reuse.cpp` checks this
-    // with and without exchange rows.  The cutoff row is in the model or not
+    // with and without exchange rows; start weights (`set_start_weights`)
+    // replace the 1s.  The cutoff row is in the model or not
     // from construction on, so `cutoff` must be finite exactly when the
     // constructor's was, else the reset is refused and the worker finishes;
     // a finite one moves the row's RHS.  `hold_to_budget` stays as it was.
@@ -105,6 +118,20 @@ public:
     void set_weight_policy(const FjWeightPolicy& policy);
     // The move policy, likewise (#367; `lane_move_policy`).
     void set_move_policy(const FjMovePolicy& policy);
+    // The GPU climber's weights this worker's next search starts from
+    // (#376), copied out of `shared` into the worker's own buffer; null, or
+    // nothing published, means none.  Taken when FJ's model is built and at
+    // the next `reset`, so set it before the `reset` it is for.  With
+    // weights for the model's `nrow` rows, FJ's constraint from row `i`'s
+    // lower side starts at `left[i]`, one from its upper side at `right[i]`,
+    // the cutoff row at 1, and the objective weight is the weight policy's
+    // initial one replaced by `objective`; with any other count, none.
+    void set_start_weights(const SharedFjWeights* shared);
+    // Test hook (#376): called on the worker's thread each time FJ's
+    // weights are set, at the model's build and at every `reset`; empty for
+    // none.  Set it before any worker runs.
+    static void set_weights_observer_for_test(
+        std::function<void(const FjAppliedWeightsForTest&)> observer);
     // cuOpt's fundamental-cycle pivot on `basis`, a kept network start's
     // tree (#384; `lane_pivots`), annealing at `temperature` above 0: handed
     // to FJ when its model is built, or at once if it is.  A `reset`, which
@@ -179,6 +206,10 @@ private:
     void add_exchange_groups();
     // FJ's start, `start_` clamped into FJ's bounds, into `impl_->col_value`.
     void fill_start();
+    // The weight policy, then `start_weights_` if they fit the model, into
+    // FJ's solver (`set_start_weights`); `reset` restores FJ's own weights
+    // in between.
+    void apply_weights(bool reset_weights);
 
     std::unique_ptr<Impl> impl_;
 
@@ -194,6 +225,11 @@ private:
     const std::span<const ExactKRow> exchange_rows_;
     FjWeightPolicy weight_policy_;
     FjMovePolicy move_policy_;
+    // Empty `left` for none (`set_start_weights`).
+    FjStartWeights start_weights_;
+    // Per FJ constraint from a model row, in FJ's order, `2 * row + side`;
+    // the cutoff row, added last, has none.
+    std::vector<std::int32_t> constraint_side_;
     // Held until FJ's model is built, then handed over and dropped.
     FjNetworkBasis network_basis_;
     double network_temperature_ = 0.0;

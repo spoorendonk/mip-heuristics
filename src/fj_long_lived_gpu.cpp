@@ -6,6 +6,7 @@
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
 
 #include "fj_personas.h"
+#include "fj_start_weights.h"
 #include "gpu/grid_climber.h"
 #include "gpu/grid_model.h"
 #include "gpu/host_model.h"
@@ -53,7 +54,8 @@ class GridRace {
 public:
     GridRace(gpu_fj::GridClimber& climber, const gpu_fj::GridModelData& model,
              const ProblemView& problem, const ExecutionContext& exec, int worker,
-             const RestartSource& source, SolutionSink& sink, GpuRaceReport& report)
+             const RestartSource& source, SolutionSink& sink, GpuRaceReport& report,
+             SharedFjWeights* weights)
         : climber_(climber),
           model_(model),
           problem_(problem),
@@ -61,6 +63,7 @@ public:
           source_(source),
           sink_(sink),
           report_(report),
+          weights_(weights),
           lanes_(static_cast<size_t>(climber.count())) {
         // A CPU slot `w` seeds `random_seed + w` (`fj.cpp`'s `make_state`);
         // climber `c` is slot `worker + c`, past every CPU slot.
@@ -91,7 +94,7 @@ public:
         while (!exec_.past_deadline()) {
             aim();
             if (!climber_.launch(steps_per_launch, report_.error) || !finish_launch() ||
-                !harvest()) {
+                !harvest() || !publish_weights()) {
                 return false;
             }
         }
@@ -197,6 +200,19 @@ private:
         return true;
     }
 
+    // Climber 0's weights, for the CPU FJ lanes raced against it (#376):
+    // between launches, the only time `export_weights` may read them.
+    bool publish_weights() {
+        if (weights_ == nullptr) {
+            return true;
+        }
+        if (!climber_.export_weights(0, exported_, report_.error)) {
+            return false;
+        }
+        weights_->publish(exported_.left, exported_.right, exported_.objective);
+        return true;
+    }
+
     // `report`'s effort and steps from every lane, after each change.
     void tally() {
         size_t effort = 0;
@@ -216,16 +232,19 @@ private:
     const RestartSource& source_;
     SolutionSink& sink_;
     GpuRaceReport& report_;
+    SharedFjWeights* weights_;
     std::vector<Lane> lanes_;
     double target_ = std::numeric_limits<double>::infinity();
     bool sent_target_ = false;
     std::vector<double> point_;
     std::vector<double> start_;
     std::vector<double> best_;
+    gpu_fj::GridClimber::Weights exported_;
 };
 
 void race_on_gpu(const ProblemView& problem, const ExecutionContext& exec, int worker,
-                 const RestartSource& source, SolutionSink& sink, GpuRaceReport& report) {
+                 const RestartSource& source, SolutionSink& sink, GpuRaceReport& report,
+                 SharedFjWeights* weights) {
     // The host model first: FJ refuses these bounds on the CPU too, so the
     // option changes nothing and no warning is due, not even a failed
     // context's.
@@ -259,7 +278,7 @@ void race_on_gpu(const ProblemView& problem, const ExecutionContext& exec, int w
         }
         return;
     }
-    GridRace race(*climber, data, problem, exec, worker, source, sink, report);
+    GridRace race(*climber, data, problem, exec, worker, source, sink, report, weights);
     if (!race.seed_all()) {
         return;
     }
@@ -271,12 +290,13 @@ void race_on_gpu(const ProblemView& problem, const ExecutionContext& exec, int w
 }  // namespace
 
 void race_long_lived(const ProblemView& problem, const ExecutionContext& exec, int worker,
-                     const RestartSource& source, SolutionSink& sink, GpuRaceReport& report) {
+                     const RestartSource& source, SolutionSink& sink, GpuRaceReport& report,
+                     SharedFjWeights* weights) {
     // A no-op when `EarlyFj` started it, which it does under this race's
     // gate (`long_lived_gpu_requested`); its destructor waits for it.
     warm_gpu();
     try {
-        race_on_gpu(problem, exec, worker, source, sink, report);
+        race_on_gpu(problem, exec, worker, source, sink, report, weights);
     } catch (const std::exception& e) {
         report.error = e.what();
     } catch (...) {

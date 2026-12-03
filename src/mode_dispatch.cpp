@@ -246,6 +246,11 @@ bool run_sequential(HighsMipSolver& mipsolver) {
         return false;
     }
     ExecutionContext exec = make_exec(mipsolver);
+    // The chain's FJ races the long-lived GPU climber, which spans it, so
+    // its workers start from the climber's weights (#376).
+    if (mipsolver.long_lived_ != nullptr) {
+        exec.fj_start_weights = mipsolver.long_lived_->fj_start_weights();
+    }
 
     // Check out before the transpose, not only before each heuristic.  Each
     // heuristic used to build its own CSC behind its own deadline check, so

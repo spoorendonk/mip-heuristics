@@ -296,6 +296,15 @@ bool drops_reduction(FjState& state) {
     return drop;
 }
 
+// Raced against the GPU climber, every worker starts from its latest
+// weights (#376), unless it searches a reduced model (#387), whose rows are
+// not the climber's: the slot's own model, `problem`'s rows under propagated
+// domains or not, has them.
+const SharedFjWeights* start_weights_for(const ProblemView& searched, const ProblemView& problem,
+                                         const ExecutionContext& exec) {
+    return searched.row_lower == problem.row_lower ? exec.fj_start_weights : nullptr;
+}
+
 // Put a fresh worker in the slot, replacing a finished one.  A lane start's
 // charge comes back for the caller to add to the attempt, and is already
 // taken off the worker's own budget and added to its trace base.
@@ -384,9 +393,11 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
     const std::span<const ExactKRow> exchange_rows =
         state.exchange ? std::span<const ExactKRow>(lanes.structure.exact_k)
                        : std::span<const ExactKRow>();
+    const SharedFjWeights* start_weights = start_weights_for(searched, problem, exec);
     // The model, the exchange rows and the absent cutoff are the slot's, so
     // a rebuild resets the worker it has (#323): as a fresh one would search.
     if (state.worker && !g_fresh_rebuilds && !drop_reduction) {
+        state.worker->set_start_weights(start_weights);
         state.worker->reset(start, seed, per_worker, budget.worker_stale, state.trace);
     } else {
         state.worker = std::make_unique<FjWorker>(
@@ -394,6 +405,7 @@ StartCharge build_worker(FjState& state, Rng& rng, const ProblemView& problem,
             state.trace, std::numeric_limits<double>::infinity(), exchange_rows);
         state.worker->set_weight_policy(state.weights);
         state.worker->set_move_policy(state.moves);
+        state.worker->set_start_weights(start_weights);
         if (reduced) {
             state.worker->set_reduction(state.lane->reduction.get(), &state.lane->view);
         }

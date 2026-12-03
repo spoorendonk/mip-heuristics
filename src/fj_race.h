@@ -67,10 +67,14 @@ void warn_gpu_failure(const HighsLogOptions& log_options, bool raced, const std:
 // CUDA context (`warm_gpu`), seeds each climber from `source` (FJ's own
 // start where that has no point), aims it below `sink`'s best, offers what
 // it finds through `sink` as slot `worker + c`, and seeds a finished climber
-// again with its weights kept.  Everything it has to say goes in `report`.
-// Nothing it throws leaves it: a throw is a failure, in `report.error`.
+// again with its weights kept.  After every launch it publishes climber
+// 0's weights into `weights` unless that is null (#376), for the CPU FJ
+// lanes raced against it; before the first launch ends it publishes none.
+// Everything it has to say goes in `report`.  Nothing it throws leaves it:
+// a throw is a failure, in `report.error`.
 void race_long_lived(const ProblemView& problem, const ExecutionContext& exec, int worker,
-                     const RestartSource& source, SolutionSink& sink, GpuRaceReport& report);
+                     const RestartSource& source, SolutionSink& sink, GpuRaceReport& report,
+                     SharedFjWeights* weights);
 
 // How long `race_long_lived` sleeps between two `poll`s of a launch, and
 // between two looks at a CUDA context still being created.  With the two

@@ -120,6 +120,7 @@ add_library(mip_heuristics_core STATIC
     src/fj_unit_commitment_start.cpp
     src/fj_personas.cpp
     src/fj_personas.h
+    src/fj_start_weights.h
     src/fj_substitution.cpp
     src/fj_substitution.h
     src/fj_worker.cpp
@@ -487,7 +488,8 @@ endif()
 add_executable(mip_heuristics_core_tests tests/test_core.cpp tests/test_fj_personas.cpp
     tests/test_paths.cpp tests/test_ruin_repair.cpp tests/test_recombine.cpp
     tests/test_fj_exchange.cpp tests/test_fj_weight_policy.cpp tests/test_fj_move_policy.cpp
-    tests/test_fj_network_pivot.cpp tests/test_fj_reuse.cpp tests/test_core_standalone.cpp)
+    tests/test_fj_network_pivot.cpp tests/test_fj_reuse.cpp tests/test_fj_start_weights.cpp
+    tests/test_core_standalone.cpp)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(mip_heuristics_core_tests PRIVATE -Werror=unused-result -Werror=switch
                                                             ${_mip_fp_flags})

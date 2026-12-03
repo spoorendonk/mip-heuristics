@@ -14,6 +14,7 @@
 
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
 #include "fj_race.h"
+#include "fj_start_weights.h"
 #include "fj_worker.h"
 #include "gpu/grid_model.h"
 
@@ -442,7 +443,7 @@ TEST_CASE("fj_race: the long-lived race offers a feasible find and ends on its s
         fj::GpuRaceReport report;
         std::atomic<bool> returned{false};
         std::thread race([&] {
-            fj::race_long_lived(s.problem, s.exec, 3, none, sink, report);
+            fj::race_long_lived(s.problem, s.exec, 3, none, sink, report, nullptr);
             returned.store(true, std::memory_order_release);
         });
         // Until a find, or a race that ended on its own (a failure, which
@@ -466,6 +467,67 @@ TEST_CASE("fj_race: the long-lived race offers a feasible find and ends on its s
         REQUIRE(report.steps > 0);
         REQUIRE(report.effort > 0);
         REQUIRE(is_feasible(highs.getLp(), sink.solution));
+    }
+}
+
+// #376: the race publishes its climber's weights after a launch, one per
+// model row on each side, equal on both (cuOpt's export), objective 0 in
+// feasibility mode; a CPU FJ lane handed them starts from exactly those
+// weights.  No clock: the stop comes once something is published.
+TEST_CASE("fj_race: a CPU lane starts from the weights the race published",
+          "[gpu][fj_gpu][fj_start_weights]") {
+    for (const char* instance : {"egout.mps", "bell5.mps"}) {
+        INFO(instance);
+        Highs highs;
+        read(highs, instance);
+        Setup s(highs.getLp(), highs.getOptions().log_options);
+        std::atomic<bool> stop{false};
+        s.exec.stop = &stop;
+        BestSink sink(*s.problem.integrality, 0);
+        const RestartSource none = [](Rng& /*rng*/, std::vector<double>& /*out*/) { return false; };
+        fj::GpuRaceReport report;
+        SharedFjWeights shared;
+        std::atomic<bool> returned{false};
+        std::thread race([&] {
+            fj::race_long_lived(s.problem, s.exec, 3, none, sink, report, &shared);
+            returned.store(true, std::memory_order_release);
+        });
+        FjStartWeights polled;
+        while (!returned.load(std::memory_order_acquire) && !shared.copy(polled)) {
+            std::this_thread::yield();
+        }
+        stop.store(true, std::memory_order_relaxed);
+        race.join();
+        INFO(report.error);
+        REQUIRE(report.error.empty());
+        FjStartWeights published;
+        REQUIRE(shared.copy(published));
+        const auto nrow = static_cast<size_t>(s.problem.nrow);
+        REQUIRE(published.left.size() == nrow);
+        REQUIRE(published.right == published.left);
+        REQUIRE(published.objective == 0);
+
+        std::vector<double> weights;
+        std::vector<std::int32_t> sides;
+        double objective_weight = -1.0;
+        FjWorker::set_weights_observer_for_test([&](const FjAppliedWeightsForTest& a) {
+            weights = a.weights;
+            sides.assign(a.constraint_side.begin(), a.constraint_side.end());
+            objective_weight = a.objective_weight;
+        });
+        BestSink lane_sink(*s.problem.integrality, 0);
+        s.exec.stop = nullptr;
+        FjWorker lane(s.problem, s.exec, lane_sink, 1 << 20, 1 << 20, 11, {}, WorkerTrace{});
+        lane.set_start_weights(&shared);
+        static_cast<void>(lane.run_attempt(1 << 10));
+        FjWorker::set_weights_observer_for_test({});
+        REQUIRE_FALSE(sides.empty());
+        REQUIRE(weights.size() == sides.size());
+        for (size_t k = 0; k < sides.size(); ++k) {
+            const auto row = static_cast<size_t>(sides[k] / 2);
+            CHECK(weights[k] == static_cast<double>(published.left[row]));
+        }
+        CHECK(objective_weight == 0.0);
     }
 }
 

@@ -19,6 +19,7 @@
 
 struct HighsLogOptions;
 class LeastViolatedPoint;
+class SharedFjWeights;
 class SolutionSink;
 
 // Common execution scaffold for the four presolve heuristics (issue #94).
@@ -562,6 +563,13 @@ struct ExecutionContext {
     // shared one calls it from every slot's thread.  The presolve dispatch
     // never reads it.
     std::function<bool()> restart_now;
+
+    // The GPU climber's latest weights, which every FJ worker `fj::run` and
+    // `fj::run_until_stopped` build or reset starts from (#376), or null.
+    // Thread-safe.  The HiGHS adapter sets it, in a GPU tree with the
+    // long-lived race requested, on the presolve chain's context and on
+    // each long-lived slot's; no other heuristic reads it.
+    const SharedFjWeights* fj_start_weights = nullptr;
 
     // The write-free half of "should we stop?": the caller's stop flag or
     // the wall-clock deadline.  Any worker thread may call it.

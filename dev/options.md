@@ -4110,9 +4110,16 @@ The grid climber on the GPU (`gpu_fj::GridClimber`,
   in long-lived mode, one grid climber races for the whole solve on an owner
   thread (#340); its design note, memory formula, effort unit and threshold
   are on #315. Any other run with the option on warns once per solve and
-  runs FJ on the CPU only (#423). `dev/internals.md`, fj, has the race and
-  its threading; [Observability](#observability), the warnings and
-  `gpu_steps`.
+  runs FJ on the CPU only (#423). While it races, every CPU FJ worker of
+  the chain and of the long-lived slots starts from the climber's weights
+  as published after its last completed launch (#376, cuOpt's
+  `do_fj_solve`, v26.08): each row's larger weight on both sides, and the
+  climber's objective weight (0 in feasibility mode) as the weight policy's
+  `initial_objective_weight`, replacing the lane's (FJ divides it by the
+  objective's mean |cost|, as it does a lane's, which puts it in cuOpt's
+  units). A worker built before the first launch ends keeps FJ's own 1s.
+  `dev/internals.md`, fj, has the race and its threading;
+  [Observability](#observability), the warnings and `gpu_steps`.
 
 ### `tabu`, `tabu_tenure_min`, `tabu_tenure_max`, `small_move_tabu_threshold`, `small_move_tabu_tenure` — the grid climber's move memory
 

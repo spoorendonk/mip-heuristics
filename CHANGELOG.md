@@ -138,6 +138,13 @@ linked from each entry.
 
 ### Changed
 
+- **CPU FJ raced against the GPU climber starts from its weights** (#376,
+  part of #312): with `mip_heuristic_long_lived` and `mip_heuristic_fj_gpu`
+  on in a `MIP_HEURISTICS_CUDA` build, every FJ worker the presolve chain
+  or a long-lived slot builds or resets takes the climber's constraint
+  weights, as of its last completed launch, and its objective weight in
+  place of the lane's initial one, as cuOpt's CPU climbers beside its GPU
+  FJ do. A default run is unchanged: both options are off.
 - **A hopeless pool offer costs nothing** (#328): an offer the solution pool
   refuses on its objective alone no longer copies or allocates. What the pool
   holds is unchanged.
