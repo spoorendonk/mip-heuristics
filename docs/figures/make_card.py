@@ -37,8 +37,9 @@ BLURB = ("Primal heuristics for", "mixed-integer programming")
 ACCENT = "#be123c"
 TINT = "#ffe4e6"
 FIGURE = HERE / "primal-gap-light.svg"
-# The part of the figure to show, in its own coordinates: all of it.
-FIGURE_VIEW = "0 0 640 286"
+# The part of the figure to show, in its own coordinates: the plot, from its
+# axes (x 52 to 624, y 14 to 244) with room for the curves' stroke.
+FIGURE_VIEW = "48 10 580 238"
 
 # Type sizes, set by eye so that the longest line fills the panel's width.
 NAME_SIZE = 76
@@ -85,9 +86,16 @@ DOCS: Link = (DOCS_ICON, f"spoorendonk.dk/{NAME}")
 
 
 def figure_body() -> str:
-    """The figure's marks, without its root element and title."""
+    """The figure's axes and curves: no root element, title or text.
+
+    A card's figure carries no words, which would be too small to read, so
+    the labels and legend go, and with them the ticks and the legend's
+    swatches, the figure's only top-level <line>s.
+    """
     svg = FIGURE.read_text()
     svg = re.sub(r"<title>.*?</title>", "", svg, flags=re.DOTALL)
+    svg = re.sub(r"<text[^>]*>.*?</text>", "", svg, flags=re.DOTALL)
+    svg = re.sub(r"^<line [^>]*/>\n", "", svg, flags=re.MULTILINE)
     return re.sub(r"</?svg[^>]*>", "", svg)
 
 
