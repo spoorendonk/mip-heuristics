@@ -22,7 +22,7 @@ struct FjStartWeights {
 // The GPU climber's latest weights, published by the race's thread after
 // each launch and copied by any FJ slot's thread when it builds or resets a
 // worker.  Empty until the first publish and after a `clear`.  `applied`
-// counts the worker starts and rebuilds that searched from them since the
+// counts the worker builds and resets that applied them since the
 // last `clear` (`FjWorker::apply_weights` calls `count_applied`): the race's
 // `[Heur]` line reports it as `weights_applied`.
 class SharedFjWeights {

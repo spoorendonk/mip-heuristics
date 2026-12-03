@@ -217,6 +217,8 @@ TEST_CASE("fj_start_weights: every worker of a run_until_stopped slot starts fro
         }
         CHECK(a.objective_weight == 0.0);
     }
+    // Every build and reset that applied them counted.
+    CHECK(shared.applied() == seen.size());
 }
 
 TEST_CASE("fj_start_weights: a copy alone counts nothing, and a clear zeroes the count",
@@ -227,6 +229,8 @@ TEST_CASE("fj_start_weights: a copy alone counts nothing, and a clear zeroes the
     const Setup s(lp, highs.getOptions().log_options);
     BestSink sink(*s.problem.integrality, 0);
     SharedFjWeights shared;
+    FjStartWeights out;
+    CHECK_FALSE(shared.copy(out));
     shared.publish(std::vector<std::int32_t>{3, 10, 5, 20}, std::vector<std::int32_t>{4, 11, 6, 7},
                    0);
     // Taken, never searched: a worker stopped before its first attempt.
@@ -237,6 +241,8 @@ TEST_CASE("fj_start_weights: a copy alone counts nothing, and a clear zeroes the
     fj.set_start_weights(&shared);
     static_cast<void>(fj.run_attempt(kAttemptBudget));
     CHECK(shared.applied() == 1);
+    // A clear empties the snapshot too, so no epoch's weights reach the next.
     shared.clear();
     CHECK(shared.applied() == 0);
+    CHECK_FALSE(shared.copy(out));
 }

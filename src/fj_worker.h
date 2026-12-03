@@ -127,7 +127,8 @@ public:
     // the cutoff row at 1, and the objective weight is the weight policy's
     // initial one replaced by `objective`; with any other count, none.  Each
     // model build or reset that applies them counts once on `shared`
-    // (`SharedFjWeights::count_applied`).
+    // (`SharedFjWeights::count_applied`), so `shared` must outlive the
+    // worker's last build or reset.
     void set_start_weights(const SharedFjWeights* shared);
     // Test hook (#376): called on the worker's thread each time FJ's
     // weights are set, at the model's build and at every `reset`; empty for
