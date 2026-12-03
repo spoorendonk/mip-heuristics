@@ -212,3 +212,20 @@ TEST_CASE("fj_start_weights: every worker of a run_until_stopped slot starts fro
         CHECK(a.objective_weight == 0.0);
     }
 }
+
+TEST_CASE("fj_start_weights: reads counts the copies that found weights, until a clear",
+          "[fj][fj_start_weights]") {
+    SharedFjWeights shared;
+    FjStartWeights out;
+    CHECK_FALSE(shared.copy(out));
+    CHECK(shared.reads() == 0);
+    const std::vector<std::int32_t> w = {3, 4};
+    shared.publish(w, w, 2);
+    CHECK(shared.copy(out));
+    CHECK(shared.copy(out));
+    CHECK(shared.reads() == 2);
+    shared.clear();
+    CHECK(shared.reads() == 0);
+    CHECK_FALSE(shared.copy(out));
+    CHECK(shared.reads() == 0);
+}

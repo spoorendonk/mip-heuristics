@@ -28,9 +28,8 @@ void EffortLedger::charge_early(const char* name, size_t effort, bool found, siz
 void EffortLedger::charge_long_lived(const char* name, size_t effort, bool found, double t0_s,
                                      double t1_s, const char* stopped_by, uint64_t dispatch,
                                      double join_ms, std::optional<LongLivedGpu> gpu) {
-    book(name, "longlived", effort, found, presolved_nnz(), t0_s, t1_s, false, stopped_by,
-         gpu.has_value() ? std::optional<size_t>(gpu->steps) : std::nullopt, dispatch, join_ms,
-         gpu.has_value() && gpu->context_pending);
+    book(name, "longlived", effort, found, presolved_nnz(), t0_s, t1_s, false, stopped_by, gpu,
+         dispatch, join_ms);
 }
 
 // The model's constraint-matrix nonzero count, taken from the same buffer
@@ -71,8 +70,8 @@ void EffortLedger::charge_dive(const char* name, const DispatchOutcome& outcome,
 // NOLINTNEXTLINE(readability-make-member-function-const): see the declaration in effort_ledger.h.
 void EffortLedger::book(const char* name, const char* phase, size_t effort, bool found, size_t nnz,
                         double t0_s, double t1_s, bool abandoned_setup, const char* stopped_by,
-                        std::optional<size_t> gpu_steps, std::optional<uint64_t> dispatch,
-                        std::optional<double> join_ms, bool gpu_context_pending) {
+                        std::optional<LongLivedGpu> gpu, std::optional<uint64_t> dispatch,
+                        std::optional<double> join_ms) {
     mipsolver_.mipdata_->heuristic_effort_used += effort;
 
     // Two lines per observation, deliberately:
@@ -136,7 +135,9 @@ void EffortLedger::book(const char* name, const char* phase, size_t effort, bool
     // `abandoned_setup`; see `charge_early`.
     //
     // `gpu_steps` (#305) comes next, on the long-lived GPU race's line only
-    // (#340): the climbers' steps.
+    // (#340): the climbers' steps.  `weights_read` (#376) follows it: how
+    // many FJ workers started from the climber's weights, the evidence that
+    // the handoff fired.
     //
     // `dispatch` (#356) is last on a chain entry's and a long-lived slot's
     // line: the sink's `[HeurSol]` dispatch id, which binds its offers to
@@ -150,8 +151,10 @@ void EffortLedger::book(const char* name, const char* phase, size_t effort, bool
     // was still being created: `gpu_steps=0` alone cannot tell it from a
     // race whose climbers never stepped for another reason, and it warns
     // about neither.
-    const std::string gpu_field =
-        gpu_steps.has_value() ? " gpu_steps=" + std::to_string(*gpu_steps) : "";
+    const std::string gpu_field = gpu.has_value()
+                                      ? " gpu_steps=" + std::to_string(gpu->steps) +
+                                            " weights_read=" + std::to_string(gpu->weights_read)
+                                      : "";
     const std::string dispatch_field =
         dispatch.has_value() ? " dispatch=" + std::to_string(*dispatch) : "";
     std::array<char, 32> join_field{};
@@ -164,5 +167,6 @@ void EffortLedger::book(const char* name, const char* phase, size_t effort, bool
                 name, phase, t0_s, t1_s, effort, wall_ms, effort_per_ms, found ? 1 : 0, nnz,
                 abandoned_setup ? 1 : 0, stopped_by != nullptr ? " stopped_by=" : "",
                 stopped_by != nullptr ? stopped_by : "", gpu_field.c_str(), dispatch_field.c_str(),
-                join_field.data(), gpu_context_pending ? " gpu_context=pending" : "");
+                join_field.data(),
+                gpu.has_value() && gpu->context_pending ? " gpu_context=pending" : "");
 }

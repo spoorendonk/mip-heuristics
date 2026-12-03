@@ -379,6 +379,7 @@ void LongLivedOwner::charge_slots(SlotStop why) {
         std::optional<LongLivedGpu> gpu;
         if (slot.gpu.has_value()) {
             gpu = LongLivedGpu{.steps = slot.gpu->steps,
+                               .weights_read = fj_weights_.reads(),
                                .context_pending = slot.gpu->context_pending};
         }
         ledger.charge_long_lived(slot.spec.name, slot.effort, slot.sink.accepted() > 0,

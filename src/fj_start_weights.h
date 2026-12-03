@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <span>
@@ -19,7 +20,9 @@ struct FjStartWeights {
 
 // The GPU climber's latest weights, published by the race's thread after
 // each launch and copied by any FJ slot's thread when it builds or resets a
-// worker.  Empty until the first publish and after a `clear`.
+// worker.  Empty until the first publish and after a `clear`.  `reads` counts
+// the copies that found weights since the last `clear`: the race's `[Heur]`
+// line reports it as `weights_read`.
 class SharedFjWeights {
 public:
     void publish(std::span<const std::int32_t> left, std::span<const std::int32_t> right,
@@ -37,7 +40,16 @@ public:
         out.left.assign(weights_.left.begin(), weights_.left.end());
         out.right.assign(weights_.right.begin(), weights_.right.end());
         out.objective = weights_.objective;
-        return !out.left.empty();
+        if (out.left.empty()) {
+            return false;
+        }
+        ++reads_;
+        return true;
+    }
+
+    [[nodiscard]] std::size_t reads() const {
+        std::scoped_lock lock(mtx_);
+        return reads_;
     }
 
     void clear() {
@@ -45,9 +57,11 @@ public:
         weights_.left.clear();
         weights_.right.clear();
         weights_.objective = 0;
+        reads_ = 0;
     }
 
 private:
     mutable std::mutex mtx_;
     FjStartWeights weights_;
+    mutable std::size_t reads_ = 0;
 };
