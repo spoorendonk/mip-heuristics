@@ -249,9 +249,9 @@ struct Control {
     std::uint64_t budget;
     std::uint64_t taken;
     double target_objective;
-    // Set by `begin_step` once a stop is seen or the budget is spent, and
-    // then kept to the launch's end: every later kernel of every later step
-    // returns at once.
+    // Set by `begin_step` once a stop is seen or the budget is spent, or by
+    // `set_live` once a stop is seen, and then kept to the launch's end:
+    // every later kernel of every later step returns at once.
     std::int32_t halt;
 };
 
@@ -274,8 +274,8 @@ struct Climbers {
     // and the substitution read it.
     bool objective_moves;
     Control* control;
-    // `request_stop`'s flag, in mapped pinned host memory: read by each
-    // step's first kernel, over the bus, once per step.
+    // `request_stop`'s flag, in mapped pinned host memory: read over the
+    // bus by each launched step's first kernel and each replay's `set_live`.
     const volatile std::int32_t* stop;
     double* x;
     // Each column's best candidate value, its own value without one.
@@ -2087,10 +2087,11 @@ __global__ void __launch_bounds__(kThreads)
 // replay's steps sit under) to whether a step of it can move a climber: no
 // halt yet and a climber unfinished.  A stop `request_stop` set halts here,
 // as the replay's first `begin_step` would, so the replay a stop lands
-// before launches none of its steps.  A replay it skips would have returned
-// at once from every kernel, counting its steps against the budget
-// (`Control::taken`) only, and a launch whose climbers have all finished
-// ends without that count (`ended`) (#455).
+// before launches none of its steps; it reads the stop unconditionally, as
+// only `capture` launches it, whose steps always listen (`advance(true)`).
+// A replay it skips would have returned at once from every kernel, counting
+// its steps against the budget (`Control::taken`) only, and a launch whose
+// climbers have all finished ends without that count (`ended`) (#455).
 __global__ void __launch_bounds__(kThreads)
     set_live(Climbers c, std::int32_t climbers, cudaGraphConditionalHandle live) {
     if (threadIdx.x == 0 && *c.stop != 0) {
@@ -2349,7 +2350,8 @@ struct GridClimber::Impl {
     std::vector<std::uint8_t> seeded, weighted;
     double target_objective = std::numeric_limits<double>::infinity();
     // `request_stop`'s flag, mapped: any thread sets it, each launched
-    // step's `begin_step` reads it; the blocking `run` does not.
+    // step's `begin_step` and each replay's `set_live` read it; the
+    // blocking `run` does not.
     PinnedBuffer<std::int32_t> stop;
     // A report slot per replay in flight; `stats` reads `latest`, the last
     // one completed.
