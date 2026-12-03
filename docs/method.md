@@ -285,9 +285,9 @@ $$
 
 ### Chain entries off by default
 
-- Scylla: on the 233-instance benchmark it produced no accepted incumbent in about 380 runs while dispatching on every solve.
-- Ruin-and-repair: on 15 instances HiGHS does not solve (60 s, 3 seeds) it was active on 5 to 8 and gained nothing, primal-integral ratio 1.005 [0.972, 1.041].
-- Recombination: on the same 15 it was active on 4 to 8 and gained nothing, ratio 1.037 [1.004, 1.071].
+- Scylla: on the benchmark it dispatched on every solve and produced no accepted incumbent.
+- Ruin-and-repair: on instances HiGHS does not solve it was active on some and gained nothing; its primal integral was within noise of the default's.
+- Recombination: on the same instances it was active on some and gained nothing; its primal integral was slightly worse than the default's.
 
 ### `fpr_lp` at dive time
 
@@ -304,14 +304,14 @@ $$
 ### Early FJ over presolve
 
 - One FJ worker on the original model, on a thread of its own, while HiGHS presolves, and with `mip_heuristic_fj_personas`, FJ in the chain and at least 7 threads a second one on lane 6; the best point becomes the MIP start if it is feasible in the presolved space too.
-- Off by default. With effort `1.0` on 3 instances with a slow presolve (7.8 to 17.4 s), 60 s and 3 seeds, with one worker and the lane table off, the default run's primal integral was 2.19 [1.68, 2.86] times early FJ's; final bounds were unchanged.
+- Off by default. With effort `1.0`, one worker and the lane table off, on a few instances with a slow presolve, its primal integral was well below the default run's; final bounds were unchanged.
 
 ### Long-lived threads beside branch and bound
 
 - `mip_heuristic_long_lived_threads` threads, on top of `threads`, from the end of the chain to the end of the solve, dealt round-robin over the enabled FJ, LocalMIP, Scylla, ruin and recombination entries.
 - Each runs one worker that restarts from one pool spanning the solve, which also takes B&B's incumbents; HiGHS installs their points at its external-solution poll points. While they run, RENS/RINS sub-MIPs skip their chain.
 - Over a solve: the slots start after the chain; at a restart they are joined, their points installed and the pool carried into the new presolved model, and they start again after its setup; at the end they are joined before postsolve. Only the solving thread installs points; a slot reads the presolved model in place, which nothing writes until a restart has joined the slots. The GPU race (below) pauses across restarts the same way.
-- Off by default: with two slots (one FJ, one LocalMIP) on 25 instances (60 s, 2 seeds), the primal-integral ratio to the default was 0.970 [0.882, 1.067] on a CPU build and 0.964 [0.831, 1.119] with the GPU race, both within noise, and both lost optimality proofs the default reached within the limit.
+- Off by default: with two slots (one FJ, one LocalMIP), the primal integral was within noise of the default's on a CPU build and with the GPU race, and both lost optimality proofs the default reached within the limit.
 
 ### FJ personas
 
@@ -330,7 +330,7 @@ $$
 
 - The projection takes the exact L1 distance to the rounding $\tilde x$, through an auxiliary column $d_j \ge |x_j - \tilde x_j|$ per non-binary integer column, and the cost $(1 - a)\,\delta/\lVert\delta\rVert_2 + a\,c/\lVert c\rVert_2$, $\delta$ the distance's cost vector; $a$ starts at $0.99$, is multiplied by $0.9$ before each projection and is reset on an improvement.
 - PDLP's tolerance follows how integral $\bar x$ is; two cycle detectors run an FJ escape before a perturbation, and failed roundings earn FJ runs; FPR with repair rounds on every chain.
-- Off by default: against the default pump its primal-integral ratio was 0.984 [0.949, 1.020] on 25 instances (60 s, 3 seeds, GPU build), and neither pump produced an improving incumbent.
+- Off by default: on a GPU build its primal integral was within noise of the default pump's, and neither pump produced an improving incumbent.
 
 ### Per-worker PDLP
 
@@ -348,7 +348,7 @@ $$
 ### Restart points
 
 - What a rebuilt FJ or LocalMIP worker restarts from: `0` the default (FJ the pool's best, LocalMIP a perturbed pool draw), `1` the pool's best unperturbed, `2` Local-MIP v2's hybrid (each column the best's value or a random one, 50/50). The LocalMIP weight draw starts a rebuilt worker's weights at draws from {1, 2} half the time.
-- LocalMIP's three arms showed no gap difference outside noise on 90 instances, presolve-only. At FJ's default patience of 0 a presolve FJ worker is rebuilt only when its search runs out of moves, when it has spent its own share of the budget while the dispatch runs on, or, on lanes 4, 8 and 12, when a find's lift from the equality-reduced model is rejected.
+- LocalMIP's three arms showed no gap difference outside noise, presolve-only. At FJ's default patience of 0 a presolve FJ worker is rebuilt only when its search runs out of moves, when it has spent its own share of the budget while the dispatch runs on, or, on lanes 4, 8 and 12, when a find's lift from the equality-reduced model is rejected.
 
 ### Sub-MIP chain skip
 
@@ -356,7 +356,7 @@ $$
 
 ### Presolve-only
 
-- The solve exits after the chain, before the root LP, keeping the chain's incumbent. A measurement mode, about 25x cheaper than a full solve.
+- The solve exits after the chain, before the root LP, keeping the chain's incumbent. A measurement mode, far cheaper than a full solve.
 
 ## References
 
