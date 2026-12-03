@@ -4241,8 +4241,8 @@ The grid climber on the GPU (`gpu_fj::GridClimber`,
   (the drops on seed-bound models, #455): the only instance to change side
   of 1.0, air04 (longest column 13: 0.96 to 1.04), did so by under 5%, so
   the value stays. On that GPU the crossover already lay lower before #425
-  and #426 (atlanta-ip, 1114: 1.05 against 0.92 on the 5070 Ti), a
-  hardware difference, and still does after them (1.13). Moves no result:
+  and #426 (atlanta-ip, 1114: 1.05 against 0.92 on the 5070 Ti) and still
+  does after them (1.13); the value is the 5070 Ti's. Moves no result:
   both paths take the same steps bit for bit.
 
 ### `kReplaysInFlight` — CUDA graph replays a grid launch keeps queued
