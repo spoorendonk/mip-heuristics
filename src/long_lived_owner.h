@@ -265,7 +265,8 @@ public:
     // before the stop, else `why` (`restart` or `end`), or `done` when the
     // slot returned before either; `join_ms` is how long after the first of
     // the two it returned, 0 for `done`.  The GPU race's line, last, is
-    // `name=fj` with its `gpu_steps`, and `gpu_context=pending` when it
+    // `name=fj` with its `gpu_steps` and `weights_applied` (read from
+    // `fj_weights_` before it is cleared), and `gpu_context=pending` when it
     // ended before the CUDA context existed; its warning, if it failed,
     // goes out here (`fj::warn_gpu_failure`).  Solving thread, after `stop`.
     void charge_slots(SlotStop why);

@@ -211,6 +211,7 @@ void FjWorker::set_move_policy(const FjMovePolicy& policy) {
 }
 
 void FjWorker::set_start_weights(const SharedFjWeights* shared) {
+    start_source_ = shared;
     if (shared == nullptr || !shared->copy(start_weights_)) {
         start_weights_.left.clear();
         start_weights_.right.clear();
@@ -243,6 +244,9 @@ void FjWorker::apply_weights(bool reset_weights) {
             const std::int32_t weight =
                 constraint_side_[k] % 2 == 0 ? start_weights_.left[row] : start_weights_.right[row];
             impl_->solver.setConstraintWeight(static_cast<int>(k), static_cast<double>(weight));
+        }
+        if (start_source_ != nullptr) {
+            start_source_->count_applied();
         }
     }
     if (g_weights_observer) {

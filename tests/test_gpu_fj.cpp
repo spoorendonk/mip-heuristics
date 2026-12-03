@@ -521,6 +521,7 @@ TEST_CASE("fj_race: a CPU lane starts from the weights the race published",
         lane.set_start_weights(&shared);
         static_cast<void>(lane.run_attempt(1 << 10));
         FjWorker::set_weights_observer_for_test({});
+        REQUIRE(shared.applied() == 1);
         REQUIRE_FALSE(sides.empty());
         REQUIRE(weights.size() == sides.size());
         for (size_t k = 0; k < sides.size(); ++k) {

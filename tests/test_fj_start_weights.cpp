@@ -115,6 +115,7 @@ TEST_CASE("fj_start_weights: a worker starts from each row's weight on each side
     CHECK(seen[0].weights == std::vector<double>{3.0, 4.0, 5.0, 7.0});
     // The objective's mean |cost| is 1, so FJ's weight is the GPU's 3.
     CHECK(seen[0].objective_weight == 3.0);
+    CHECK(shared.applied() == 1);
 }
 
 TEST_CASE("fj_start_weights: without start weights, or with another row count, FJ's own",
@@ -141,6 +142,8 @@ TEST_CASE("fj_start_weights: without start weights, or with another row count, F
         CHECK(seen[0].weights == std::vector<double>(4, 1.0));
         CHECK(seen[0].objective_weight == 2.0);
     }
+    // Copied but not applied: the row count is not the model's.
+    CHECK(short_rows.applied() == 0);
 }
 
 TEST_CASE("fj_start_weights: a reset takes the weights set before it", "[fj][fj_start_weights]") {
@@ -162,6 +165,7 @@ TEST_CASE("fj_start_weights: a reset takes the weights set before it", "[fj][fj_
     REQUIRE(seen.size() == 1);
     CHECK(seen[0].weights == std::vector<double>{2.0, 6.0, 4.0, 9.0});
     CHECK(seen[0].objective_weight == 0.0);
+    CHECK(shared.applied() == 1);
 
     // Weights the last search learned, or the last start's, go back to 1.
     static_cast<void>(fj.run_attempt(kAttemptBudget));
@@ -170,6 +174,8 @@ TEST_CASE("fj_start_weights: a reset takes the weights set before it", "[fj][fj_
     seen = observer.take();
     REQUIRE(seen.size() == 1);
     CHECK(seen[0].weights == std::vector<double>(4, 1.0));
+    // The search applied nothing, and neither did the reset without them.
+    CHECK(shared.applied() == 1);
 }
 
 TEST_CASE("fj_start_weights: every worker of a run_until_stopped slot starts from the snapshot",
@@ -213,19 +219,24 @@ TEST_CASE("fj_start_weights: every worker of a run_until_stopped slot starts fro
     }
 }
 
-TEST_CASE("fj_start_weights: reads counts the copies that found weights, until a clear",
+TEST_CASE("fj_start_weights: a copy alone counts nothing, and a clear zeroes the count",
           "[fj][fj_start_weights]") {
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    const HighsLp lp = sided_model();
+    const Setup s(lp, highs.getOptions().log_options);
+    BestSink sink(*s.problem.integrality, 0);
     SharedFjWeights shared;
-    FjStartWeights out;
-    CHECK_FALSE(shared.copy(out));
-    CHECK(shared.reads() == 0);
-    const std::vector<std::int32_t> w = {3, 4};
-    shared.publish(w, w, 2);
-    CHECK(shared.copy(out));
-    CHECK(shared.copy(out));
-    CHECK(shared.reads() == 2);
+    shared.publish(std::vector<std::int32_t>{3, 10, 5, 20}, std::vector<std::int32_t>{4, 11, 6, 7},
+                   0);
+    // Taken, never searched: a worker stopped before its first attempt.
+    FjWorker idle = make_worker(s, sink);
+    idle.set_start_weights(&shared);
+    CHECK(shared.applied() == 0);
+    FjWorker fj = make_worker(s, sink);
+    fj.set_start_weights(&shared);
+    static_cast<void>(fj.run_attempt(kAttemptBudget));
+    CHECK(shared.applied() == 1);
     shared.clear();
-    CHECK(shared.reads() == 0);
-    CHECK_FALSE(shared.copy(out));
-    CHECK(shared.reads() == 0);
+    CHECK(shared.applied() == 0);
 }

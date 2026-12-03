@@ -112,10 +112,10 @@ class HeuristicSample:
     # told from them by this field alone, so an aggregate over long-lived
     # FJ separates on it.  None on every line without a GPU race.
     gpu_steps: int | None = None
-    # FJ workers that started from the GPU climber's weights in the race's
-    # epoch (#376), on the race's line only; None on older logs and every
-    # other line.
-    weights_read: int | None = None
+    # FJ worker starts and rebuilds that applied the GPU climber's weights in
+    # the race's epoch (#376), on the race's line only; None on older logs
+    # and every other line.
+    weights_applied: int | None = None
     # `pending` on a long-lived race's line whose CUDA context never came
     # (#340); None otherwise.
     gpu_context: str | None = None
@@ -837,7 +837,7 @@ def _tagged_fields(line: str, tag: str) -> dict[str, str] | None:
 # `abandoned_setup` likewise for logs written before #119, `stopped_by`
 # for logs before #303 and for `early_fj`, `dispatch` on `dive` and
 # `early_fj` lines and on chain lines before #361, and `join_ms` on every
-# line but a long-lived slot's; `gpu_steps`, `weights_read` and
+# line but a long-lived slot's; `gpu_steps`, `weights_applied` and
 # `gpu_context` on the GPU race's lines only.  None of them is in
 # `_HEUR_KEYS`: a required key drops the whole line, which would discard
 # every archived log rather than read the fields it does carry.
@@ -865,7 +865,7 @@ def _parse_heur(line: str) -> HeuristicSample | None:
         dispatch = fields.get("dispatch")
         join_ms = fields.get("join_ms")
         gpu_steps = fields.get("gpu_steps")
-        weights_read = fields.get("weights_read")
+        weights_applied = fields.get("weights_applied")
         return HeuristicSample(
             name=fields["name"],
             phase=fields["phase"],
@@ -884,7 +884,7 @@ def _parse_heur(line: str) -> HeuristicSample | None:
             dispatch=None if dispatch is None else int(dispatch),
             join_ms=None if join_ms is None else float(join_ms),
             gpu_steps=None if gpu_steps is None else int(gpu_steps),
-            weights_read=None if weights_read is None else int(weights_read),
+            weights_applied=None if weights_applied is None else int(weights_applied),
             gpu_context=fields.get("gpu_context"),
         )
     except ValueError:

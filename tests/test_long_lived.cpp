@@ -1795,11 +1795,11 @@ TEST_CASE("long-lived gpu: a restart pauses the race and it resumes in the new s
         REQUIRE(field(gpu, "name") == "fj");
         // A phase too short for the context says so, and took no step.
         REQUIRE_FALSE(field(gpu, "gpu_steps").empty());
-        REQUIRE_FALSE(field(gpu, "weights_read").empty());
-        // Nothing is published before a launch, so nothing is read.
+        REQUIRE_FALSE(field(gpu, "weights_applied").empty());
+        // Nothing is published before a launch, so nothing is applied.
         if (field(gpu, "gpu_context") == "pending") {
             REQUIRE(field(gpu, "gpu_steps") == "0");
-            REQUIRE(field(gpu, "weights_read") == "0");
+            REQUIRE(field(gpu, "weights_applied") == "0");
         }
         const std::string why = field(gpu, "stopped_by");
         if (i < 2 * restarts) {

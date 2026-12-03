@@ -739,16 +739,16 @@ def test_longlived_gpu_race_line_is_told_from_a_cpu_slot():
     assert (cpu.gpu_steps, cpu.gpu_context) == (None, None)
     assert (gpu.name, gpu.phase, gpu.dispatch) == ("fj", "longlived", 18)
     assert (gpu.gpu_steps, gpu.gpu_context, gpu.join_ms) == (0, "pending", 0.2)
-    assert (cpu.weights_read, gpu.weights_read) == (None, None)
+    assert (cpu.weights_applied, gpu.weights_applied) == (None, None)
 
 
-def test_longlived_gpu_race_line_reads_weights_read():
-    """The race's line counts the FJ workers started from its weights (#376)."""
+def test_longlived_gpu_race_line_reads_weights_applied():
+    """The race's line counts the FJ starts that applied its weights (#376)."""
     race = _heur("fj", 900, phase="longlived", abandoned=0).rstrip("\n") + (
-        " stopped_by=deadline gpu_steps=120 weights_read=7 dispatch=18 join_ms=0.2\n"
+        " stopped_by=deadline gpu_steps=120 weights_applied=7 dispatch=18 join_ms=0.2\n"
     )
     (gpu,) = parse_log(race).heuristic_samples
-    assert (gpu.gpu_steps, gpu.weights_read, gpu.dispatch) == (120, 7, 18)
+    assert (gpu.gpu_steps, gpu.weights_applied, gpu.dispatch) == (120, 7, 18)
 
 
 def test_longlived_slots_of_one_name_bind_their_own_offers():

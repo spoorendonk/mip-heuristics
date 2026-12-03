@@ -125,7 +125,9 @@ public:
     // weights for the model's `nrow` rows, FJ's constraint from row `i`'s
     // lower side starts at `left[i]`, one from its upper side at `right[i]`,
     // the cutoff row at 1, and the objective weight is the weight policy's
-    // initial one replaced by `objective`; with any other count, none.
+    // initial one replaced by `objective`; with any other count, none.  Each
+    // model build or reset that applies them counts once on `shared`
+    // (`SharedFjWeights::count_applied`).
     void set_start_weights(const SharedFjWeights* shared);
     // Test hook (#376): called on the worker's thread each time FJ's
     // weights are set, at the model's build and at every `reset`; empty for
@@ -225,8 +227,10 @@ private:
     const std::span<const ExactKRow> exchange_rows_;
     FjWeightPolicy weight_policy_;
     FjMovePolicy move_policy_;
-    // Empty `left` for none (`set_start_weights`).
+    // Empty `left` for none (`set_start_weights`); `start_source_`, where
+    // they came from, is told each time they are applied.
     FjStartWeights start_weights_;
+    const SharedFjWeights* start_source_ = nullptr;
     // Per FJ constraint from a model row, in FJ's order, `2 * row + side`;
     // the cutoff row, added last, has none.
     std::vector<std::int32_t> constraint_side_;

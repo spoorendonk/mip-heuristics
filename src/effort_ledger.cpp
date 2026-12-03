@@ -135,9 +135,9 @@ void EffortLedger::book(const char* name, const char* phase, size_t effort, bool
     // `abandoned_setup`; see `charge_early`.
     //
     // `gpu_steps` (#305) comes next, on the long-lived GPU race's line only
-    // (#340): the climbers' steps.  `weights_read` (#376) follows it: how
-    // many FJ workers started from the climber's weights, the evidence that
-    // the handoff fired.
+    // (#340): the climbers' steps.  `weights_applied` (#376) follows it: how
+    // many FJ worker starts and rebuilds applied the climber's weights, the
+    // evidence that the handoff fired.
     //
     // `dispatch` (#356) is last on a chain entry's and a long-lived slot's
     // line: the sink's `[HeurSol]` dispatch id, which binds its offers to
@@ -151,10 +151,10 @@ void EffortLedger::book(const char* name, const char* phase, size_t effort, bool
     // was still being created: `gpu_steps=0` alone cannot tell it from a
     // race whose climbers never stepped for another reason, and it warns
     // about neither.
-    const std::string gpu_field = gpu.has_value()
-                                      ? " gpu_steps=" + std::to_string(gpu->steps) +
-                                            " weights_read=" + std::to_string(gpu->weights_read)
-                                      : "";
+    const std::string gpu_field =
+        gpu.has_value() ? " gpu_steps=" + std::to_string(gpu->steps) +
+                              " weights_applied=" + std::to_string(gpu->weights_applied)
+                        : "";
     const std::string dispatch_field =
         dispatch.has_value() ? " dispatch=" + std::to_string(*dispatch) : "";
     std::array<char, 32> join_field{};

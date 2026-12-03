@@ -10,9 +10,9 @@ struct DispatchOutcome;
 // What the long-lived GPU race's `[Heur]` line adds (`charge_long_lived`).
 struct LongLivedGpu {
     size_t steps = 0;
-    // FJ workers that started from the climber's weights (#376,
-    // `SharedFjWeights::reads`).
-    size_t weights_read = 0;
+    // FJ worker starts and rebuilds that applied the climber's weights (#376,
+    // `SharedFjWeights::applied`).
+    size_t weights_applied = 0;
     bool context_pending = false;
 };
 
@@ -124,7 +124,7 @@ public:
     // rather than by name — and `join_ms`, how long it took to return after
     // it was told to stop, appended last.  It sets up on its own thread, so
     // it never abandons a setup.  The GPU race's slot (#340) passes `gpu`:
-    // `gpu_steps` and `weights_read`, before `dispatch`, and
+    // `gpu_steps` and `weights_applied`, before `dispatch`, and
     // `gpu_context=pending` after `join_ms` when it ended before the CUDA
     // context existed.
     void charge_long_lived(const char* name, size_t effort, bool found, double t0_s, double t1_s,
