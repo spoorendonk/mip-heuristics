@@ -77,8 +77,8 @@ void race_long_lived(const ProblemView& problem, const ExecutionContext& exec, i
                      SharedFjWeights* weights);
 
 // How long `race_long_lived` sleeps between two `poll`s of a launch, and
-// between two looks at a CUDA context still being created.  With the two
-// replays a stop's halted steps take (`GridClimber::request_stop`), it is
+// between two looks at a CUDA context still being created.  With the
+// halted rest of the replay a stop lands in (`GridClimber::request_stop`), it is
 // what a join waits on once the owner stops the race.  Here so the GPU
 // bench (#325) drives the climber at the race's pace.
 inline constexpr std::chrono::milliseconds kGridPollInterval{1};

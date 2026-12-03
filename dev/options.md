@@ -86,7 +86,7 @@ Every chain worker and every `fpr_lp` worker is a task on HiGHS's own executor (
 - **Early FJ** (`mip_heuristic_early_fj_effort > 0`, main MIP only): one thread, two with `mip_heuristic_fj_personas` and the chain's FJ on at 7 threads or more (#406), busy until presolve returns, its budget runs out or the time limit hits; presolve is serial on the solving thread meanwhile. Joined by `EarlyFj::finish()` when presolve returns, or by its destructor.
 - **CUDA warm-up** (GPU tree, the GPU race requested, main MIP only): one thread per process, started before presolve, that creates the CUDA context; it mostly blocks in the driver. The solve that started it waits for it at its end (`fj::wait_gpu_warmup`).
 - **Long-lived owner** (`mip_heuristic_long_lived` on, main MIP only): one thread per slot, `mip_heuristic_long_lived_threads` of them, from the end of the pre-root-node heuristics to the time limit or the start of `cleanupSolve`, whichever is first, joined at the top of each restart's `performRestart` and started again after its `runSetup`, so after a B&B restart they also run beside the rerun presolve chain and its workers. They never call `terminatorTerminated()`, which writes; they see the owner's stop flag and the deadline, both through `ExecutionContext::stop` and through `Deadline::stop`, so a sub-algorithm that polls only a `Deadline` (recombine's bound propagation, FPR's DFS) stops too. A stop is bounded by one poll interval of the slot's heuristic (above), which the slot's `join_ms` reports; a Scylla slot also waits out the PDLP solve in flight, of at most `until_stopped_pdlp_iter_cap` iterations, plus one for each other slot queued on the same instance (a CUDA build shares one) and a second for each solve that has a cut's infeasibility to confirm (src/scylla.h). Its thread starts HiGHS's scheduler with one worker, itself, so its PDLP starts no further thread.
-- **Long-lived GPU race** (GPU tree, long-lived mode, `mip_heuristic_fj_gpu` on and FJ enabled, main MIP only; #340): one owner thread, from right after `runSetup`, before the presolve chain, to the time limit or the start of `cleanupSolve`, joined and started again around each restart as the slots are. It waits for the CUDA warm-up, builds the grid model (host model and related-variable table) on the CPU, then mostly sleeps between `poll`s, `kGridPollInterval` apart. A stop reaches the device at the next poll and halts it within two replays (`GridClimber::request_stop`), which its `join_ms` reports.
+- **Long-lived GPU race** (GPU tree, long-lived mode, `mip_heuristic_fj_gpu` on and FJ enabled, main MIP only; #340): one owner thread, from right after `runSetup`, before the presolve chain, to the time limit or the start of `cleanupSolve`, joined and started again around each restart as the slots are. It waits for the CUDA warm-up, builds the grid model (host model and related-variable table) on the CPU, then mostly sleeps between `poll`s, `kGridPollInterval` apart. A stop reaches the device at the next poll and halts it within about one replay (`GridClimber::request_stop`), which its `join_ms` reports.
 
 So a run with the first three on adds at most two threads at any moment, `threads + 2` in all (early FJ is joined before the chain starts); the long-lived owner adds `mip_heuristic_long_lived_threads` beside B&B, and beside the chain a B&B restart reruns. Nothing else of ours creates a thread.
 
@@ -4253,11 +4253,11 @@ The grid climber on the GPU (`gpu_fj::GridClimber`,
   its `steps_per_replay`-step graph, each followed by its report copy and
   an event, and `poll` tops the stream up as they complete: one running
   and one queued, so the device does not idle between two polls while
-  the race polls at least once a replay. It bounds
-  what a stop waits on: the rest of the replay the stop lands in and the
-  queued one, halted steps past the step that reads it (their kernels
-  return at once), and the race's stop latency grows by a replay per extra
-  slot. Moves no result: a launch
+  the race polls at least once a replay. What a stop waits on is the rest
+  of the replay the stop lands in, halted steps past the step that reads
+  it (their kernels return at once); a queued replay launches none of its
+  steps behind a halt (`set_live`), so an extra slot adds no replay to the
+  race's stop latency. Moves no result: a launch
   takes the steps `run` takes, bit for bit.
 
 ### `kGridRelatedSliceCells` — gathered cells per slice of the grid table build

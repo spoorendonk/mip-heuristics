@@ -2083,6 +2083,26 @@ __global__ void __launch_bounds__(kThreads)
     }
 }
 
+// One block, at a replay's start: sets `live` (the IF node's condition the
+// replay's steps sit under) to whether a step of it can move a climber: no
+// halt yet and a climber unfinished.  A replay it skips would have returned
+// at once from every kernel, counting its steps against the budget
+// (`Control::taken`) only, and a launch whose climbers have all finished
+// ends without that count (`ended`) (#455).
+__global__ void __launch_bounds__(kThreads)
+    set_live(Climbers c, std::int32_t climbers, cudaGraphConditionalHandle live) {
+    int any = 0;
+    if (!halted(c)) {
+        for (std::int32_t k = threadIdx.x; k < climbers; k += kThreads) {
+            any |= c.tally[k].finished == 0 ? 1 : 0;
+        }
+    }
+    any = __syncthreads_or(any);
+    if (threadIdx.x == 0) {
+        cudaGraphSetConditional(live, any != 0 ? 1U : 0U);
+    }
+}
+
 // A block per climber, after the step's move: the fewest violated rows
 // seen; at a feasible point, its objective summed again (`point_objective`),
 // and an improvement on that sum below the target (`target_of`) becomes the
@@ -2776,56 +2796,84 @@ struct GridClimber::Impl {
         return ok(cudaGetLastError(), "grid climber: periodic recompute", error);
     }
 
+    // `fill`'s work on `s`, captured into `g` in this thread's capture mode
+    // only, so another thread's CUDA calls (a CPU worker's PDLP) are not
+    // refused meanwhile; the capture ends whether or not `fill` succeeds.
+    template <typename Fill>
+    bool capture_into(cudaStream_t s, cudaGraph_t g, const char* what, std::string& error,
+                      Fill fill) {
+        if (!ok(cudaStreamBeginCaptureToGraph(s, g, nullptr, nullptr, 0,
+                                              cudaStreamCaptureModeThreadLocal),
+                what, error)) {
+            return false;
+        }
+        const bool filled = fill();
+        const cudaError_t end = cudaStreamEndCapture(s, nullptr);
+        return filled && ok(end, what, error);
+    }
+
+    // Under `s`'s capture: `set(handle)`, which enqueues the kernel setting
+    // a new handle, then an IF node on it, which `s`'s later work follows;
+    // `body_graph` is the node's body.  Each node needs a handle of its own.
+    template <typename Set>
+    bool if_node(cudaStream_t s, Set set, cudaGraph_t& body_graph, const char* what,
+                 std::string& error) {
+        cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+        cudaGraph_t g = nullptr;
+        cudaGraphConditionalHandle handle = 0;
+        if (!ok(cudaStreamGetCaptureInfo(s, &status, nullptr, &g), what, error) ||
+            !ok(cudaGraphConditionalHandleCreate(&handle, g), what, error)) {
+            return false;
+        }
+        set(handle);
+        const cudaGraphNode_t* after = nullptr;
+        std::size_t count = 0;
+        if (!ok(cudaGetLastError(), what, error) ||
+            !ok(cudaStreamGetCaptureInfo(s, &status, nullptr, &g, &after, nullptr, &count), what,
+                error)) {
+            return false;
+        }
+        cudaGraphNodeParams params = {};
+        params.type = cudaGraphNodeTypeConditional;
+        params.conditional.handle = handle;
+        params.conditional.type = cudaGraphCondTypeIf;
+        params.conditional.size = 1;
+        cudaGraphNode_t node = nullptr;
+        if (!ok(cudaGraphAddNode(&node, g, after, nullptr, count, &params), what, error) ||
+            !ok(cudaStreamUpdateCaptureDependencies(s, &node, nullptr, 1,
+                                                    cudaStreamSetCaptureDependencies),
+                what, error)) {
+            return false;
+        }
+        body_graph = params.conditional.phGraph_out[0];
+        return true;
+    }
+
     // Under `stream`'s capture: `periodic` as the body of an IF node, its
     // condition set by `set_due` just before it, so a step no climber's
-    // recompute is due at launches none of its kernels (#426).  Each node
-    // needs a handle of its own, and the body its own streams.
+    // recompute is due at launches none of its kernels (#426).  The body
+    // has streams of its own, `stream`'s capture still open.
     bool periodic_if_due(std::string& error) {
         const GridModelView& m = *model;
         if (m.nrow == 0 && m.ncol == 0) {
             return true;
         }
         const char* what = "grid climber: conditional recompute";
-        cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
-        cudaGraph_t g = nullptr;
-        cudaGraphConditionalHandle due = 0;
-        if (!ok(cudaStreamGetCaptureInfo(stream, &status, nullptr, &g), what, error) ||
-            !ok(cudaGraphConditionalHandleCreate(&due, g), what, error)) {
-            return false;
-        }
-        set_due<<<1, kThreads, 0, stream>>>(view, options.climbers, due);
-        const cudaGraphNode_t* after = nullptr;
-        std::size_t count = 0;
-        if (!ok(cudaGetLastError(), what, error) ||
-            !ok(cudaStreamGetCaptureInfo(stream, &status, nullptr, &g, &after, nullptr, &count),
-                what, error)) {
-            return false;
-        }
-        cudaGraphNodeParams params = {};
-        params.type = cudaGraphNodeTypeConditional;
-        params.conditional.handle = due;
-        params.conditional.type = cudaGraphCondTypeIf;
-        params.conditional.size = 1;
-        cudaGraphNode_t node = nullptr;
-        if (!ok(cudaGraphAddNode(&node, g, after, nullptr, count, &params), what, error) ||
-            !ok(cudaStreamUpdateCaptureDependencies(stream, &node, nullptr, 1,
-                                                    cudaStreamSetCaptureDependencies),
-                what, error) ||
-            !ok(cudaStreamBeginCaptureToGraph(body, params.conditional.phGraph_out[0], nullptr,
-                                              nullptr, 0, cudaStreamCaptureModeThreadLocal),
-                what, error)) {
-            return false;
-        }
-        const bool filled = periodic(body, body_side, error);
-        const cudaError_t end = cudaStreamEndCapture(body, nullptr);
-        return filled && ok(end, what, error);
+        cudaGraph_t due = nullptr;
+        const auto set = [&](cudaGraphConditionalHandle h) {
+            set_due<<<1, kThreads, 0, stream>>>(view, options.climbers, h);
+        };
+        return if_node(stream, set, due, what, error) && capture_into(body, due, what, error, [&] {
+                   return periodic(body, body_side, error);
+               });
     }
 
-    // `steps_per_replay` steps captured into a graph and instantiated, in
-    // this thread's capture mode only, so another thread's CUDA calls (a
-    // CPU worker's PDLP) are not refused meanwhile.  Kernel arguments are
-    // baked in: everything a step reads that changes between launches is in
-    // device memory (`Control`).  The graph holds about
+    // `steps_per_replay` steps captured into a graph and instantiated: the
+    // body of one IF node, set by `set_live`, so a replay queued behind a
+    // halt, or behind every climber's finish, launches none of them (#455);
+    // with a single climber, most of a seed-bound model's replays.  Kernel
+    // arguments are baked in: everything a step reads that changes between
+    // launches is in device memory (`Control`).  The body holds about
     // `steps_per_replay x 14` nodes at any climber count (18 load-balanced,
     // whose refresh is five kernels, the flips' on a branch; 6 more with
     // `objective_moves`), one IF node per step among them, whose body holds
@@ -2835,22 +2883,25 @@ struct GridClimber::Impl {
     // climbers as they were.
     bool capture(std::string& error) {
         const char* what = "grid climber: graph capture";
-        if (!ok(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), what, error)) {
-            return false;
-        }
-        bool stepped = true;
-        for (std::int32_t i = 0; i < options.steps_per_replay && stepped; ++i) {
-            stepped = advance(true, error) && periodic_if_due(error);
-        }
         cudaGraph_t g = nullptr;
-        const cudaError_t end = cudaStreamEndCapture(stream, &g);
-        if (!stepped || !ok(end, what, error)) {
-            if (g != nullptr) {
-                cudaGraphDestroy(g);
-            }
+        if (!ok(cudaGraphCreate(&g, 0), what, error)) {
             return false;
         }
-        if (!ok(cudaGraphInstantiate(&exec, g, 0), what, error)) {
+        cudaGraph_t steps = nullptr;
+        const auto set = [&](cudaGraphConditionalHandle h) {
+            set_live<<<1, kThreads, 0, stream>>>(view, options.climbers, h);
+        };
+        const auto step_all = [&] {
+            bool stepped = true;
+            for (std::int32_t i = 0; i < options.steps_per_replay && stepped; ++i) {
+                stepped = advance(true, error) && periodic_if_due(error);
+            }
+            return stepped;
+        };
+        if (!capture_into(stream, g, what, error,
+                          [&] { return if_node(stream, set, steps, what, error); }) ||
+            !capture_into(stream, steps, what, error, step_all) ||
+            !ok(cudaGraphInstantiate(&exec, g, 0), what, error)) {
             cudaGraphDestroy(g);
             exec = nullptr;
             return false;

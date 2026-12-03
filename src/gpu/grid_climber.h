@@ -222,9 +222,9 @@ public:
         // cuOpt's design; more is #327's many-climber mode.
         std::int32_t climbers = 1;
         // `S`, the steps one CUDA graph replay takes.  A stop is seen at
-        // the next step; the rest of its replay, and of the one queued
-        // behind it, are halted steps, whose kernels return at once but,
-        // the periodic recompute's aside, are still launched
+        // the next step; the rest of its replay are halted steps, whose
+        // kernels return at once but, the periodic recompute's aside, are
+        // still launched, while the replay queued behind it launches none
         // (`request_stop`), so S sizes a stop's latency.
         std::int32_t steps_per_replay = 50;
         // Steps between two full LHS recomputations, which also rebuild
@@ -417,9 +417,10 @@ public:
     // once.  A launch in flight takes at most about one more step: each
     // step's first kernel reads the flag from mapped host memory, which a
     // write reaches after the bus's latency, and halts the launch.  The
-    // rest of that replay and the one queued behind it are halted steps,
-    // whose kernels return at once; no later replay is enqueued, and `poll`
-    // reports kDone once they are done, within two replays' time.  Every later launch is a no-op,
+    // rest of that replay are halted steps, whose kernels return at once;
+    // the replay queued behind it launches none of its steps, no later
+    // replay is enqueued, and `poll` reports kDone once they are done,
+    // within about one replay's time.  Every later launch is a no-op,
     // for the rest of this climber's life (the race builds a new one after a restart); `run`
     // ignores it.
     void request_stop();
