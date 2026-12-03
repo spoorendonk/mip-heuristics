@@ -1,4 +1,4 @@
-"""Draw the docs site's figure, logo, favicon and link card from two real runs.
+"""Draw the docs site's figure, logo and favicon from two real runs.
 
 The figure is the primal gap over time of one `mipfeas` instance, INSTANCE,
 solved by HiGHS with and without the heuristics: the v0.1.0 headline runs
@@ -13,18 +13,17 @@ two logs of the release archive by
 
 and the drawings are made from that file by
 
-    uv run --with pillow==12.0.0 python docs/figures/make_figure.py
+    uv run python docs/figures/make_figure.py
 
 which writes, next to itself, `primal-gap-light.svg` and `primal-gap-dark.svg`
 (the landing page's figure, one per Furo colour mode), `logo-light.svg` and
-`logo-dark.svg` (the two curves cut out of the figure), `favicon.svg`, and
-`primal-gap-card.png` (the light figure on a white 1200x627 card, the image a
-link to the site shows on LinkedIn and elsewhere, which render no SVG). The
-docs build uses the committed files and never runs this script.
+`logo-dark.svg` (the two curves cut out of the figure) and `favicon.svg`.
+make_card.py then draws the link cards from the light figure. The docs build
+uses the committed files and runs neither script.
 
 The figure's alt text, on the README and twice on `docs/index.md`, carries
-the runs' numbers; the docs build's link card reads the README's. From the
-same file,
+the runs' numbers; the docs build's link card alt reads the README's. From
+the same file,
 
     uv run python docs/figures/make_figure.py check [--write] FILE...
 
@@ -38,10 +37,6 @@ import sys
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:  # Pillow is needed only to draw the card
-    from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -282,33 +277,6 @@ def draw_mark(
     return svg(size, size, "mip-heuristics", curves(plot, steps, pal, accent, stroke))
 
 
-CARD_SIZE = (1200, 627)
-CARD_MARGIN = 60
-SUPERSAMPLE = 4
-
-
-def draw_card(steps: dict[str, Steps], pal: Palette) -> "Image.Image":
-    """The light figure's plot, without its text, on a white card."""
-    from PIL import Image, ImageColor, ImageDraw
-
-    s = SUPERSAMPLE
-    w, h = CARD_SIZE[0] * s, CARD_SIZE[1] * s
-    m = CARD_MARGIN * s
-    plot = Plot(left=m, top=m, width=w - 2 * m, height=h - 2 * m)
-    image = Image.new("RGB", (w, h), "#ffffff")
-    draw = ImageDraw.Draw(image, "RGBA")
-    x0, y0 = plot(0.0, 0.0)
-    x1, y1 = plot(TIME_LIMIT, NO_SOLUTION)
-    draw.line([(x0, y1), (x0, y0), (x1, y0)], fill=pal.axis, width=2 * s)
-    for arm in ARMS:
-        rgb = ImageColor.getrgb(pal.accent if arm == "patched" else pal.faded)
-        corners = [plot(t, g) for t, g in staircase(steps[arm])]
-        area = [plot(0.0, 0.0), *corners, plot(TIME_LIMIT, 0.0)]
-        draw.polygon(area, fill=(*rgb, round(255 * FILL_OPACITY[arm])))
-        draw.line(corners, fill=rgb, width=5 * s, joint="curve")
-    return image.resize(CARD_SIZE, Image.Resampling.LANCZOS)
-
-
 def main() -> None:
     if len(sys.argv) == 4 and sys.argv[1] == "extract":
         extract(sys.argv[2], sys.argv[3])
@@ -329,7 +297,6 @@ def main() -> None:
     (HERE / "favicon.svg").write_text(
         draw_mark(steps, LIGHT, FAVICON_ACCENT, 32.0, 5.0)
     )
-    draw_card(steps, LIGHT).save(HERE / "primal-gap-card.png", optimize=True)
 
 
 if __name__ == "__main__":

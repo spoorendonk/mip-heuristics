@@ -170,8 +170,9 @@ html_baseurl = "https://spoorendonk.dk/mip-heuristics/"
 
 # The site's identity: an accent colour (rose), and a logo and favicon cut from
 # the landing page's figure. figures/make_figure.py draws the figure and the
-# logos in these colours, and the favicon in a rose between them; change them
-# there too.
+# logos in these colours, and the favicon in a rose between them;
+# figures/make_card.py paints the link cards' panel in ACCENT_LIGHT. Change
+# them there too.
 ACCENT_LIGHT = "#be123c"
 ACCENT_DARK = "#fb7185"
 # The GitHub mark (Octicons' mark-github).
@@ -253,22 +254,26 @@ SUMMARY = (
 )
 
 # Open Graph tags, so that a link to the site shows a card on LinkedIn and
-# elsewhere. The image is a PNG, as they render no SVG; figures/make_figure.py
+# elsewhere. The image is a PNG, as they render no SVG; figures/make_card.py
 # draws it, and its size is read from its PNG header.
 CARD = ROOT / "docs" / "figures" / "primal-gap-card.png"
 CARD_WIDTH, CARD_HEIGHT = struct.unpack(">II", CARD.read_bytes()[16:24])
 ogp_site_url = html_baseurl
 ogp_site_name = "mip-heuristics"
 ogp_image = "_static/primal-gap-card.png"
-# The card is the README's figure, so it takes the figure's alt text, whose
-# numbers figures/make_figure.py writes and checks.
+# The card is the name, the blurb and the links beside the README's figure, so
+# its alt text ends with the figure's, whose numbers figures/make_figure.py
+# writes and checks.
 _figure_alt = re.search(
     r'<img src="docs/figures/primal-gap-light.svg" alt="([^"]*)"',
     (ROOT / "README.md").read_text(),
 )
 if _figure_alt is None:
     raise RuntimeError("README.md: no figure alt text for the link card")
-ogp_image_alt = _figure_alt.group(1)
+ogp_image_alt = (
+    "mip-heuristics: primal heuristics for mixed-integer programming, "
+    f"beside a figure. {_figure_alt.group(1)}"
+)
 ogp_custom_meta_tags = (
     f'<meta property="og:image:width" content="{CARD_WIDTH}" />',
     f'<meta property="og:image:height" content="{CARD_HEIGHT}" />',
