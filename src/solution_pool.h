@@ -137,9 +137,9 @@ public:
     // ask the solver for the pre-offer incumbent without racing
     // `addIncumbent` (see `ProblemView::incumbent`, #98), and two workers
     // offering concurrently would otherwise both read the same "before".
-    // Deliberately not `entries_.front()`: rule 2 above can evict the
-    // front entry, so the pool's best objective goes backwards where the
-    // solve's never does.
+    // Deliberately not `entries_.front()`: rule 2 never evicts the best, so
+    // the front is monotone too, but the watermark keeps this gate from
+    // depending on that rule (see `decide`).
     //
     // Without a mask, rule 0 and rule 2 do not apply.
     //
@@ -289,7 +289,7 @@ private:
     std::function<void()> scan_hook_;
     // Best objective ever accepted, and whether anything has been.  The
     // predicate `improved_best` is decided against, under mtx_; monotone
-    // by construction, unlike `entries_.front()` — see `try_add`.
+    // by construction, whatever the eviction rules do — see `try_add`.
     double best_seen_ = 0.0;
     bool has_best_seen_ = false;
 };
