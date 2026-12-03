@@ -4236,12 +4236,13 @@ The grid climber on the GPU (`gpu_fj::GridClimber`,
   up to a longest column of 1114 (atlanta-ip, -8%) and gained 1.51x at 12288
   (chromaticindex1024-7). The value sits between the two, a range no
   instance tested. Measured again on an RTX 3060 Laptop GPU after the
-  periodic recompute came to run only when due (#426): it raised the
-  balanced path's steps/s by 9-17% and the block path's by at most 3%, but
-  no instance's balanced/block ratio crossed 1.0 by 5% or more (air04,
-  longest column 13: 0.96 to 1.04), so the value stays. On that GPU the
-  crossover lies lower than on the 5070 Ti before and after #426 (atlanta-ip,
-  1114: 1.05 before, 1.13 after), a hardware difference. Moves no result:
+  periodic recompute came to run only when due (#426), which raised the
+  balanced path's steps/s by 9-17% and moved the block path's by -7% to +3%
+  (the drops on seed-bound models, #455): the only instance to change side
+  of 1.0, air04 (longest column 13: 0.96 to 1.04), did so by under 5%, so
+  the value stays. On that GPU the crossover already lay lower before #425
+  and #426 (atlanta-ip, 1114: 1.05 against 0.92 on the 5070 Ti), a
+  hardware difference, and still does after them (1.13). Moves no result:
   both paths take the same steps bit for bit.
 
 ### `kReplaysInFlight` — CUDA graph replays a grid launch keeps queued
