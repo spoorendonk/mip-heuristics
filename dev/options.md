@@ -4256,7 +4256,7 @@ The grid climber on the GPU (`gpu_fj::GridClimber`,
   the race polls at least once a replay. What a stop waits on is the rest
   of the replay the stop lands in, halted steps past the step that reads
   it (their kernels return at once); a queued replay launches none of its
-  steps behind a halt (`set_live`), so an extra slot adds no replay to the
+  steps behind a halt or a stop (`set_live`), so an extra slot adds no replay to the
   race's stop latency. Moves no result: a launch
   takes the steps `run` takes, bit for bit.
 
@@ -4298,7 +4298,7 @@ The grid climber on the GPU (`gpu_fj::GridClimber`,
   two `GridClimber::poll`s of a launch, and between two looks at a CUDA
   context still being created. A stop or the deadline reaches the device
   (`request_stop`) at the next poll, so it adds to what a join waits on,
-  beside `kReplaysInFlight`'s replays. Shorter polls wake the host thread
+  beside the halted rest of the replay the stop lands in. Shorter polls wake the host thread
   more often for nothing, since `launch` keeps a replay queued. It moves no
   search.
 

@@ -2085,12 +2085,18 @@ __global__ void __launch_bounds__(kThreads)
 
 // One block, at a replay's start: sets `live` (the IF node's condition the
 // replay's steps sit under) to whether a step of it can move a climber: no
-// halt yet and a climber unfinished.  A replay it skips would have returned
+// halt yet and a climber unfinished.  A stop `request_stop` set halts here,
+// as the replay's first `begin_step` would, so the replay a stop lands
+// before launches none of its steps.  A replay it skips would have returned
 // at once from every kernel, counting its steps against the budget
 // (`Control::taken`) only, and a launch whose climbers have all finished
 // ends without that count (`ended`) (#455).
 __global__ void __launch_bounds__(kThreads)
     set_live(Climbers c, std::int32_t climbers, cudaGraphConditionalHandle live) {
+    if (threadIdx.x == 0 && *c.stop != 0) {
+        c.control->halt = 1;
+    }
+    __syncthreads();
     int any = 0;
     if (!halted(c)) {
         for (std::int32_t k = threadIdx.x; k < climbers; k += kThreads) {
@@ -2266,7 +2272,8 @@ __global__ void begin_step(Climbers c, bool listen) {
 
 // The replays a launch keeps on the stream at once: one running and one
 // queued, so the device does not idle between two `poll`s, and a stop
-// waits on at most the queued one past the one it lands in.
+// waits on about the rest of the one it lands in: the queued one's
+// `set_live` skips all its steps.
 constexpr std::int32_t kReplaysInFlight = 2;
 
 // One pinned host allocation, freed with its owner.
@@ -2870,8 +2877,8 @@ struct GridClimber::Impl {
 
     // `steps_per_replay` steps captured into a graph and instantiated: the
     // body of one IF node, set by `set_live`, so a replay queued behind a
-    // halt, or behind every climber's finish, launches none of them (#455);
-    // with a single climber, most of a seed-bound model's replays.  Kernel
+    // halt, a stop, or every climber's finish launches none of them (#455):
+    // on a seed-bound model, the queued replay behind each finish.  Kernel
     // arguments are baked in: everything a step reads that changes between
     // launches is in device memory (`Control`).  The body holds about
     // `steps_per_replay x 14` nodes at any climber count (18 load-balanced,
