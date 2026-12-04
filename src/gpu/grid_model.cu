@@ -320,12 +320,12 @@ private:
         }
         temp_bytes_ = std::max(sort_bytes, scan_bytes);
         // The work starts, the gathered and the sorted cells, the segment
-        // offsets, the counts and the sort's temporary storage; then the
-        // table's own offsets.
-        const std::uint64_t scratch = ((ncol + 1) * sizeof(std::int64_t)) +
-                                      (2 * static_cast<std::uint64_t>(widest) * kInt) +
-                                      ((static_cast<std::uint64_t>(most_segments) + 1) * kInt) +
-                                      ((ncol + 1) * kInt) + temp_bytes_;
+        // offsets, the counts, the count pass's total and the sort's
+        // temporary storage; then the table's own offsets.
+        const std::uint64_t scratch =
+            ((ncol + 1) * sizeof(std::int64_t)) + (2 * static_cast<std::uint64_t>(widest) * kInt) +
+            ((static_cast<std::uint64_t>(most_segments) + 1) * kInt) + ((ncol + 1) * kInt) +
+            sizeof(unsigned long long) + temp_bytes_;
         out_.related_scratch_bytes = scratch;
         const std::uint64_t fixed = scratch + ((ncol + 1) * kInt);
         if (fixed > cap) {
