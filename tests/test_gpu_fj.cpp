@@ -366,10 +366,25 @@ TEST_CASE("gpu_fj: the grid model's related table stays within its work cap", "[
     REQUIRE(exact->has_related_table());
     REQUIRE(polls == exact->related_slices());
     REQUIRE(polls > 2);
+    // #428: the work cap is decided before the build allocates anything on
+    // the device, so a refused build allocates what the model alone does,
+    // as one refused by a byte cap of 0 does.
+    const std::uint64_t before_model = gpu_fj::device_allocations();
+    {
+        std::string error;
+        const auto model_only =
+            gpu_fj::GridModel::build(d, gpu_fj::GridClimber::Options{}, error, 0, slice);
+        INFO(error);
+        REQUIRE(model_only != nullptr);
+        REQUIRE_FALSE(model_only->has_related_table());
+    }
+    const std::uint64_t model_allocations = gpu_fj::device_allocations() - before_model;
     for (const std::int64_t cap : {work - 1, std::int64_t{0}}) {
         INFO(cap);
         polls = 0;
+        const std::uint64_t before = gpu_fj::device_allocations();
         const auto none = build(cap, polls);
+        REQUIRE(gpu_fj::device_allocations() - before == model_allocations);
         REQUIRE_FALSE(none->has_related_table());
         REQUIRE(none->related_cells() == 0);
         REQUIRE(none->related_slices() == 0);

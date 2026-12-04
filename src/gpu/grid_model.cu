@@ -101,20 +101,6 @@ __global__ void fill_cells(GridModelView m, double* lower, double* upper, double
     }
 }
 
-// Column `v`'s gathered cells: the lengths of its rows, summed.
-__global__ void column_work(GridModelView m, std::int64_t* work) {
-    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
-    for (std::int64_t v = (static_cast<std::int64_t>(blockIdx.x) * blockDim.x) + threadIdx.x;
-         v < m.ncol; v += stride) {
-        std::int64_t cells = 0;
-        for (std::int32_t p = m.col_start[v]; p < m.col_start[v + 1]; ++p) {
-            const std::int32_t row = m.col_row[p];
-            cells += m.row_start[row + 1] - m.row_start[row];
-        }
-        work[v] = cells;
-    }
-}
-
 // The slice's segments, `offsets[i] = work_start[first + i] - work_start[first]`
 // for `i <= count`.
 __global__ void slice_offsets(const std::int64_t* work_start, std::int32_t first,
@@ -230,9 +216,10 @@ struct Slice {
 // The related-variable table's build, both passes.
 class RelatedBuild {
 public:
-    RelatedBuild(const GridModelView& m, std::int64_t slice_cells, std::int64_t max_work,
-                 const std::function<bool()>& stopped, GridModel::Impl& out)
-        : m_(m),
+    RelatedBuild(const GridModelData& host, const GridModelView& m, std::int64_t slice_cells,
+                 std::int64_t max_work, const std::function<bool()>& stopped, GridModel::Impl& out)
+        : host_(host),
+          m_(m),
           slice_cells_(std::max<std::int64_t>(slice_cells, 1)),
           max_work_(max_work),
           stopped_(stopped),
@@ -270,50 +257,23 @@ private:
     static constexpr std::size_t kInt = sizeof(std::int32_t);
 
     // The slices and the scratch they need; false with `result` set when
-    // the scratch and the offsets alone pass `cap`, when a pass's work
-    // passes `max_work_`, when a slice passes 32-bit indices, or on a
-    // failure.
+    // a pass's work passes `max_work_`, when a slice passes 32-bit indices,
+    // when the scratch and the offsets alone pass `cap`, or on a failure.
+    // Nothing is allocated on the device until all three have passed.
     bool plan(std::uint64_t cap, std::string& error, Result& result) {
         const auto ncol = static_cast<std::size_t>(m_.ncol);
-        std::size_t work_scan_bytes = 0;
-        if (!ok(cub::DeviceScan::ExclusiveSum(nullptr, work_scan_bytes,
-                                              static_cast<const std::int64_t*>(nullptr),
-                                              static_cast<std::int64_t*>(nullptr), ncol + 1),
-                "grid related: work scan", error)) {
-            return fail(result);
-        }
-        work_scan_bytes = std::max<std::size_t>(work_scan_bytes, 1);
-        // The plan's own buffers, priced before they are allocated: each
-        // column's work, its starts and the scan's temporary storage.
-        if ((2 * (ncol + 1) * sizeof(std::int64_t)) + work_scan_bytes > cap) {
-            result = Result::kNone;
-            return false;
-        }
+        // Each column's gathered cells, the lengths of its rows summed, as
+        // starts: counted on the host, so the work cap is decided before
+        // the device holds anything of the build's (#428).
         std::vector<std::int64_t> work_host(ncol + 1, 0);
-        {
-            DeviceBuffer<std::int64_t> work;
-            std::size_t scan_bytes = work_scan_bytes;
-            if (!work.allocate(ncol + 1, "grid related: work", error) ||
-                !work_start_.allocate(ncol + 1, "grid related: work starts", error) ||
-                !ok(cudaMemset(work.get(), 0, (ncol + 1) * sizeof(std::int64_t)),
-                    "grid related: work", error)) {
-                return fail(result);
+        for (std::size_t v = 0; v < ncol; ++v) {
+            std::int64_t cells = 0;
+            for (std::int32_t p = host_.col_start[v]; p < host_.col_start[v + 1]; ++p) {
+                const std::int32_t row = host_.col_row[p];
+                cells += host_.row_start[row + 1] - host_.row_start[row];
             }
-            column_work<<<grid_for(m_.ncol), kThreads>>>(m_, work.get());
-            DeviceBuffer<std::uint8_t> temp;
-            if (!launched("grid related: column work", error) ||
-                !temp.allocate(work_scan_bytes, "grid related: work scan", error) ||
-                !ok(cub::DeviceScan::ExclusiveSum(temp.get(), scan_bytes, work.get(),
-                                                  work_start_.get(), ncol + 1),
-                    "grid related: work scan", error) ||
-                !ok(cudaMemcpy(work_host.data(), work_start_.get(),
-                               (ncol + 1) * sizeof(std::int64_t), cudaMemcpyDeviceToHost),
-                    "grid related: work starts", error)) {
-                return fail(result);
-            }
+            work_host[v + 1] = work_host[v] + cells;
         }
-        // The pass's work, before any slice: `work[ncol]` is 0, so the
-        // scan's last start is the total.
         if (work_host[ncol] > max_work_) {
             result = Result::kNone;
             return false;
@@ -358,10 +318,7 @@ private:
                 "grid related: offsets scan", error)) {
             return fail(result);
         }
-        // At least the plan's scan, so `fixed` below is at least the plan's
-        // peak: the work the plan frees is the counts' and the table
-        // offsets' size together.
-        temp_bytes_ = std::max<std::size_t>({sort_bytes, scan_bytes, work_scan_bytes});
+        temp_bytes_ = std::max(sort_bytes, scan_bytes);
         // The work starts, the gathered and the sorted cells, the segment
         // offsets, the counts and the sort's temporary storage; then the
         // table's own offsets.
@@ -377,7 +334,8 @@ private:
         }
         max_cells_ =
             std::min<std::uint64_t>((cap - fixed) / kInt, std::numeric_limits<std::int32_t>::max());
-        if (!keys_.allocate(static_cast<std::size_t>(widest), "grid related: cells", error) ||
+        if (!work_start_.assign(work_host.data(), ncol + 1, "grid related: work starts", error) ||
+            !keys_.allocate(static_cast<std::size_t>(widest), "grid related: cells", error) ||
             !sorted_.allocate(static_cast<std::size_t>(widest), "grid related: sorted cells",
                               error) ||
             !segments_.allocate(static_cast<std::size_t>(most_segments) + 1,
@@ -489,6 +447,7 @@ private:
         return false;
     }
 
+    const GridModelData& host_;
     const GridModelView& m_;
     std::int64_t slice_cells_;
     std::int64_t max_work_;
@@ -619,7 +578,7 @@ std::unique_ptr<GridModel> GridModel::build(const GridModelData& host,
     const auto start = std::chrono::steady_clock::now();
     RelatedBuild::Result built = RelatedBuild::Result::kNone;
     {
-        RelatedBuild related(view, slice_cells, max_related_work, stopped, *impl);
+        RelatedBuild related(host, view, slice_cells, max_related_work, stopped, *impl);
         built = related.run(related_cap, error);
     }
     impl->related_seconds =
