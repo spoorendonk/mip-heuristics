@@ -74,7 +74,7 @@ namespace gpu_fj {
 // per row with its `[lo, hi]`, CSR and CSC, row bounds and coefficient
 // reciprocals per column-wise cell, the binary and integer masks, and the
 // related-variable table when it fits and its build's work is at most
-// `kGridRelatedMaxWork`.
+// the build's cap (`kGridRelatedMaxWork` by default).
 class GridModel;
 
 // The climber's random draws are counter-based: a step's draw is a pure

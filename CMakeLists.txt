@@ -704,17 +704,26 @@ if(_bench_py)
     # Registered when doxygen and the `docs` group (`uv sync`) are found;
     # skipped with a warning otherwise, as the gate installs nothing.  The
     # probe imports what docs/conf.py itself loads, so a venv synced before
-    # an extension was added is skipped, not failed.
+    # an extension was added is skipped, not failed; an edit to conf.py
+    # reconfigures, so the probe sees a new extension.  A conf.py the probe
+    # cannot read (exit 2) fails configure: `uv sync` would not fix it.
     find_program(MIP_HEURISTICS_DOXYGEN doxygen NO_CACHE)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        ${CMAKE_CURRENT_SOURCE_DIR}/docs/conf.py
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/docs_python_probe.py)
     set(_docs_python_ok 1)
     if(MIP_HEURISTICS_DOXYGEN)
         execute_process(
             COMMAND ${_bench_py} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/docs_python_probe.py
                     ${CMAKE_CURRENT_SOURCE_DIR}/docs/conf.py
             RESULT_VARIABLE _docs_python_ok
-            OUTPUT_QUIET ERROR_QUIET)
+            OUTPUT_QUIET
+            ERROR_VARIABLE _docs_python_err)
     endif()
-    if(_docs_python_ok EQUAL 0)
+    if(_docs_python_ok EQUAL 2)
+        message(SEND_ERROR "cmake/docs_python_probe.py cannot read docs/conf.py: "
+                           "${_docs_python_err}")
+    elseif(_docs_python_ok EQUAL 0)
         add_test(
             NAME docs_build
             COMMAND ${_bench_py} -m sphinx -W -E -q -b html
