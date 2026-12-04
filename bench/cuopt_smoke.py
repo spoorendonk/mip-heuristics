@@ -251,7 +251,7 @@ def tree_dev_log(out: Path, dev_log: bool | None) -> bool:
 
     A tree holds one log level, as it holds one binary: dev logging inflates
     wall time, so a ratio between solves with and without it is no A/B.  The
-    tree's first `run` records it (`record_dev_log`); a flag the record
+    tree's first `run` records it (`record_settings`); a flag the record
     contradicts raises.  A tree that ran before the record existed ran without.
     """
     record = out / "settings.json"
@@ -918,6 +918,7 @@ TABLE_HEADER = (
 
 
 def report(args: argparse.Namespace) -> int:
+    tree_threads(args.output, args.threads)  # a bad record or a contradicting flag
     names = [arm.name for arm in ARMS]
     config_dirs = {name: str(args.output / name / CONFIG) for name in names}
     results = {

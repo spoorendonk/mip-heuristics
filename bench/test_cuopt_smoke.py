@@ -813,3 +813,36 @@ def test_a_run_records_its_thread_count(tmp_path: Path, monkeypatch):
     run(plan(["a"], [0], (Arm("x"),)), args)
     assert tree_threads(out, None) == 6
     assert tree_dev_log(out, None) is False
+
+
+def test_a_resume_without_the_flag_keeps_the_trees_count(tmp_path: Path, monkeypatch):
+    calls: list[list[str]] = []
+
+    def call(command: list[str]) -> int:
+        calls.append(command)
+        return 0
+
+    monkeypatch.setattr(cuopt_smoke.subprocess, "call", call)
+    binary = tmp_path / "highs"
+    binary.write_text("build")
+    instances = tmp_path / "list.txt"
+    instances.write_text("a\n")
+    out = tmp_path / "out"
+    base = ["cuopt_smoke.py", "run", "--output", str(out), "--binary", str(binary)]
+    base += ["--instances", str(instances), "--arms", BASELINE]
+    monkeypatch.setattr("sys.argv", [*base, "--threads", "6"])
+    cuopt_smoke.main()  # no log is written, so the solve stops as failed
+    (out / "unfinished").rename(tmp_path / "cleared")
+    monkeypatch.setattr("sys.argv", base)
+    cuopt_smoke.main()
+    assert len(calls) == 2
+    assert calls[1][calls[1].index("--threads") + 1] == "6"
+    monkeypatch.setattr("sys.argv", [*base, "--threads", "8"])
+    assert cuopt_smoke.main() == 2
+    assert len(calls) == 2
+    report = ["cuopt_smoke.py", "report", "--output", str(out)]
+    monkeypatch.setattr("sys.argv", [*report, "--threads", "8"])
+    assert cuopt_smoke.main() == 2
+    (out / "settings.json").write_text('{"dev_log": false, "threads": false}')
+    monkeypatch.setattr("sys.argv", report)
+    assert cuopt_smoke.main() == 2
