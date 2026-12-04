@@ -702,13 +702,15 @@ if(_bench_py)
     # the docs workflow's build, `-W` included; `-E` re-reads every page, so
     # a warning in one that did not change is not lost to Sphinx's cache.
     # Registered when doxygen and the `docs` group (`uv sync`) are found;
-    # skipped with a warning otherwise, as the gate installs nothing.
+    # skipped with a warning otherwise, as the gate installs nothing.  The
+    # probe imports what docs/conf.py itself loads, so a venv synced before
+    # an extension was added is skipped, not failed.
     find_program(MIP_HEURISTICS_DOXYGEN doxygen NO_CACHE)
     set(_docs_python_ok 1)
     if(MIP_HEURISTICS_DOXYGEN)
         execute_process(
-            COMMAND ${_bench_py} -c
-                "import breathe, furo, myst_parser, sphinx, sphinx_llms_txt, sphinxext.opengraph"
+            COMMAND ${_bench_py} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/docs_python_probe.py
+                    ${CMAKE_CURRENT_SOURCE_DIR}/docs/conf.py
             RESULT_VARIABLE _docs_python_ok
             OUTPUT_QUIET ERROR_QUIET)
     endif()

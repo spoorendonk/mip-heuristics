@@ -73,7 +73,8 @@ namespace gpu_fj {
 // The grid climber's device model (`grid_model.h`, #389): one constraint
 // per row with its `[lo, hi]`, CSR and CSC, row bounds and coefficient
 // reciprocals per column-wise cell, the binary and integer masks, and the
-// related-variable table when it fits.
+// related-variable table when it fits and its build's work is at most
+// `kGridRelatedMaxWork`.
 class GridModel;
 
 // The climber's random draws are counter-based: a step's draw is a pure

@@ -270,7 +270,9 @@ private:
     static constexpr std::size_t kInt = sizeof(std::int32_t);
 
     // The slices and the scratch they need; false with `result` set when
-    // the scratch and the offsets alone pass `cap`, or on a failure.
+    // the scratch and the offsets alone pass `cap`, when a pass's work
+    // passes `max_work_`, when a slice passes 32-bit indices, or on a
+    // failure.
     bool plan(std::uint64_t cap, std::string& error, Result& result) {
         const auto ncol = static_cast<std::size_t>(m_.ncol);
         std::size_t work_scan_bytes = 0;

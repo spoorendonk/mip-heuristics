@@ -86,7 +86,7 @@ Every chain worker and every `fpr_lp` worker is a task on HiGHS's own executor (
 - **Early FJ** (`mip_heuristic_early_fj_effort > 0`, main MIP only): one thread, two with `mip_heuristic_fj_personas` and the chain's FJ on at 7 threads or more (#406), busy until presolve returns, its budget runs out or the time limit hits; presolve is serial on the solving thread meanwhile. Joined by `EarlyFj::finish()` when presolve returns, or by its destructor.
 - **CUDA warm-up** (GPU tree, the GPU race requested, main MIP only): one thread per process, started before presolve, that creates the CUDA context; it mostly blocks in the driver. The solve that started it waits for it at its end (`fj::wait_gpu_warmup`).
 - **Long-lived owner** (`mip_heuristic_long_lived` on, main MIP only): one thread per slot, `mip_heuristic_long_lived_threads` of them, from the end of the pre-root-node heuristics to the time limit or the start of `cleanupSolve`, whichever is first, joined at the top of each restart's `performRestart` and started again after its `runSetup`, so after a B&B restart they also run beside the rerun presolve chain and its workers. They never call `terminatorTerminated()`, which writes; they see the owner's stop flag and the deadline, both through `ExecutionContext::stop` and through `Deadline::stop`, so a sub-algorithm that polls only a `Deadline` (recombine's bound propagation, FPR's DFS) stops too. A stop is bounded by one poll interval of the slot's heuristic (above), which the slot's `join_ms` reports; a Scylla slot also waits out the PDLP solve in flight, of at most `until_stopped_pdlp_iter_cap` iterations, plus one for each other slot queued on the same instance (a CUDA build shares one) and a second for each solve that has a cut's infeasibility to confirm (src/scylla.h). Its thread starts HiGHS's scheduler with one worker, itself, so its PDLP starts no further thread.
-- **Long-lived GPU race** (GPU tree, long-lived mode, `mip_heuristic_fj_gpu` on and FJ enabled, main MIP only; #340): one owner thread, from right after `runSetup`, before the presolve chain, to the time limit or the start of `cleanupSolve`, joined and started again around each restart as the slots are. It waits for the CUDA warm-up, builds the grid model (host model and related-variable table) on the CPU, then mostly sleeps between `poll`s, `kGridPollInterval` apart. A stop reaches the device at the next poll and halts it within about one replay (`GridClimber::request_stop`), which its `join_ms` reports.
+- **Long-lived GPU race** (GPU tree, long-lived mode, `mip_heuristic_fj_gpu` on and FJ enabled, main MIP only; #340): one owner thread, from right after `runSetup`, before the presolve chain, to the time limit or the start of `cleanupSolve`, joined and started again around each restart as the slots are. It builds the host model on the CPU, waits for the CUDA warm-up, builds the grid model, its related-variable table included, on the device, then mostly sleeps between `poll`s, `kGridPollInterval` apart. A stop reaches the device at the next poll and halts it within about one replay (`GridClimber::request_stop`), which its `join_ms` reports.
 
 So a run with the first three on adds at most two threads at any moment, `threads + 2` in all (early FJ is joined before the chain starts); the long-lived owner adds `mip_heuristic_long_lived_threads` beside B&B, and beside the chain a B&B restart reruns. Nothing else of ours creates a thread.
 
@@ -4284,9 +4284,11 @@ The grid climber on the GPU (`gpu_fj::GridClimber`,
   length squared), and builds no table when that passes this, as it does
   for a table past its byte cap. It bounds the build's time, which the
   byte cap does not: square47 presolved gathers 4.7e10 cells a pass, about
-  11,800 slices, which takes about 230 s a pass on an RTX 3060 Laptop
-  (#421). The nine other models of #391's timing run gathered at most 1878
-  slices and keep their tables. Past it, the grid climber runs without the
+  11,800 slices, which takes about 230 s a pass on an RTX 3060 Laptop,
+  extrapolated from 60 s of the first pass (3031 slices) with probing off
+  in the presolve (#421). The nine other models of #391's timing run keep
+  their tables: they gathered at most 1878 slices, counted over both
+  passes, so that count is not to be read against the 2048 of one. Past it, the grid climber runs without the
   table: a step's refresh marks the moved column's rows' columns by
   walking those rows instead of reading the table.
 

@@ -111,8 +111,9 @@ public:
     [[nodiscard]] std::int64_t related_slices() const;
     // The device bytes its build needed past the table's own, the most a
     // cap must leave beside it; 0 when the plan did not get that far (no
-    // nonzero, a cap below the plan's own buffers, a slice past 32-bit
-    // indices, or a failure), so 0 says nothing about what a build needs.
+    // nonzero, a cap below the plan's own buffers, a pass's work past
+    // `max_related_work`, a slice past 32-bit indices, or a failure), so 0
+    // says nothing about what a build needs.
     [[nodiscard]] std::uint64_t related_scratch_bytes() const;
 
     // Every device array, copied back: for tests.  The per-cell arrays are
