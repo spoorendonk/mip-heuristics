@@ -734,10 +734,12 @@ if(_bench_py)
             LABELS docs
             ENVIRONMENT "MIP_HEURISTICS_DOXYGEN=${MIP_HEURISTICS_DOXYGEN};MIP_HEURISTICS_DOXYGEN_OUT=${CMAKE_CURRENT_BINARY_DIR}/docs/doxygen")
     else()
+        # The probe's own message too: an interpreter that cannot start
+        # leaves a string in the result, not a code.
         message(WARNING "No doxygen, or no Python with the docs group, found: "
                         "docs_build is not registered, so the gate skips the "
                         "Sphinx build of docs/. Install doxygen, and the group "
-                        "with: uv sync")
+                        "with: uv sync. Probe: ${_docs_python_ok} ${_docs_python_err}")
     endif()
 
     # The Python package (#364): pip-installed from this source tree into a
