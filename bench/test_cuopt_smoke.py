@@ -18,12 +18,13 @@ from cuopt_smoke import (
     pending,
     pin_binary,
     plan,
-    record_dev_log,
+    record_settings,
     report_rows,
     run,
     solve_command,
     t_first,
     tree_dev_log,
+    tree_threads,
 )
 from parse_highs_log import HeuristicSample, HeurSolSample, Incumbent, SolveResult
 
@@ -599,8 +600,8 @@ def test_a_gpu_arm_without_dev_logs_warns(tmp_path: Path, monkeypatch, capsys):
 
 def test_a_tree_keeps_its_log_level(tmp_path: Path):
     assert tree_dev_log(tmp_path, True) is True
-    record_dev_log(tmp_path, True)
-    record_dev_log(tmp_path, False)  # the first record stands
+    record_settings(tmp_path, True, None)
+    record_settings(tmp_path, False, None)  # the first record stands
     assert tree_dev_log(tmp_path, None) is True
     with pytest.raises(ValueError, match="dev_log=True"):
         tree_dev_log(tmp_path, False)
@@ -758,3 +759,57 @@ def test_a_dev_log_tree_passes_the_flag_on(tmp_path: Path):
     solve = plan(["a"], [0], (Arm("x"),))[0]
     assert "--dev-log" in solve_command(solve, args, dev_log=True)
     assert "--dev-log" not in solve_command(solve, args)
+
+
+def test_a_thread_count_is_passed_on_only_when_given(tmp_path: Path):
+    solve = plan(["a"], [0], (Arm("x", ("key=1",)),))[0]
+    args = build_parser().parse_args(["run", "--output", str(tmp_path)])
+    assert "--threads" not in solve_command(solve, args)
+    args = build_parser().parse_args(
+        ["run", "--output", str(tmp_path), "--threads", "6"]
+    )
+    command = solve_command(solve, args)
+    assert command[command.index("--threads") + 1] == "6"
+    assert command[-2:] == ["--extra-options", "key=1"]
+
+
+def test_a_tree_keeps_its_thread_count(tmp_path: Path):
+    assert tree_threads(tmp_path, 6) == 6
+    record_settings(tmp_path, False, 6)
+    record_settings(tmp_path, False, 8)  # the first record stands
+    assert tree_threads(tmp_path, None) == 6
+    assert tree_threads(tmp_path, 6) == 6
+    with pytest.raises(ValueError, match="threads=6"):
+        tree_threads(tmp_path, 8)
+
+
+def test_a_tree_without_a_count_ran_at_highs_own(tmp_path: Path):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "highs").write_text("build")
+    assert tree_threads(tmp_path, None) is None
+    with pytest.raises(ValueError, match="threads=None"):
+        tree_threads(tmp_path, 6)
+    (tmp_path / "settings.json").write_text('{"dev_log": true}')
+    assert tree_threads(tmp_path, None) is None
+    with pytest.raises(ValueError, match="threads=None"):
+        tree_threads(tmp_path, 6)
+
+
+@pytest.mark.parametrize("text", ["[]", '{"threads": 0}', '{"threads": true}', "{"])
+def test_a_bad_thread_record_is_an_error(tmp_path: Path, text: str):
+    (tmp_path / "settings.json").write_text(text)
+    with pytest.raises(ValueError):
+        tree_threads(tmp_path, None)
+
+
+def test_a_run_records_its_thread_count(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(cuopt_smoke.subprocess, "call", lambda _command: 0)
+    binary = tmp_path / "highs"
+    binary.write_text("build")
+    out = tmp_path / "out"
+    args = build_parser().parse_args(
+        ["run", "--output", str(out), "--binary", str(binary), "--threads", "6"]
+    )
+    run(plan(["a"], [0], (Arm("x"),)), args)
+    assert tree_threads(out, None) == 6
+    assert tree_dev_log(out, None) is False

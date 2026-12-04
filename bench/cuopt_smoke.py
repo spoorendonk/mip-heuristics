@@ -38,6 +38,8 @@ lanes run.
 The long-lived arms (#341) add two slot threads on top of HiGHS's `threads`, so
 a gain is one with those extra threads, not at equal resources.  They need
 `--dev-log` for the finds, GPU steps and join latencies `report` counts.
+`--threads` sets HiGHS's pool only to match another host's tree (#456 reads
+the workstation's GPU against the laptop's six threads); the tree pins it.
 
 Smoke only at one seed: a verdict from those runs is a choice of what to measure
 properly, never a default change.  `run_unsolved15.sh` is the measured run (#244).
@@ -270,11 +272,41 @@ def tree_dev_log(out: Path, dev_log: bool | None) -> bool:
     return stored
 
 
-def record_dev_log(out: Path, dev_log: bool) -> None:
-    """Pin the log level on the tree's first run, once its binary is pinned."""
+def tree_threads(out: Path, threads: int | None) -> int | None:
+    """HiGHS's `threads` for every solve of the tree; None is HiGHS's own count.
+
+    Pinned on the first `run` as the log level is, since a ratio across thread
+    counts is no A/B.  A record without the key, or a tree from before the
+    record, ran at HiGHS's own count; a flag the record contradicts raises.
+    """
+    record = out / "settings.json"
+    if record.exists():
+        loaded = json.loads(record.read_text())
+        if not isinstance(loaded, dict):
+            raise ValueError(f"{record} is not an object")
+        stored = loaded.get("threads")
+        if stored is not None and (
+            isinstance(stored, bool) or not isinstance(stored, int) or stored < 1
+        ):
+            raise ValueError(f"{record} has a threads that is not a count")
+    elif (out / "bin" / "highs").exists():
+        stored = None
+    else:
+        return threads
+    if threads is not None and threads != stored:
+        raise ValueError(
+            f"{out} runs with threads={stored}, not {threads}: use a fresh "
+            "--output, or leave the flag out to resume."
+        )
+    return stored
+
+
+def record_settings(out: Path, dev_log: bool, threads: int | None) -> None:
+    """Pin the log level and thread count on the tree's first run, once its
+    binary is pinned."""
     record = out / "settings.json"
     if not record.exists():
-        record.write_text(json.dumps({"dev_log": dev_log}) + "\n")
+        record.write_text(json.dumps({"dev_log": dev_log, "threads": threads}) + "\n")
 
 
 def core_hours(runs: int, cores: int) -> float:
@@ -313,6 +345,8 @@ def solve_command(
         command += ["--data-dir", args.data_dir]
     if dev_log:
         command.append("--dev-log")
+    if args.threads is not None:
+        command += ["--threads", str(args.threads)]
     if solve.arm.options:
         command += ["--extra-options", *solve.arm.options]
     return command
@@ -336,7 +370,7 @@ def run(todo: list[Solve], args: argparse.Namespace, dev_log: bool = False) -> i
             file=sys.stderr,
         )
     args.binary = pin_binary(args.binary, args.output)
-    record_dev_log(args.output, dev_log)
+    record_settings(args.output, dev_log, args.threads)
     failed = unfinished(args.output)
     if failed and not args.past_failed:
         print(
@@ -976,6 +1010,13 @@ def build_parser() -> argparse.ArgumentParser:
         "run pins it",
     )
     parser.add_argument(
+        "--threads",
+        type=positive_int,
+        default=None,
+        help="HiGHS's threads on every solve, only to match another host's "
+        "pool (the bench never caps it otherwise); the tree's first run pins it",
+    )
+    parser.add_argument(
         "--cores",
         type=positive_int,
         default=None,
@@ -1011,6 +1052,7 @@ def main() -> int:
     todo = pending(plan(instances, args.seeds, arms), args.output)
     if args.command == "run":
         try:
+            args.threads = tree_threads(args.output, args.threads)
             return run(todo, args, tree_dev_log(args.output, args.dev_log))
         except (ValueError, OSError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
