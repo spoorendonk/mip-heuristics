@@ -1045,7 +1045,7 @@ def main() -> int:
     if args.command == "report":
         try:
             return report(args)
-        except ValueError as exc:  # a bad settings.json
+        except (ValueError, OSError) as exc:  # a bad or unreadable settings.json
             print(f"Error: {exc}", file=sys.stderr)
             return 2
     arms = tuple(arm for arm in ARMS if arm.name in args.arms)

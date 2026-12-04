@@ -843,6 +843,13 @@ def test_a_resume_without_the_flag_keeps_the_trees_count(tmp_path: Path, monkeyp
     report = ["cuopt_smoke.py", "report", "--output", str(out)]
     monkeypatch.setattr("sys.argv", [*report, "--threads", "8"])
     assert cuopt_smoke.main() == 2
+    # The matching count and no flag pass the check: 1 is "no main runs".
+    for flags in (["--threads", "6"], []):
+        monkeypatch.setattr("sys.argv", [*report, *flags])
+        assert cuopt_smoke.main() == 1
     (out / "settings.json").write_text('{"dev_log": false, "threads": false}')
     monkeypatch.setattr("sys.argv", report)
+    assert cuopt_smoke.main() == 2
+    (out / "settings.json").unlink()
+    (out / "settings.json").mkdir()  # unreadable: an error, not a traceback
     assert cuopt_smoke.main() == 2
