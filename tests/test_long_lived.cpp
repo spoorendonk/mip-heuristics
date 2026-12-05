@@ -565,10 +565,14 @@ TEST_CASE("long-lived pool: every drain of a solve leaves HiGHS's incumbent the 
     int mismatched = 0;
     bool heuristic_led = false;
     int highs_after_heuristic = 0;
+    // A long-lived slot logs from its own thread while B&B logs on the
+    // solving thread (`LongLivedSink`), so the lines take a lock (#459).
+    std::mutex lines_mtx;
     std::vector<std::string> lines;
     std::function<void(int, const std::string&)> on_callback = [&](int callback_type,
                                                                    const std::string& message) {
         if (callback_type == kCallbackLogging) {
+            const std::scoped_lock lock(lines_mtx);
             lines.push_back(message);
             return;
         }
@@ -862,6 +866,9 @@ struct OwnerSolve {
     // What it had submitted as each slot line was logged, after that
     // phase's drains (`restart_long_lived`, `stop_long_lived`).
     std::vector<size_t> submitted_at_slot_line;
+    // Log lines that reached the callback from a thread other than the
+    // solving thread: a long-lived producer's `[HeurSol]` and its own lines.
+    size_t lines_off_solving_thread = 0;
     HighsStatus run_status = HighsStatus::kError;
     HighsModelStatus status = HighsModelStatus::kNotset;
     double objective = 0.0;
@@ -873,6 +880,7 @@ OwnerSolve solve_with_owner(const char* inst, Configure&& configure) {
     HookGuard guard([&](HighsMipSolver& /*mipsolver*/, LongLivedOwner& o) { owner = &o; });
     std::mutex mtx;
     OwnerSolve out;
+    const std::thread::id solving_thread = std::this_thread::get_id();
     std::function<void(int, const std::string&)> on_callback = [&](int callback_type,
                                                                    const std::string& message) {
         if (callback_type != kCallbackLogging) {
@@ -880,6 +888,8 @@ OwnerSolve solve_with_owner(const char* inst, Configure&& configure) {
         }
         std::scoped_lock lock(mtx);
         out.lines.push_back(message);
+        out.lines_off_solving_thread +=
+            static_cast<size_t>(std::this_thread::get_id() != solving_thread);
         // The pool line is logged on the solving thread, after the final drain.
         if (message.contains("[LongLivedPool] ")) {
             out.submitted = owner->submitted();
@@ -1750,6 +1760,42 @@ TEST_CASE("long-lived gpu: the race spans the solve and the time limit stops it"
     // left is not the mechanism; that an accepted find is submitted is.
     if (field(last, "found") == "1") {
         REQUIRE(solve.submitted > 0);
+    }
+}
+
+// The race beside an FJ and a LocalMIP slot, at the dev level that logs
+// their finds: each producer logs from its own thread while B&B logs on the
+// solving thread, so a log callback is called concurrently and must lock
+// (#459: a test's callback that did not hung its solve).  The time limit
+// lands in the race's launch and stops every producer.
+TEST_CASE("long-lived gpu: a solve with the race and two slots logging stops at the time limit",
+          "[gpu][long-lived]") {
+    const OwnerSolve solve = solve_with_owner("issue-3166.mps", [](Highs& h) {
+        gpu_on(h, 2);
+        require_option(h, "time_limit", 3.0);
+    });
+    REQUIRE(solve.run_status == HighsStatus::kWarning);
+    REQUIRE(solve.status == HighsModelStatus::kTimeLimit);
+    REQUIRE_FALSE(log_contains(solve.lines, "stopped mid-race"));
+
+    const auto gpu = gpu_lines(solve.lines);
+    REQUIRE_FALSE(gpu.empty());
+    const std::string& last = gpu.back();
+    REQUIRE(field(last, "stopped_by") == "deadline");
+    if (field(last, "gpu_context") == "pending") {
+        REQUIRE(field(last, "gpu_steps") == "0");
+    } else {
+        REQUIRE(std::stoull(field(last, "gpu_steps")) > 0);
+    }
+    // The last phase's two slots and the race, last: all stopped by it.
+    const auto slots = slot_lines(solve.lines);
+    REQUIRE(slots.size() >= 3);
+    for (size_t i = slots.size() - 3; i < slots.size(); ++i) {
+        REQUIRE(field(slots[i], "stopped_by") == "deadline");
+    }
+    // One-sided: a producer's accepted find is logged on its own thread.
+    if (std::ranges::any_of(slots, [](const std::string& l) { return field(l, "found") == "1"; })) {
+        REQUIRE(solve.lines_off_solving_thread > 0);
     }
 }
 
