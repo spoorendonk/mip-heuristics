@@ -1797,8 +1797,8 @@ TEST_CASE("long-lived gpu: a solve with the race and two slots logging stops at 
     // stopped by the limit.
     const auto slots = slot_lines(solve.lines);
     REQUIRE(slots.size() == 3);
-    for (size_t i = 0; i < slots.size(); ++i) {
-        REQUIRE(field(slots[i], "stopped_by") == "deadline");
+    for (const auto& s : slots) {
+        REQUIRE(field(s, "stopped_by") == "deadline");
     }
     // One-sided: a producer's accepted find is logged on its own thread.
     if (std::ranges::any_of(slots, [](const std::string& l) { return field(l, "found") == "1"; })) {
