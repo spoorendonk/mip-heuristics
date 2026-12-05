@@ -565,9 +565,9 @@ TEST_CASE("long-lived pool: every drain of a solve leaves HiGHS's incumbent the 
     int mismatched = 0;
     bool heuristic_led = false;
     int highs_after_heuristic = 0;
-    // Run with long-lived slots (`mip_heuristic_long_lived_threads`), a slot
-    // logs from its own thread while B&B logs on the solving thread
-    // (`LongLivedSink`), so the lines take a lock (#459).
+    // When long-lived slots or the GPU race run, each logs from its own
+    // thread while B&B logs on the solving thread (`LongLivedSink`), so the
+    // lines take a lock (#459).
     std::mutex lines_mtx;
     std::vector<std::string> lines;
     std::function<void(int, const std::string&)> on_callback = [&](int callback_type,
@@ -1768,7 +1768,8 @@ TEST_CASE("long-lived gpu: the race spans the solve and the time limit stops it"
 // producer logs from its own thread while B&B logs on the solving thread,
 // so a log callback is called concurrently and must lock (#459: a test
 // callback that did not is the likely cause of a hung solve).  The time
-// limit lands in the race's launch and stops every producer.
+// limit stops every producer, in the race's launch when its context came
+// up.
 TEST_CASE("long-lived gpu: a solve with the race and two slots logging stops at the time limit",
           "[gpu][long-lived]") {
     const OwnerSolve solve = solve_with_owner("issue-3166.mps", [](Highs& h) {
@@ -1792,10 +1793,11 @@ TEST_CASE("long-lived gpu: a solve with the race and two slots logging stops at 
     } else {
         REQUIRE(std::stoull(field(last, "gpu_steps")) > 0);
     }
-    // The last phase's two slots and the race, last: all stopped by it.
+    // One phase, as in the CPU sibling: two slots, then the race, all
+    // stopped by the limit.
     const auto slots = slot_lines(solve.lines);
-    REQUIRE(slots.size() >= 3);
-    for (size_t i = slots.size() - 3; i < slots.size(); ++i) {
+    REQUIRE(slots.size() == 3);
+    for (size_t i = 0; i < slots.size(); ++i) {
         REQUIRE(field(slots[i], "stopped_by") == "deadline");
     }
     // One-sided: a producer's accepted find is logged on its own thread.
