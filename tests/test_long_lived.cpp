@@ -28,6 +28,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <ranges>
 #include <string>
 #include <thread>
 #include <utility>
@@ -672,9 +673,10 @@ TEST_CASE("long-lived pool: every drain of a solve leaves HiGHS's incumbent the 
     // point is still among its members depends on how many points B&B finds
     // after the chain, which is upstream's search, so the chain's seeding is
     // asserted by `heuristic_led` above, not here.
-    const auto line = std::ranges::find_if(
-        lines, [](const std::string& l) { return l.contains("[LongLivedPool] "); });
-    REQUIRE(line != lines.end());
+    const auto line = std::ranges::find_if(lines | std::views::reverse, [](const std::string& l) {
+        return l.contains("[LongLivedPool] ");
+    });
+    REQUIRE(line != lines.rend());
     const double best = std::stod(line->substr(line->find("best=") + 5));
     REQUIRE(best == Catch::Approx(h.getInfo().objective_function_value));
 }

@@ -213,9 +213,10 @@ TEST_CASE("early FJ: its solution becomes the MIP start presolve crushes", "[ear
     REQUIRE(ms.solution_objective_ == objective);
 }
 
-// #306: `runSetup` takes the cutoff from the crushed point's objective, so a
-// point feasible on the original model whose crushed image is not feasible on
-// the presolved one must not be handed over.  No reduction in HiGHS is known
+// #306: `runSetup` takes the cutoff from the start's own objective even when
+// its crushed image is infeasible on the presolved model, so a point feasible
+// on the original model whose crushed image is not feasible on the presolved
+// one must not be handed over.  No reduction in HiGHS is known
 // to produce such a point on demand, so the presolved model is made to reject
 // every point: one of its rows is pinned to an activity no point reaches.
 TEST_CASE("early FJ: a point infeasible once crushed sets no cutoff", "[early-fj]") {
@@ -246,11 +247,11 @@ TEST_CASE("early FJ: a point infeasible once crushed sets no cutoff", "[early-fj
     REQUIRE(ms.mipdata_->upper_bound == kHighsInf);
 }
 
-// #343: `runSetup` takes `solution_objective_` from the crushed point and keeps
-// `solution_`.  An empty binary column of negative cost, which presolve fixes
-// at 1, at 0 in the point handed over: crushing drops it, so the crushed
-// objective is `kBonus` below the point's own.  The point handed over must be
-// the crushed point's postsolved image, which takes the bonus.
+// #343: `runSetup` searches from the crushed point but takes the bound from
+// `solution_objective_` and keeps `solution_`.  An empty binary column of negative cost, which
+// presolve fixes at 1, at 0 in the point handed over: crushing drops it, so the crushed objective
+// is `kBonus` below the point's own.  The point handed over must be the crushed point's postsolved
+// image, which takes the bonus.
 TEST_CASE("early FJ: a point presolve gives another objective is handed over postsolved",
           "[early-fj]") {
     constexpr double kBonus = 5.0;
@@ -284,8 +285,8 @@ TEST_CASE("early FJ: a point presolve gives another objective is handed over pos
     REQUIRE(ms.solution_objective_ == Catch::Approx(kOptimum - kBonus));
     const std::vector<double> handed_over = ms.solution_;
 
-    // `runSetup` leaves the pair agreeing: the bound and `solution_objective_`
-    // it takes from the crushed point are what `solution_` attains.
+    // `runSetup` leaves the pair agreeing: the bound it takes from
+    // `solution_objective_` is what `solution_` and its crushed point attain.
     ms.mipdata_->runSetup();
     REQUIRE(ms.solution_ == handed_over);
     REQUIRE(ms.solution_objective_ == Catch::Approx(kOptimum - kBonus));

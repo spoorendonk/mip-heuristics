@@ -45,8 +45,8 @@ namespace heuristics {
 // beats what is there (a user's MIP start may be).  That is the slot a MIP
 // start occupies, so from there HiGHS does the rest: `runSetup` crushes it
 // into the presolved space as the incumbent, which seeds the chain's pool,
-// and takes the crushed point's objective as the upper bound, and
-// `solution_` stays the answer unless the search finds better.
+// and takes `solution_`'s own objective as the upper bound, and `solution_`
+// stays the answer unless the search finds better.
 //
 // What is guaranteed (#306): a handed-over point is feasible on the original
 // model and, when `runSetup` follows, its crushed image is feasible on the
@@ -58,8 +58,9 @@ namespace heuristics {
 // booked `found=0`.  It is not repaired, and no longer the answer of a run
 // whose search finds nothing.  Nor does the reported pair disagree (#343):
 // `runSetup` searches from the crushed point but takes the bound from
-// `solution_`'s own objective, so where presolve gave the crushed point another objective
-// (a dominated column fixed at the bound the point does not take, say) the
+// `solution_`'s own objective, so where presolve gave the crushed point
+// another objective (a dominated column fixed at the bound the point does
+// not take, say) the
 // point handed over is the crushed point's postsolved image instead, logged
 // as `postsolved from its presolved image`, provided it is feasible on the
 // original model and its own crush, as `runSetup` will take it, is feasible
