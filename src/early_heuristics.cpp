@@ -296,8 +296,9 @@ bool current_solution_feasible(const HighsMipSolver& mipsolver) {
            mipsolver.integrality_violation_ <= tol && mipsolver.row_violation_ <= tol;
 }
 
-// Whether `a` differs from `b` by more than `checkAddSolution`'s relative
-// tolerance, the test by which it reports a start's objective as changed.
+// Whether `a` differs from `b` by more than the MIP feasibility tolerance,
+// relative to `b`: the test by which a crushed point's objective counts as
+// another than its own.
 bool objectives_differ(const HighsMipSolver& mipsolver, double a, double b) {
     return std::fabs(a - b) / (1.0 + std::fabs(b)) >
            mipsolver.options_mip_->mip_feasibility_tolerance;
@@ -323,22 +324,24 @@ bool crush(HighsMipSolver& mipsolver, const std::vector<double>& point,
 // `objective` and `violation` are given: whether there is one, with `point`,
 // `objective` and `violation` then describing it, else why not in `reason`.
 //
-// `checkAddSolution` crushes `point` into the presolved space as the
-// incumbent, takes the upper bound and `solution_objective_` from the crushed
-// point's objective, and leaves `solution_` as `point`.  The crush only
-// applies duplicate-column and linear transforms and drops removed columns,
-// so two things can come apart:
+// `checkAddSolution` (HiGHS v1.16.1) crushes `point` into the presolved space
+// as the incumbent and takes the upper bound from `point`'s own objective;
+// only when the crushed point is feasible and its postsolved image strictly
+// better does that image replace the start.  The crush only applies
+// duplicate-column and linear transforms and drops removed columns, so two
+// things can come apart:
 // - The crushed point can be infeasible on the presolved model (#306), e.g.
 //   when a dual reduction removed a column that another must compensate
-//   for: it would set a cutoff no presolved point reaches.  Dropped.
+//   for: the bound from `point` would be a cutoff no presolved point
+//   reaches.  Dropped.
 // - It can be feasible with another objective (#343), e.g. when presolve
-//   fixed a dominated column at the bound `point` does not take: the run
-//   would report the crushed objective beside a vector that does not attain
-//   it.  The crushed point is then postsolved, as `transformNewIntegerFeasible
-//   Solution` postsolves every presolved incumbent, and its image becomes the
-//   start if it passes both tests in its turn: feasible on the original model,
-//   and crushed, feasible on the presolved one with the same objective.
-//   Otherwise dropped: there is no repair LP here, unlike upstream's.
+//   fixed a dominated column at the bound `point` does not take: the
+//   presolved incumbent would not attain the bound taken from `point`, or
+//   upstream would swap the start for its own postsolve.  The crushed point is then postsolved, as
+//   `transformNewIntegerFeasible Solution` postsolves every presolved incumbent, and its image
+//   becomes the start if it passes both tests in its turn: feasible on the original model, and
+//   crushed, feasible on the presolved one with the same objective. Otherwise dropped: there is no
+//   repair LP here, unlike upstream's.
 bool presolved_start(HighsMipSolver& mipsolver, std::vector<double>& point, double& objective,
                      MipViolation& violation, const char*& reason) {
     HighsSolution image;

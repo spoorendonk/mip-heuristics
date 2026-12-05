@@ -57,8 +57,8 @@ namespace heuristics {
 // dropped, logged as `dropped: infeasible in the presolved model`, and
 // booked `found=0`.  It is not repaired, and no longer the answer of a run
 // whose search finds nothing.  Nor does the reported pair disagree (#343):
-// `runSetup` takes `solution_objective_` from the crushed point but keeps
-// `solution_`, so where presolve gave the crushed point another objective
+// `runSetup` searches from the crushed point but takes the bound from
+// `solution_`'s own objective, so where presolve gave the crushed point another objective
 // (a dominated column fixed at the bound the point does not take, say) the
 // point handed over is the crushed point's postsolved image instead, logged
 // as `postsolved from its presolved image`, provided it is feasible on the

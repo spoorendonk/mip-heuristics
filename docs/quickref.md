@@ -5,7 +5,7 @@ How to call the patched HiGHS, as a command or a library, and what it prints.
 ## Terminal
 
 ```bash
-# Build the highs command line, ./build/bin/highs (fetches and patches HiGHS v1.16.0)
+# Build the highs command line, ./build/bin/highs (fetches and patches HiGHS v1.16.1)
 git clone https://github.com/spoorendonk/mip-heuristics && cd mip-heuristics
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)

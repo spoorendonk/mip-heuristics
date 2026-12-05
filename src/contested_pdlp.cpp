@@ -286,7 +286,7 @@ ContestedPdlp::SolveResult ContestedPdlp::solve_locked(
     // "As well as" because cuPDLP-C's termination check is a conjunction
     // over all three residuals, so relaxing a subset relaxes nothing.
     //
-    // The mapping, verified against the vendored HiGHS v1.16.0
+    // The mapping, verified against the vendored HiGHS v1.16.1
     // (`highs/pdlp/CupdlpWrapper.cpp`, `getUserParamsFromOptions`):
     //     floatParam[D_PRIMAL_TOL] = options.primal_feasibility_tolerance;
     //     floatParam[D_DUAL_TOL]   = options.dual_feasibility_tolerance;
@@ -520,7 +520,7 @@ ContestedPdlp::SolveResult ContestedPdlp::solve_locked(
     // `run_locked_with_accounting`) — HiGHS reads `time_limit == 0` as *no
     // limit*, so a zero here would be the opposite of what it looks like.
     //
-    // What cuPDLP-C does with it, as of HiGHS v1.16.0:
+    // What cuPDLP-C does with it, as of HiGHS v1.16.1:
     // `getUserParamsFromOptions` (`highs/pdlp/CupdlpWrapper.cpp`) assigns
     // `floatParam[D_TIME_LIM]` the remaining time, `options.time_limit`
     // less `timer.read()` of the wrapped instance (v1.15.1 computed that

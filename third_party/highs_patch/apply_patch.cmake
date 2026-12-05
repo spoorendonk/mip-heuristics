@@ -344,7 +344,10 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # Version 79 makes the record defaults of `mip_heuristic_long_lived`,
 # `mip_heuristic_long_lived_threads` and `mip_heuristic_fj_gpu` depend on
 # `heuristics::long_lived_gpu_default()` (#457), declared in HighsOptions.h.
-set(PATCH_VERSION "79")
+#
+# Version 80 is the HiGHS v1.16.1 tree (#461): the user-solution
+# callback's objective is re-anchored on upstream's renamed parameter.
+set(PATCH_VERSION "80")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -4548,8 +4551,8 @@ if(_ll_found EQUAL -1)
     # Every caller passes `solution_objective_`, read before the drain could
     # improve it; the user-solution callback reads it after.
     string(REPLACE
-      "  if (use_callback) {\n    setCallbackDataOut(mipsolver_objective_value);\n"
-      "  if (use_callback) {\n    // mip-heuristics (#332): after the drain, which may have improved it.\n    setCallbackDataOut(mipsolver.long_lived_ != nullptr\n                           ? mipsolver.solution_objective_\n                           : mipsolver_objective_value);\n"
+      "  if (use_callback) {\n    setCallbackDataOut(original_space_objective_value);\n"
+      "  if (use_callback) {\n    // mip-heuristics (#332): after the drain, which may have improved it.\n    setCallbackDataOut(mipsolver.long_lived_ != nullptr\n                           ? mipsolver.solution_objective_\n                           : original_space_objective_value);\n"
       LL_DATA "${LL_DATA}")
 
     foreach(_ll_check

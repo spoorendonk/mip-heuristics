@@ -8,7 +8,7 @@
 
 ## Known issues
 
-- Later releases, from v0.1.10 on HiGHS v1.16.0, are not in this table.
+- Later releases, from v0.1.10 on HiGHS v1.16, are not in this table.
 - The runs use 16 workers and are not deterministic, so a rerun reproduces the result, not the logs.
 - The tuning set was drawn from instances some heuristic solves alone, so its row overstates the gain. The held-out row is the fair estimate.
 

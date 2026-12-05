@@ -110,6 +110,14 @@ def write_run(
     )
 
 
+def pinned_highs_tag() -> str:
+    """The tag in cmake/FetchHiGHS.cmake, so a HiGHS bump leaves these green."""
+    fetch = (REPO_ROOT / "cmake" / "FetchHiGHS.cmake").read_text()
+    match = HIGHS_TAG_RE.search(fetch)
+    assert match
+    return match.group(1)
+
+
 @pytest.fixture
 def tree(tmp_path: Path) -> Path:
     """A two-config results tree: patched `off` baseline plus patched `all`."""
@@ -680,7 +688,7 @@ def test_provenance_document_states_the_facts_a_reader_needs(
     manifest = build(tree, tmp_path / "arch", note="closeout campaign")
     text = render_provenance(manifest)
     assert "closeout campaign" in text
-    assert "HiGHS `v1.16.0`" in text
+    assert f"HiGHS `{pinned_highs_tag()}`" in text
     assert "mip-heuristics patch active" in text
     assert "ablation on the patched binary — not a vanilla baseline" in text
     assert "Instrumented (`log_dev_level=3`) | yes" in text
@@ -697,7 +705,7 @@ def test_manifest_json_is_loadable_and_carries_the_table_argv(
     build(tree, archive)
     payload = json.loads((archive / "MANIFEST.json").read_text())
     assert payload["manifest_version"] == MANIFEST_VERSION
-    assert payload["source"]["highs_tag"] == "v1.16.0"
+    assert payload["source"]["highs_tag"] == pinned_highs_tag()
     assert payload["baseline"]["config"] == "off"
     names = {t["name"]: t for t in payload["tables"]}
     assert "--attribution" in names["attribution"]["argv"]
@@ -707,8 +715,7 @@ def test_source_provenance_reads_the_pins_from_the_repository():
     """Asserted against the pin files, not a literal: a HiGHS bump should
     change what this reports, not turn this file red."""
     src = source_provenance()
-    fetch = (REPO_ROOT / "cmake" / "FetchHiGHS.cmake").read_text()
-    assert src["highs_tag"] == HIGHS_TAG_RE.search(fetch).group(1)
+    assert src["highs_tag"] == pinned_highs_tag()
     assert src["patch_version"] and src["patch_version"].isdigit()
     assert {"clang-format", "clang-tidy", "ruff"} <= set(src["tool_pins"])
     assert all("." in v for v in src["tool_pins"].values())

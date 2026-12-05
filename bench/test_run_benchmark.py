@@ -537,8 +537,12 @@ def fake_highs(
 
 
 def test_expected_highs_version_matches_the_tag_this_tree_builds():
-    """One definition of the tag: cmake/FetchHiGHS.cmake, read at run time."""
-    assert expected_highs_version() == "1.16.0"
+    """One definition of the tag: cmake/FetchHiGHS.cmake, read at run time.
+
+    The literal is deliberate: it pins the parse, `v` stripped, so a HiGHS
+    bump updates it here too.
+    """
+    assert expected_highs_version() == "1.16.1"
 
 
 def test_the_two_bench_modules_agree_on_the_shared_constants():

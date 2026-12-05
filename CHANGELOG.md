@@ -138,6 +138,18 @@ linked from each entry.
 
 ### Changed
 
+- **HiGHS v1.16.0 → v1.16.1** (#461). A default run changes with upstream:
+  its MIP presolve and solver fixes for wrong "infeasible" and "optimal"
+  results, and cuPDLP-C's false-infeasibility fix, which Scylla's PDLP
+  solves go through (they never reach HiPDLP). Upstream's
+  new `mip_find_analytic_centre` (default `true`) keeps the analytic centre
+  as before. Upstream's MIP start now takes its bound from the start's own
+  objective and drops an infeasible one; early FJ's hand-over checks are
+  unchanged. The heuristics' search, the solution pool and the long-lived
+  drain are unchanged; upstream's user-solution callback fix touches only
+  solutions a caller passes in a callback. No `mip_heuristic_*` option was
+  added, removed or changed its default.
+
 - **Long-lived mode with the GPU race is the default where CUDA finds a
   device** (#457, from #456): in a `MIP_HEURISTICS_CUDA` build that finds a
   device when the options are created, `mip_heuristic_long_lived` and

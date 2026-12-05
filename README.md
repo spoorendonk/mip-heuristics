@@ -8,7 +8,7 @@
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22837481.svg)](https://doi.org/10.5281/zenodo.22837481)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/spoorendonk/mip-heuristics/blob/main/LICENSE)
 
-Primal heuristics for mixed-integer programming inside [HiGHS](https://github.com/ERGO-Code/HiGHS). FeasibilityJump, FPR, LocalMIP and Scylla, plus ruin-and-repair and recombination, run as one budgeted chain after presolve in a patched HiGHS v1.16.0. Use it as the `highs` command line, from Python, or as a C++ library. It accompanies [arXiv:2609.22938](https://arxiv.org/abs/2609.22938).
+Primal heuristics for mixed-integer programming inside [HiGHS](https://github.com/ERGO-Code/HiGHS). FeasibilityJump, FPR, LocalMIP and Scylla, plus ruin-and-repair and recombination, run as one budgeted chain after presolve in a patched HiGHS v1.16.1. Use it as the `highs` command line, from Python, or as a C++ library. It accompanies [arXiv:2609.22938](https://arxiv.org/abs/2609.22938).
 
 <!-- figure:start -->
 <p align="center"><picture>
@@ -59,7 +59,7 @@ The paired primal integral of the patched HiGHS over vanilla HiGHS on `mipfeas` 
 
 Setup: the 233 MIPLIB 2017 instances of `mipfeas`, 600 s, one seed, 16 workers on an AMD Ryzen 9 3950X (16 cores), release v0.1.0 on HiGHS v1.15.1 against unpatched HiGHS v1.15.1 at default options; held-out instances were not used for tuning ([Results](docs/results.md) also gives the 95 never seen before the final run).
 The heuristics reach a good solution sooner; at the time limit the patched solver is slightly ahead.
-From v0.1.10 on, releases run on HiGHS v1.16.0. [Results](docs/results.md) has the full table and how to reproduce it.
+From v0.1.10 on, releases run on HiGHS v1.16. [Results](docs/results.md) has the full table and how to reproduce it.
 
 ## Usage
 
@@ -72,7 +72,7 @@ In a clone, with `./build/bin/highs` built as in the [quick reference](docs/quic
 ```console
 $ printf 'mip_heuristic_fj_effort = 0\nmip_heuristic_local_mip_effort = 0\n' > run.opts
 $ ./build/bin/highs --options_file run.opts model.mps
-Running HiGHS 1.16.0 (git hash: …): Copyright (c) 2026 under MIT licence terms
+Running HiGHS 1.16.1 (git hash: …): Copyright (c) 2026 under MIT licence terms
 Includes third-party software components, see THIRD_PARTY_NOTICES.md for full details
 mip-heuristics patch active (custom MIP presolve heuristics; spoorendonk/mip-heuristics)
 ```

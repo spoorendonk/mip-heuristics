@@ -667,13 +667,16 @@ TEST_CASE("long-lived pool: every drain of a solve leaves HiGHS's incumbent the 
     // one: B&B improved on the chain, and that point reached the pool.
     REQUIRE(heuristic_led);
     REQUIRE(highs_after_heuristic > 0);
-    // The final line lists the members best first: the chain's seeding left
-    // at least one of its own heuristics' points.
+    // The final line, after the last drain, gives the pool's best as HiGHS's
+    // answer (presolve is off, so the two share a space).  Whether a chain
+    // point is still among its members depends on how many points B&B finds
+    // after the chain, which is upstream's search, so the chain's seeding is
+    // asserted by `heuristic_led` above, not here.
     const auto line = std::ranges::find_if(
         lines, [](const std::string& l) { return l.contains("[LongLivedPool] "); });
     REQUIRE(line != lines.end());
-    const std::string origins = line->substr(line->find("origins=") + 8);
-    REQUIRE(origins.find_first_of("JAM") != std::string::npos);
+    const double best = std::stod(line->substr(line->find("best=") + 5));
+    REQUIRE(best == Catch::Approx(h.getInfo().objective_function_value));
 }
 
 TEST_CASE("long-lived: a full queue gives an older epoch's entry up for a newer one",
