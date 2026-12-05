@@ -21,6 +21,7 @@ TEST_CASE("Characterization: flugpl", "[heuristic][fpr]") {
     // Require a proven-optimal solve so the assertion is sound rather
     // than dependent on the search happening to land on the optimum.
     require_option(highs, "mip_rel_gap", 0.0);
+    cpu_long_lived_defaults(highs);
     REQUIRE(highs.readModel(instances_dir() + "/flugpl.mps") == HighsStatus::kOk);
     REQUIRE(highs.run() == HighsStatus::kOk);
     double obj;
@@ -37,6 +38,7 @@ TEST_CASE("Characterization: egout", "[heuristic][fpr]") {
     // Require a proven-optimal solve so the assertion is sound rather
     // than dependent on the search happening to land on the optimum.
     require_option(highs, "mip_rel_gap", 0.0);
+    cpu_long_lived_defaults(highs);
     REQUIRE(highs.readModel(instances_dir() + "/egout.mps") == HighsStatus::kOk);
     REQUIRE(highs.run() == HighsStatus::kOk);
     double obj;
@@ -53,6 +55,7 @@ TEST_CASE("Characterization: bell5", "[heuristic][fpr]") {
     // Require a proven-optimal solve so the assertion is sound rather
     // than dependent on the search happening to land on the optimum.
     require_option(highs, "mip_rel_gap", 0.0);
+    cpu_long_lived_defaults(highs);
     REQUIRE(highs.readModel(instances_dir() + "/bell5.mps") == HighsStatus::kOk);
     REQUIRE(highs.run() == HighsStatus::kOk);
     double obj;
@@ -127,6 +130,7 @@ TEST_CASE("FPR strategies: DFS mode on flugpl", "[fpr][strategies][dfs]") {
     // Test that DFS mode (with backtracking) solves flugpl
     Highs highs;
     highs.setOptionValue("output_flag", false);
+    cpu_long_lived_defaults(highs);
     REQUIRE(highs.readModel(instances_dir() + "/flugpl.mps") == HighsStatus::kOk);
     REQUIRE(highs.run() == HighsStatus::kOk);
     double obj;

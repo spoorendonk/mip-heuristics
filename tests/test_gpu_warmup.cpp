@@ -11,9 +11,12 @@
 #include "test_common.h"
 #include "test_paths.h"
 
+#include <algorithm>
+#include <catch2/catch_test_case_info.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/reporters/catch_reporter_event_listener.hpp>
 #include <catch2/reporters/catch_reporter_registrars.hpp>
+#include <stdexcept>
 #include <string>
 
 namespace {
@@ -26,10 +29,47 @@ namespace {
 // as the creation locking a mutex in memory the teardown had released (the
 // driver makes no robust mutex), or hung there.  The creation is slowest
 // under a loaded `ctest -j`.
+//
+// It also refuses a case outside `[gpu]` that starts the GPU FJ race (#460).
+// Where CUDA finds a device the long-lived defaults are the GPU arm (#457),
+// so a case that solves without pinning the CPU ones
+// (`cpu_long_lived_defaults`) races on the device beside the other
+// processes of a `ctest -j`, which the `[gpu]` partition's `RUN_SERIAL`
+// exists to prevent.  The context's creation is what gives the race away:
+// only `fj::warm_gpu` starts it, which a solve calls exactly when it
+// requests the race, and PDLP's own use of the device never does.  A
+// creation that was not started before the case and has ended after it
+// (the wait above) is one the case started.  The context is the process's,
+// so a case run after another that created it is not checked; ctest runs
+// each case in a process of its own.  A listener cannot fail a case, so it
+// throws: the run ends, Catch prints its summary as it unwinds (passed, if
+// the case's assertions did), then this message, and exits non-zero.
 class GpuWarmupJoin : public Catch::EventListenerBase {
 public:
     using Catch::EventListenerBase::EventListenerBase;
-    void testCaseEnded(const Catch::TestCaseStats& /*stats*/) override { fj::wait_gpu_warmup(); }
+
+    void testCaseStarting(const Catch::TestCaseInfo& /*info*/) override {
+        std::string error;
+        pending_before_ = fj::gpu_context(error) == fj::GpuContext::kPending;
+    }
+
+    void testCaseEnded(const Catch::TestCaseStats& stats) override {
+        fj::wait_gpu_warmup();
+        std::string error;
+        const bool started = pending_before_ && fj::gpu_context(error) != fj::GpuContext::kPending;
+        const auto& tags = stats.testInfo->tags;
+        const bool gpu = std::ranges::any_of(
+            tags, [](const Catch::Tag& tag) { return tag.original == Catch::StringRef("gpu"); });
+        if (started && !gpu) {
+            throw std::runtime_error(
+                "\"" + stats.testInfo->name +
+                "\" started the GPU FJ race outside [gpu]: pin the CPU "
+                "long-lived defaults (cpu_long_lived_defaults) or tag it [gpu]");
+        }
+    }
+
+private:
+    bool pending_before_ = false;
 };
 
 }  // namespace

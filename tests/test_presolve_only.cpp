@@ -67,6 +67,7 @@ SolveOutcome solve_outcome(const char* inst, Configure&& configure) {
     h.setOptionValue("output_flag", false);
     require_option(h, "threads", 1);
     require_option(h, "random_seed", 0);
+    cpu_long_lived_defaults(h);
     std::forward<Configure>(configure)(h);
     REQUIRE(h.readModel(instances_dir() + "/" + inst) == HighsStatus::kOk);
 

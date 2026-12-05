@@ -269,6 +269,7 @@ std::vector<std::string> traced_time_limited(const char* inst, double limit,
     REQUIRE(h.setCallback(HighsCallbackFunctionType(log_cb), &capture) == HighsStatus::kOk);
     REQUIRE(h.startCallback(kCallbackLogging) == HighsStatus::kOk);
     require_option(h, "log_dev_level", 3);
+    cpu_long_lived_defaults(h);
     std::forward<Configure>(configure)(h);
     REQUIRE(h.readModel(instances_dir() + "/" + inst) == HighsStatus::kOk);
     // After the read: the free-format MPS reader takes `time_limit` as a

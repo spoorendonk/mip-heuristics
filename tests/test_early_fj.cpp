@@ -107,6 +107,7 @@ struct Harness {
         require_option(highs, "threads", threads);
         require_option(highs, "random_seed", 0);
         require_option(highs, "mip_heuristic_early_fj_effort", kEffort);
+        cpu_long_lived_defaults(highs);
         REQUIRE(highs.readModel(instances_dir() + "/" + kInstance) == HighsStatus::kOk);
         if (maximise) {
             // The same problem stated as a maximisation of the negated
@@ -259,6 +260,7 @@ TEST_CASE("early FJ: a point presolve gives another objective is handed over pos
         Highs solver;
         solver.setOptionValue("output_flag", false);
         require_option(solver, "threads", 1);
+        cpu_long_lived_defaults(solver);
         REQUIRE(solver.readModel(instances_dir() + "/" + kInstance) == HighsStatus::kOk);
         REQUIRE(solver.run() == HighsStatus::kOk);
         REQUIRE(solver.getModelStatus() == HighsModelStatus::kOptimal);

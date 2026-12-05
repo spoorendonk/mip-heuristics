@@ -43,6 +43,7 @@ TEST_CASE("execution-mode: p0548 objective", "[mode-matrix]") {
 TEST_CASE("execution-mode: infeasible detected", "[mode-matrix]") {
     Highs h;
     h.setOptionValue("output_flag", false);
+    cpu_long_lived_defaults(h);
     REQUIRE(h.readModel(instances_dir() + "/infeasible-mip0.mps") == HighsStatus::kOk);
     h.run();
     REQUIRE(h.getModelStatus() == HighsModelStatus::kInfeasible);

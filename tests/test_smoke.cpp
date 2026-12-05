@@ -8,6 +8,7 @@
 #include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
 #include <string>
 
 TEST_CASE("Smoke test: solve small MIP", "[basic]") {
@@ -16,6 +17,7 @@ TEST_CASE("Smoke test: solve small MIP", "[basic]") {
     //      x, y in {0, 1}
     Highs highs;
     highs.setOptionValue("output_flag", false);
+    cpu_long_lived_defaults(highs);
 
     highs.addVar(0.0, 1.0);
     highs.addVar(0.0, 1.0);
@@ -260,6 +262,23 @@ TEST_CASE("Options: presolve-only defaults to false", "[options][presolve-only]"
 // warning, and where `true` is the default nothing warns.
 namespace {
 constexpr const char* kBenchWarningCpuOnly = "FeasibilityJump runs on the CPU only";
+
+// The CPU-only warnings a flugpl solve with `heuristics` selected and
+// `mip_heuristic_fj_gpu` on emits.
+std::ptrdiff_t cpu_only_warnings(const char* heuristics, bool long_lived,
+                                 bool presolve_only = false) {
+    const auto lines = solve_capturing_log(
+        "flugpl.mps",
+        [&](Highs& h) {
+            select_heuristics(h, heuristics);
+            require_option(h, "mip_heuristic_fj_gpu", true);
+            require_option(h, "mip_heuristic_long_lived", long_lived);
+            require_option(h, "mip_heuristic_presolve_only", presolve_only);
+        },
+        [](Highs&) {}, presolve_only ? HighsStatus::kWarning : HighsStatus::kOk);
+    return std::ranges::count_if(
+        lines, [](const std::string& line) { return line.contains(kBenchWarningCpuOnly); });
+}
 }  // namespace
 
 TEST_CASE("Options: fj_gpu's default follows the device and warns where no GPU race can run",
@@ -283,28 +302,21 @@ TEST_CASE("Options: fj_gpu's default follows the device and warns where no GPU r
         REQUIRE(mipsolver->mipdata_->heuristic_effort_used > 0);
     }
 
-    auto warnings = [](const char* heuristics, bool long_lived, bool presolve_only = false) {
-        const auto lines = solve_capturing_log(
-            "flugpl.mps",
-            [&](Highs& h) {
-                select_heuristics(h, heuristics);
-                require_option(h, "mip_heuristic_fj_gpu", true);
-                require_option(h, "mip_heuristic_long_lived", long_lived);
-                require_option(h, "mip_heuristic_presolve_only", presolve_only);
-            },
-            [](Highs&) {}, presolve_only ? HighsStatus::kWarning : HighsStatus::kOk);
-        return std::ranges::count_if(
-            lines, [](const std::string& line) { return line.contains(kBenchWarningCpuOnly); });
-    };
-    REQUIRE(warnings("fpr", /*long_lived=*/false) == 0);
-    REQUIRE(warnings("fj", /*long_lived=*/false) == warned);
-    REQUIRE(warnings("fj", /*long_lived=*/true, /*presolve_only=*/true) == warned);
-#ifdef MIP_HEURISTICS_HAS_GPU_FJ
-    REQUIRE(warnings("fj", /*long_lived=*/true) == 0);
-#else
-    REQUIRE(warnings("fj", /*long_lived=*/true) == 1);
+    REQUIRE(cpu_only_warnings("fpr", /*long_lived=*/false) == 0);
+    REQUIRE(cpu_only_warnings("fj", /*long_lived=*/false) == warned);
+    REQUIRE(cpu_only_warnings("fj", /*long_lived=*/true, /*presolve_only=*/true) == warned);
+#ifndef MIP_HEURISTICS_HAS_GPU_FJ
+    REQUIRE(cpu_only_warnings("fj", /*long_lived=*/true) == 1);
 #endif
 }
+
+#ifdef MIP_HEURISTICS_HAS_GPU_FJ
+// The race itself, apart so that it runs in the `[gpu]` partition (#460).
+TEST_CASE("Options: fj_gpu races in long-lived mode without the CPU-only warning",
+          "[gpu][options][fj_gpu][bench-contract]") {
+    REQUIRE(cpu_only_warnings("fj", /*long_lived=*/true) == 0);
+}
+#endif
 
 // #178: a RINS/RENS sub-MIP copies its parent's options, so the skip is
 // keyed on `mipsolver.submip`.  The chain's work is read off the ledger's

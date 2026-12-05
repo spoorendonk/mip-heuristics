@@ -39,6 +39,19 @@ inline void require_option(Highs& h, const std::string& name, const T& value) {
     REQUIRE(h.setOptionValue(name, value) == HighsStatus::kOk);
 }
 
+// The long-lived options at their CPU defaults, for a case written against
+// them: a `MIP_HEURISTICS_CUDA` build that finds a device defaults to the
+// long-lived GPU arm (#457).  A case outside `[gpu]` that solves with FJ
+// must pin them, or it races on the device beside the other processes of a
+// `ctest -j`; the solve helpers below pin them before their `configure`,
+// and the test binary's listener (`test_gpu_warmup.cpp`) fails a case that
+// starts the race outside `[gpu]` (#460).
+inline void cpu_long_lived_defaults(Highs& h) {
+    require_option(h, "mip_heuristic_long_lived", false);
+    require_option(h, "mip_heuristic_long_lived_threads", 0);
+    require_option(h, "mip_heuristic_fj_gpu", false);
+}
+
 // The value an optional holds, failing the case when it holds none.  An
 // explicit throw rather than `REQUIRE(opt.has_value())`: clang-tidy's
 // unchecked-optional-access does not see a Catch2 assertion as a guard.
@@ -97,6 +110,7 @@ inline double solve_default(const char* inst) {
     // oversight.  If a new instance is added, re-run that check before
     // asserting its optimum tightly.
     require_option(h, "mip_rel_gap", 0.0);
+    cpu_long_lived_defaults(h);
     REQUIRE(h.readModel(instances_dir() + "/" + inst) == HighsStatus::kOk);
     REQUIRE(h.run() == HighsStatus::kOk);
     double obj;
@@ -105,8 +119,9 @@ inline double solve_default(const char* inst) {
 }
 
 // Solve `inst` and return every log message HiGHS emitted, in order.
-// `configure` receives the `Highs` object after logging is wired up and
-// before the model is read, so it can set any option the caller needs.
+// `configure` receives the `Highs` object after logging is wired up and the
+// CPU long-lived defaults are pinned, and before the model is read, so it
+// can set any option the caller needs, the GPU race's included.
 //
 // A callback is the only way to observe HiGHS's MIP display and its
 // `log_dev_level=3` traces — neither exists in any info field — so this is
@@ -143,6 +158,7 @@ inline std::vector<std::string> solve_capturing_log(const char* inst, Configure&
 
     REQUIRE(h.setCallback(HighsCallbackFunctionType(log_cb), &capture) == HighsStatus::kOk);
     REQUIRE(h.startCallback(kCallbackLogging) == HighsStatus::kOk);
+    cpu_long_lived_defaults(h);
     std::forward<Configure>(configure)(h);
     REQUIRE(h.readModel(instances_dir() + "/" + inst) == HighsStatus::kOk);
     REQUIRE(h.run() == want);
@@ -212,15 +228,6 @@ inline bool heuristic_reported_effort(const std::vector<std::string>& lines,
 // are about a line being emitted at all, not about its column 0.
 inline bool log_contains(const std::vector<std::string>& lines, const std::string& tag) {
     return std::ranges::any_of(lines, [&](const std::string& line) { return line.contains(tag); });
-}
-
-// The long-lived options at their CPU defaults, for a case written against
-// them: a `MIP_HEURISTICS_CUDA` build that finds a device defaults to the
-// long-lived GPU arm (#457).
-inline void cpu_long_lived_defaults(Highs& h) {
-    require_option(h, "mip_heuristic_long_lived", false);
-    require_option(h, "mip_heuristic_long_lived_threads", 0);
-    require_option(h, "mip_heuristic_fj_gpu", false);
 }
 
 // The `[Heur]` lines of long-lived slots (#356) among `lines`.
@@ -352,6 +359,7 @@ inline double solve_suite(const char* inst, const char* selection) {
     Highs h;
     h.setOptionValue("output_flag", false);
     select_heuristics(h, selection);
+    cpu_long_lived_defaults(h);
     REQUIRE(h.readModel(instances_dir() + "/" + inst) == HighsStatus::kOk);
     REQUIRE(h.run() == HighsStatus::kOk);
     double obj;

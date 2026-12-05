@@ -343,6 +343,7 @@ TEST_CASE("LocalMIP: pool warm-start fires when FJ pre-populates pool (#74)",
     h.setOptionValue("output_flag", false);
     h.setOptionValue("mip_root_presolve_only", true);
     select_heuristics(h, "all");
+    cpu_long_lived_defaults(h);
     // `lseu.mps` is the same instance the existing #74 regression test
     // uses — FJ reliably finds a feasible inside the presolve budget,
     // so the pool is non-empty by the time LocalMIP fires.  FPR runs

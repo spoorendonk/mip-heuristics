@@ -101,6 +101,7 @@ Optimum first_incumbent(const char* inst, double optimum) {
     require_option(h, "threads", 1);
     require_option(h, "random_seed", 0);
     require_option(h, "presolve", std::string("off"));
+    cpu_long_lived_defaults(h);
     REQUIRE(h.setCallback(HighsCallbackFunctionType(cb), &found) == HighsStatus::kOk);
     REQUIRE(h.startCallback(kCallbackMipSolution) == HighsStatus::kOk);
     REQUIRE(h.readModel(instances_dir() + "/" + inst) == HighsStatus::kOk);
@@ -207,6 +208,7 @@ TEST_CASE("long-lived: an owner exists only with the option on, once per solve",
         Highs h;
         h.setOptionValue("output_flag", false);
         require_option(h, "threads", 1);
+        cpu_long_lived_defaults(h);
         require_option(h, "mip_heuristic_long_lived", on);
         REQUIRE(h.readModel(instances_dir() + "/flugpl.mps") == HighsStatus::kOk);
         REQUIRE(h.run() == HighsStatus::kOk);
@@ -230,6 +232,7 @@ TEST_CASE("long-lived: a sub-MIP has no owner and starts no slot", "[long-lived]
             [&](HighsMipSolver& /*mipsolver*/, LongLivedOwner& /*owner*/) { ++owners; });
         Highs h;
         h.setOptionValue("output_flag", false);
+        cpu_long_lived_defaults(h);
         require_option(h, "mip_heuristic_long_lived", true);
         require_option(h, "mip_heuristic_long_lived_threads", 2);
         HighsCallback cb(&h);

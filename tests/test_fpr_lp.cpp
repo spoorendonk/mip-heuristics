@@ -131,6 +131,7 @@ void require_no_fpr_lp_dispatch(const char* selection) {
     Highs h;
     h.setOptionValue("output_flag", false);
     select_heuristics(h, selection);
+    cpu_long_lived_defaults(h);
     REQUIRE(h.readModel(instances_dir() + "/bell5.mps") == HighsStatus::kOk);
     REQUIRE(h.run() == HighsStatus::kOk);
     REQUIRE(fpr_lp::dispatch_counts().dispatches == 0);

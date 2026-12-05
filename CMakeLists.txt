@@ -461,7 +461,9 @@ endif()
 #
 # The other partitions see the device: in a CUDA tree HiGHS's PDLP is
 # cuPDLP-C on it, with no CPU fallback, so Scylla's and ContestedPdlp's
-# cases need it.
+# cases need it.  Their FJ must then stay off the device: a case there pins
+# the CPU long-lived defaults, and the test binary refuses one that starts
+# the GPU race (`test_gpu_warmup.cpp`, #460).
 catch_discover_tests(mip_heuristics_tests
     TEST_SPEC "[serial]${_stream_spec}"
     TEST_LIST mip_heuristics_tests_SERIAL
