@@ -170,6 +170,8 @@ double solve_with_seed_small_effort(const char* inst, int seed) {
     Highs highs;
     highs.setOptionValue("output_flag", false);
     highs.setOptionValue("random_seed", seed);
+    // Long-lived slots race B&B, so a run with them is not reproducible.
+    cpu_long_lived_defaults(highs);
     // Pin threads=1 so the determinism contract is the *intra-worker*
     // lifecycle determinism (single-worker pause/resume + multi-attempt
     // fill).  Across-worker scheduling determinism is a different

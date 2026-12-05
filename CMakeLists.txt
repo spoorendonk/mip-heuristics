@@ -689,7 +689,9 @@ if(_bench_py)
     endif()
 
     # docs/options.md lists the patch's options as the solver writes them,
-    # defaults included; regenerate with the same command plus --write.
+    # defaults included; regenerate with the same command plus --write.  The
+    # page is the CPU defaults, so CUDA sees no device here: a GPU tree on a
+    # machine with one would write the long-lived GPU defaults (#457).
     add_test(
         NAME options_doc
         COMMAND ${_bench_py} ${CMAKE_CURRENT_SOURCE_DIR}/bench/options_doc.py
@@ -697,6 +699,7 @@ if(_bench_py)
                 --doc ${CMAKE_CURRENT_SOURCE_DIR}/docs/options.md
                 --patch ${CMAKE_CURRENT_SOURCE_DIR}/third_party/highs_patch/apply_patch.cmake
     )
+    set_tests_properties(options_doc PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=")
 
     # The documentation site builds warning-free (docs_build, label `docs`):
     # the docs workflow's build, `-W` included; `-E` re-reads every page, so

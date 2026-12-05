@@ -340,7 +340,11 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # climber, in long-lived mode only.
 #
 # Version 78 removes `mip_heuristic_pool_radius` (#451).
-set(PATCH_VERSION "78")
+#
+# Version 79 makes the record defaults of `mip_heuristic_long_lived`,
+# `mip_heuristic_long_lived_threads` and `mip_heuristic_fj_gpu` depend on
+# `heuristics::long_lived_gpu_default()` (#457), declared in HighsOptions.h.
+set(PATCH_VERSION "79")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -684,7 +688,11 @@ set(kEffortMax "1e6")
 # description>, where <kind> is one of double / int / bool.  <record
 # bound> is the record's upper bound, or `-` for a kind that has none
 # (bool); it sits *before* the description because the description is the
-# one field allowed to contain anything, so it has to be last.
+# one field allowed to contain anything, so it has to be last.  A default
+# spelled <cpu>/<gpu> is <gpu> where `heuristics::long_lived_gpu_default()`
+# holds (a MIP_HEURISTICS_CUDA build that finds a device) and <cpu>
+# elsewhere (#457): the record's default itself, so a value the caller sets
+# replaces it as any other's does.
 set(_patch_options
     "mip_heuristic_fj_effort:double:0.3317:${kEffortMax}:Per-worker effort budget multiplier for the FeasibilityJump presolve heuristic"
     "mip_heuristic_fpr_effort:double:3.161:${kEffortMax}:Effort budget multiplier for the FPR presolve heuristic"
@@ -710,10 +718,10 @@ set(_patch_options
     "mip_heuristic_scylla_cuopt_pump:bool:false:-:Run the Scylla presolve heuristic's pump as cuOpt's: an L1 distance projection blended with the objective, its weight reset on each improvement, a PDLP tolerance set by how integral the last LP point is, a warm start from the rounding, and fix-and-propagate with repair on every chain. Needs mip_heuristic_scylla_effort above 0"
     "mip_heuristic_scylla_pdlp_per_worker:bool:false:-:Give each Scylla presolve worker a PDLP of its own, so no worker waits for another's LP solve or rounds a peer's last LP point, at one copy of the LP per worker. A build with the GPU PDLP ignores it and keeps one shared instance. Needs mip_heuristic_scylla_effort above 0"
     "mip_heuristic_scylla_objective_cut:bool:false:-:Keep the Scylla presolve heuristic's pump going after the first incumbent, as cuOpt does: its projection LP takes the row objective <= best - max(0.1% of |best|, 1e-7), moved down as the incumbent improves, and a pump whose LP is infeasible under the cut stops. Needs mip_heuristic_scylla_effort above 0"
-    "mip_heuristic_fj_gpu:bool:false:-:Race a GPU FeasibilityJump worker beside the whole solve in long-lived mode. Needs a MIP_HEURISTICS_CUDA build, mip_heuristic_long_lived on and mip_heuristic_presolve_only off. Any other run warns and runs FeasibilityJump on the CPU only"
+    "mip_heuristic_fj_gpu:bool:false/true:-:Race a GPU FeasibilityJump worker beside the whole solve in long-lived mode. Needs a MIP_HEURISTICS_CUDA build, mip_heuristic_long_lived on and mip_heuristic_presolve_only off. Any other run with it on runs FeasibilityJump on the CPU only, and warns unless true is the default. The default is true in a MIP_HEURISTICS_CUDA build where CUDA finds a device when the options are created, and false elsewhere"
     "mip_heuristic_early_fj_effort:double:0.0:${kEffortMax}:Effort budget multiplier for FeasibilityJump on the original model while presolve runs, per worker (one on a thread of its own, and with mip_heuristic_fj_personas, FeasibilityJump in the chain and at least 7 threads a second on lane 6), as a multiple of the original model's nnz<<10. It stops when presolve returns, and its best solution becomes the MIP start, kept in original space as the answer unless the solve finds better. The default 0 disables it"
-    "mip_heuristic_long_lived:bool:false:-:Keep an owner for heuristics that run on threads of their own beside branch and bound for the main MIP's whole solve, whose solutions the solving thread installs at HiGHS's external-solution poll points and once more at the end. mip_heuristic_long_lived_threads sets how many such threads run. The default false allocates nothing and starts no thread"
-    "mip_heuristic_long_lived_threads:int:0:kHighsIInf:Number of long-lived heuristic threads beside branch and bound, dealt round-robin to FeasibilityJump, LocalMIP, Scylla (not beside the whole-solve GPU race in a MIP_HEURISTICS_CUDA build), ruin-and-repair and recombine, those whose effort option is above zero, from the end of the presolve heuristics to the end of the solve, paused across each restart. Needs mip_heuristic_long_lived. The default 0 starts none")
+    "mip_heuristic_long_lived:bool:false/true:-:Keep an owner for heuristics that run on threads of their own beside branch and bound for the main MIP's whole solve, whose solutions the solving thread installs at HiGHS's external-solution poll points and once more at the end. mip_heuristic_long_lived_threads sets how many such threads run. The default is true in a MIP_HEURISTICS_CUDA build where CUDA finds a device when the options are created, with mip_heuristic_fj_gpu's race beside it, and false elsewhere, which allocates nothing and starts no thread"
+    "mip_heuristic_long_lived_threads:int:0/2:kHighsIInf:Number of long-lived heuristic threads beside branch and bound, dealt round-robin to FeasibilityJump, LocalMIP, Scylla (not beside the whole-solve GPU race in a MIP_HEURISTICS_CUDA build), ruin-and-repair and recombine, those whose effort option is above zero, from the end of the presolve heuristics to the end of the solve, paused across each restart. Needs mip_heuristic_long_lived. The default is 2 in a MIP_HEURISTICS_CUDA build where CUDA finds a device when the options are created, and 0 elsewhere, which starts none")
 
 # The upstream record block all four record insertions anchor on, spelled
 # once: four copies of a four-line exact-match string is four chances for
@@ -726,12 +734,37 @@ string(CONCAT _shifting_record
 
 file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 set(_opt_applied FALSE)
+
+# The function a <cpu>/<gpu> default reads (#457), defined in
+# src/mode_dispatch.cpp, which `highs` carries in every build.  C++11, as
+# this header is HiGHS's own and installed.
+set(_gpu_default_decl
+    "// mip-heuristics (#457): whether the long-lived GPU defaults apply, decided\n// once per process (src/mode_dispatch.cpp).\nnamespace heuristics {\nbool long_lived_gpu_default();\n}\n")
+string(FIND "${OPTIONS_CONTENT}" "bool long_lived_gpu_default();" _gpu_default_found)
+if(_gpu_default_found EQUAL -1)
+    set(_option_status_enum "enum class OptionStatus { kOk = 0, kUnknownOption, kIllegalValue };\n")
+    string(REPLACE "${_option_status_enum}" "${_option_status_enum}\n${_gpu_default_decl}"
+      OPTIONS_CONTENT "${OPTIONS_CONTENT}")
+    string(FIND "${OPTIONS_CONTENT}" "bool long_lived_gpu_default();" _gpu_default_found)
+    if(_gpu_default_found EQUAL -1)
+        message(FATAL_ERROR
+            "HighsOptions.h post-patch sanity check failed for the "
+            "long_lived_gpu_default declaration. Upstream HiGHS likely "
+            "reformatted the OptionStatus enum it anchors on. ${CLEAN_REBUILD}")
+    endif()
+    set(_opt_applied TRUE)
+    message(STATUS "Applied long_lived_gpu_default declaration to HighsOptions.h")
+endif()
+
 foreach(_entry IN LISTS _patch_options)
     string(REGEX REPLACE "^([^:]+):.*$" "\\1" _opt_ident "${_entry}")
     string(REGEX REPLACE "^[^:]+:([^:]+):.*$" "\\1" _opt_kind "${_entry}")
     string(REGEX REPLACE "^[^:]+:[^:]+:([^:]+):.*$" "\\1" _opt_default "${_entry}")
     string(REGEX REPLACE "^[^:]+:[^:]+:[^:]+:([^:]+):.*$" "\\1" _opt_bound "${_entry}")
     string(REGEX REPLACE "^[^:]+:[^:]+:[^:]+:[^:]+:(.*)$" "\\1" _opt_desc "${_entry}")
+    if(_opt_default MATCHES "^([^/]+)/([^/]+)$")
+        set(_opt_default "heuristics::long_lived_gpu_default() ? ${CMAKE_MATCH_2} : ${CMAKE_MATCH_1}")
+    endif()
 
     # Everything the kind decides, in one place.  `_opt_ctor_value` is
     # deliberately *not* the record default: OptionRecord* writes the record

@@ -214,6 +214,15 @@ inline bool log_contains(const std::vector<std::string>& lines, const std::strin
     return std::ranges::any_of(lines, [&](const std::string& line) { return line.contains(tag); });
 }
 
+// The long-lived options at their CPU defaults, for a case written against
+// them: a `MIP_HEURISTICS_CUDA` build that finds a device defaults to the
+// long-lived GPU arm (#457).
+inline void cpu_long_lived_defaults(Highs& h) {
+    require_option(h, "mip_heuristic_long_lived", false);
+    require_option(h, "mip_heuristic_long_lived_threads", 0);
+    require_option(h, "mip_heuristic_fj_gpu", false);
+}
+
 // The `[Heur]` lines of long-lived slots (#356) among `lines`.
 inline std::vector<std::string> slot_lines(const std::vector<std::string>& lines) {
     std::vector<std::string> out;

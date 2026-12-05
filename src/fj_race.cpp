@@ -24,9 +24,11 @@ namespace {
 // then ends without the GPU.
 //
 // The creation must not outlive `main`: the CUDA runtime registers its
-// exit-time teardown on its first call, which this thread makes after the
-// holder (a function-local static) exists, so the runtime is torn down
-// before the holder's destructor runs.  A creation still in flight at exit
+// exit-time teardown on its first call, which this thread can make after the
+// holder (a function-local static) exists, so the runtime may be torn down
+// before the holder's destructor runs.  (Usually the default options' device
+// probe, `heuristics::long_lived_gpu_default`, has made the first call
+// already, but a caller cannot count on it.)  A creation still in flight at exit
 // then runs on a dead runtime, which hung or crashed in glibc under
 // compute-sanitizer (#289's review).  So the solve that starts it waits for
 // it at its end (`wait_gpu_warmup`), before any exit.  The destructor's join

@@ -16,6 +16,10 @@
 #include "ruin_repair.h"
 #include "scylla.h"
 
+#ifdef MIP_HEURISTICS_HAS_GPU_FJ
+#include "gpu/grid_model.h"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <string_view>
@@ -413,6 +417,25 @@ bool any_enabled(const HighsOptions& options) {
     return options.mip_heuristic_fpr_lp_effort > 0.0;
 }
 
+// Whether this process's option defaults are long-lived mode's GPU arm
+// (#457): `mip_heuristic_long_lived` and `mip_heuristic_fj_gpu` on and two
+// `mip_heuristic_long_lived_threads`.  True only in a `MIP_HEURISTICS_CUDA`
+// build where CUDA finds a device, so `CUDA_VISIBLE_DEVICES` set empty
+// before the first call gives the CPU defaults.  Declared in the patched
+// `HighsOptions.h` (`apply_patch.cmake`), whose three records read it for
+// their defaults, so a value the caller sets replaces it as any option's
+// does.
+bool long_lived_gpu_default() {
+#ifdef MIP_HEURISTICS_HAS_GPU_FJ
+    // A function-local static: one probe per process, thread-safe, on
+    // whichever thread first builds a `HighsOptions`.
+    static const bool kDevice = gpu_fj::device_found();
+    return kDevice;
+#else
+    return false;
+#endif
+}
+
 bool long_lived_gpu_requested(const HighsOptions& options) {
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
     static_assert(std::string_view(kChain[0].name) == "fj");
@@ -511,10 +534,14 @@ bool run_presolve(HighsMipSolver& mipsolver) {
     // the CPU alone, so its row would be an option-off row under an option-on
     // name.  Only when FJ runs at all, so a row that leaves FJ out is not
     // discarded for naming the option.  Once per solve: a sub-MIP inherits
-    // the option, and a root restart runs this again.
+    // the option, and a root restart runs this again.  Not where `true` is
+    // the option's default (#457): a run that turns long-lived mode off or
+    // runs presolve-only never named it, and options cannot tell a value
+    // set from the default, so an explicit `true` there goes unwarned too.
     static_assert(std::string_view(kChain[0].name) == "fj");
-    if (options.mip_heuristic_fj_gpu && entry_enabled(options, kChain[0]) &&
-        first_main_dispatch(mipsolver) && !long_lived_gpu_requested(options)) {
+    if (options.mip_heuristic_fj_gpu && !long_lived_gpu_default() &&
+        entry_enabled(options, kChain[0]) && first_main_dispatch(mipsolver) &&
+        !long_lived_gpu_requested(options)) {
         highsLogUser(options.log_options, HighsLogType::kWarning,
                      "mip_heuristic_fj_gpu=true needs a MIP_HEURISTICS_CUDA build and "
                      "mip_heuristic_long_lived=true, not presolve-only; "

@@ -160,6 +160,8 @@ std::set<std::string> heur_names(const std::vector<std::string>& lines) {
 std::vector<std::string> traced_solve(int dev_level) {
     return solve_capturing_log("egout.mps", [&](Highs& h) {
         require_option(h, "log_dev_level", dev_level);
+        // The chain's offers: a long-lived slot is a dispatch of its own.
+        cpu_long_lived_defaults(h);
         select_heuristics(h, "all");
     });
 }
@@ -487,6 +489,8 @@ TEST_CASE("heursol: the MIP solution callback sees every accepted offer", "[heur
     require_option(h, "threads", 1);
     require_option(h, "log_dev_level", 3);
     require_option(h, "mip_heuristic_skip_submip_chain", true);
+    // The chain's offers: a long-lived slot's reach HiGHS at the next drain.
+    cpu_long_lived_defaults(h);
     select_heuristics(h, "all");
     REQUIRE(h.readModel(instances_dir() + "/egout.mps") == HighsStatus::kOk);
     REQUIRE(h.run() == HighsStatus::kOk);

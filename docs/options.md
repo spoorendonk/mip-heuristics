@@ -3,6 +3,7 @@
 The patch adds the options below to HiGHS; every other option is HiGHS's own ([HiGHS options](https://ergo-code.github.io/HiGHS/stable/options/definitions/)).
 
 - **Set them** in an options file (`highs --options_file run.opts model.mps`) or from Python (`h.setOptionValue("mip_heuristic_fj_effort", 0.0)`). Python has the same defaults; `mip_heuristics.options.heuristic_options()` lists them.
+- **CUDA**: a CUDA build that finds a device when the options are created defaults to long-lived mode with the GPU race (`mip_heuristic_long_lived` and `mip_heuristic_fj_gpu` `true`, `mip_heuristic_long_lived_threads` `2`); any other build, or `CUDA_VISIBLE_DEVICES=` set empty, has the defaults listed below. A value you set always wins.
 - **Selection is the budget**: a heuristic runs only if its `mip_heuristic_<name>_effort` is above zero. FeasibilityJump also needs HiGHS's `mip_heuristic_run_feasibility_jump` left at `true`.
 - **Units**: effort and patience are multiples of `nnz << 10`, vanilla HiGHS's FeasibilityJump budget; `mip_heuristic_fpr_lp_effort` is a share of the RENS/RINS LP-iteration envelope instead.
 - **What each heuristic and feature does**: [Method](method.md).
@@ -181,8 +182,10 @@ mip_heuristic_scylla_objective_cut = false
 
 # Race a GPU FeasibilityJump worker beside the whole solve in long-lived mode.
 # Needs a MIP_HEURISTICS_CUDA build, mip_heuristic_long_lived on and
-# mip_heuristic_presolve_only off. Any other run warns and runs
-# FeasibilityJump on the CPU only
+# mip_heuristic_presolve_only off. Any other run with it on runs
+# FeasibilityJump on the CPU only, and warns unless true is the default. The
+# default is true in a MIP_HEURISTICS_CUDA build where CUDA finds a device
+# when the options are created, and false elsewhere
 # [type: bool, advanced: false, range: {false, true}, default: false]
 mip_heuristic_fj_gpu = false
 
@@ -200,7 +203,9 @@ mip_heuristic_early_fj_effort = 0
 # and bound for the main MIP's whole solve, whose solutions the solving thread
 # installs at HiGHS's external-solution poll points and once more at the end.
 # mip_heuristic_long_lived_threads sets how many such threads run. The default
-# false allocates nothing and starts no thread
+# is true in a MIP_HEURISTICS_CUDA build where CUDA finds a device when the
+# options are created, with mip_heuristic_fj_gpu's race beside it, and false
+# elsewhere, which allocates nothing and starts no thread
 # [type: bool, advanced: false, range: {false, true}, default: false]
 mip_heuristic_long_lived = false
 
@@ -209,7 +214,9 @@ mip_heuristic_long_lived = false
 # GPU race in a MIP_HEURISTICS_CUDA build), ruin-and-repair and recombine,
 # those whose effort option is above zero, from the end of the presolve
 # heuristics to the end of the solve, paused across each restart. Needs
-# mip_heuristic_long_lived. The default 0 starts none
+# mip_heuristic_long_lived. The default is 2 in a MIP_HEURISTICS_CUDA build
+# where CUDA finds a device when the options are created, and 0 elsewhere,
+# which starts none
 # [type: integer, advanced: false, range: {0, 2147483647}, default: 0]
 mip_heuristic_long_lived_threads = 0
 ```

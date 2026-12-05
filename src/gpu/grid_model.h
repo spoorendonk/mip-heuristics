@@ -57,6 +57,14 @@ inline constexpr std::int64_t kGridRelatedMaxWork = std::int64_t{1} << 33U;
 // dispatch's path.
 [[nodiscard]] bool create_context(std::string& error);
 
+// Whether CUDA finds a device: `cudaGetDeviceCount` succeeds with one or
+// more, and device 0, the one a fresh thread's context lands on, is not in
+// the prohibited compute mode.  Creates no context, so it is cheap beside
+// `create_context`, though a process's first CUDA call still initializes
+// the driver.  A failure is cleared from the calling thread's last error,
+// so no later check reads it as its own.
+[[nodiscard]] bool device_found();
+
 // Seconds to create this process's CUDA context on the current device, or a
 // negative value with `error` set.  Measured once, the first call in a
 // process; a later call finds the context made and returns its own (small)

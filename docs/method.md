@@ -271,14 +271,14 @@ $$
 | [Recombination](#recombination) | `0` | `mip_heuristic_recombine_effort`, `mip_heuristic_recombine_patience` |
 | `fpr_lp` at dive time | `0` | `mip_heuristic_fpr_lp_effort` |
 | Early FJ over presolve | `0` | `mip_heuristic_early_fj_effort` |
-| Long-lived threads beside branch and bound | `false`, `0` | `mip_heuristic_long_lived`, `mip_heuristic_long_lived_threads` |
+| Long-lived threads beside branch and bound | `true`, `2` with a CUDA device, else `false`, `0` | `mip_heuristic_long_lived`, `mip_heuristic_long_lived_threads` |
 | FJ personas | `true` | `mip_heuristic_fj_personas` |
 | FJ cardinality exchange | `true` | `mip_heuristic_fj_exchange` |
 | FJ LP persona | `false` | `mip_heuristic_fj_lp_persona` |
 | Scylla's cuOpt-style pump | `false` | `mip_heuristic_scylla_cuopt_pump` |
 | Per-worker PDLP | `false` | `mip_heuristic_scylla_pdlp_per_worker` |
 | Scylla's objective cut | `false` | `mip_heuristic_scylla_objective_cut` |
-| GPU FJ race | `false` | `mip_heuristic_fj_gpu` |
+| GPU FJ race | `true` with a CUDA device, else `false` | `mip_heuristic_fj_gpu` |
 | Restart points | `0`, `0`, `false` | `mip_heuristic_fj_restart`, `mip_heuristic_local_mip_restart`, `mip_heuristic_local_mip_restart_weights` |
 | Sub-MIP chain skip | `false` | `mip_heuristic_skip_submip_chain` |
 | Presolve-only | `false` | `mip_heuristic_presolve_only` |
@@ -311,7 +311,8 @@ $$
 - `mip_heuristic_long_lived_threads` threads, on top of `threads`, from the end of the chain to the end of the solve, dealt round-robin over the enabled FJ, LocalMIP, Scylla, ruin and recombination entries.
 - Each runs one worker that restarts from one pool spanning the solve, which also takes B&B's incumbents; HiGHS installs their points at its external-solution poll points. While they run, RENS/RINS sub-MIPs skip their chain.
 - Over a solve: the slots start after the chain; at a restart they are joined, their points installed and the pool carried into the new presolved model, and they start again after its setup; at the end they are joined before postsolve. Only the solving thread installs points; a slot reads the presolved model in place, which nothing writes until a restart has joined the slots. The GPU race (below) pauses across restarts the same way.
-- Off by default: with two slots (one FJ, one LocalMIP), the primal integral was within noise of the default's on a CPU build and with the GPU race, and both lost optimality proofs the default reached within the limit.
+- On by default in a CUDA build that finds a device, with two slots (one FJ, one LocalMIP) and the GPU race beside them: there the primal integral was below the default's, and solves were no slower.
+- Off by default elsewhere: the two CPU slots alone were within noise of the default's primal integral.
 
 ### FJ personas
 
@@ -343,7 +344,7 @@ $$
 ### GPU FJ race
 
 - In a CUDA build's long-lived mode, one GPU worker running a cuOpt-style FJ races for the whole solve and offers into the long-lived pool; elsewhere the option warns and FJ runs on the CPU only.
-- Off by default, as long-lived mode is.
+- On by default with long-lived mode, in a CUDA build that finds a device; off elsewhere. A run with it on where no race can run warns, unless on is the default.
 
 ### Restart points
 

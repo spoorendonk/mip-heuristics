@@ -5,6 +5,7 @@
 #include "long_lived.h"
 #include "long_lived_owner.h"
 #include "lp_data/HighsCallback.h"
+#include "lp_data/HighsOptions.h"
 #include "mip/HighsMipSolver.h"
 #include "mip/HighsMipSolverData.h"
 #include "parallel/HighsParallel.h"
@@ -151,14 +152,49 @@ void release_producer(Handshake& hs) {
     hs.cv.wait(lock, [&] { return hs.pushed; });
 }
 
+// The three options the long-lived GPU defaults set (#457), as `h` holds them.
+struct LongLivedOptions {
+    bool on = false;
+    HighsInt threads = 0;
+    bool fj_gpu = false;
+
+    bool operator==(const LongLivedOptions&) const = default;
+};
+
+LongLivedOptions long_lived_options(Highs& h) {
+    LongLivedOptions o;
+    REQUIRE(h.getOptionValue("mip_heuristic_long_lived", o.on) == HighsStatus::kOk);
+    REQUIRE(h.getOptionValue("mip_heuristic_long_lived_threads", o.threads) == HighsStatus::kOk);
+    REQUIRE(h.getOptionValue("mip_heuristic_fj_gpu", o.fj_gpu) == HighsStatus::kOk);
+    return o;
+}
+
+// `bench/cuopt_smoke.py`'s `long_lived_gpu` arm, and the CPU defaults.
+constexpr LongLivedOptions kGpuArm{.on = true, .threads = 2, .fj_gpu = true};
+constexpr LongLivedOptions kCpuDefaults{};
+
 }  // namespace
 
-TEST_CASE("long-lived: the option exists and is off by default", "[long-lived]") {
+// The defaults are the GPU arm exactly where `long_lived_gpu_default` holds,
+// and a value the caller sets wins over either, until a reset (#457).
+TEST_CASE("long-lived: the defaults follow the device, and a set value wins",
+          "[long-lived][options]") {
+#ifndef MIP_HEURISTICS_HAS_GPU_FJ
+    REQUIRE_FALSE(heuristics::long_lived_gpu_default());
+#endif
+    const LongLivedOptions defaults = heuristics::long_lived_gpu_default() ? kGpuArm : kCpuDefaults;
     Highs h;
     h.setOptionValue("output_flag", false);
-    bool on = true;
-    REQUIRE(h.getOptionValue("mip_heuristic_long_lived", on) == HighsStatus::kOk);
-    REQUIRE_FALSE(on);
+    REQUIRE(long_lived_options(h) == defaults);
+
+    const LongLivedOptions flipped{
+        .on = !defaults.on, .threads = defaults.threads == 0 ? 3 : 0, .fj_gpu = !defaults.fj_gpu};
+    require_option(h, "mip_heuristic_long_lived", flipped.on);
+    require_option(h, "mip_heuristic_long_lived_threads", static_cast<int>(flipped.threads));
+    require_option(h, "mip_heuristic_fj_gpu", flipped.fj_gpu);
+    REQUIRE(long_lived_options(h) == flipped);
+    REQUIRE(h.resetOptions() == HighsStatus::kOk);
+    REQUIRE(long_lived_options(h) == defaults);
 }
 
 TEST_CASE("long-lived: an owner exists only with the option on, once per solve", "[long-lived]") {
@@ -610,6 +646,11 @@ TEST_CASE("long-lived pool: every drain of a solve leaves HiGHS's incumbent the 
     require_option(h, "presolve", std::string("off"));
     require_option(h, "mip_allow_restart", false);
     require_option(h, "log_dev_level", 3);
+    // The chain's seeding alone: a long-lived thread or the GPU race (the
+    // defaults where CUDA finds a device) adds to the pool from its own
+    // thread, so a find of theirs between a drain and the callback would
+    // lead the pool unseen by HiGHS.
+    cpu_long_lived_defaults(h);
     require_option(h, "mip_heuristic_long_lived", true);
     REQUIRE(h.setCallback(HighsCallbackFunctionType(trampoline), &on_callback) == HighsStatus::kOk);
     REQUIRE(h.startCallback(kCallbackLogging) == HighsStatus::kOk);
@@ -665,17 +706,11 @@ void slots_on(Highs& h, int threads) {
     require_option(h, "log_dev_level", 3);
     require_option(h, "mip_heuristic_long_lived", true);
     require_option(h, "mip_heuristic_long_lived_threads", threads);
+    // CPU slots only; `gpu_on` adds the race.
+    require_option(h, "mip_heuristic_fj_gpu", false);
 }
 
 }  // namespace
-
-TEST_CASE("long-lived slots: the thread count exists and is 0 by default", "[long-lived]") {
-    Highs h;
-    h.setOptionValue("output_flag", false);
-    HighsInt threads = -1;
-    REQUIRE(h.getOptionValue("mip_heuristic_long_lived_threads", threads) == HighsStatus::kOk);
-    REQUIRE(threads == 0);
-}
 
 TEST_CASE("long-lived slots: an FJ slot takes the lane table and exchange options",
           "[long-lived]") {
@@ -1276,6 +1311,7 @@ TEST_CASE("long-lived pool: resume queues a member only when the new space made 
         HighsMipSolver& mipsolver = *bare.mipsolver;
         require_option(bare.highs, "mip_heuristic_long_lived", true);
         require_option(bare.highs, "mip_heuristic_long_lived_threads", c.threads);
+        require_option(bare.highs, "mip_heuristic_fj_gpu", false);
         // `upper_bound` excludes the offset that pool objectives include, so
         // without the conversion this makes the bound look far better.  The
         // two models' offsets agree, as an incumbent's objective needs.
@@ -1715,6 +1751,39 @@ void gpu_on(Highs& h, int threads) {
 
 }  // namespace
 
+// With a device the defaults are the arm (#457), and a solve that sets none
+// of the three races the GPU beside an FJ and a LocalMIP slot.
+TEST_CASE("long-lived gpu: the defaults are the GPU arm where CUDA finds a device",
+          "[gpu][long-lived][options]") {
+    REQUIRE(heuristics::long_lived_gpu_default());
+    Highs h;
+    h.setOptionValue("output_flag", false);
+    REQUIRE(long_lived_options(h) == kGpuArm);
+    REQUIRE(heuristics::long_lived_gpu_requested(h.getOptions()));
+
+    const OwnerSolve solve =
+        solve_with_owner("lseu.mps", [](Highs& h) { require_option(h, "log_dev_level", 3); });
+    REQUIRE(solve.status == HighsModelStatus::kOptimal);
+    const auto gpu = gpu_lines(solve.lines);
+    REQUIRE_FALSE(gpu.empty());
+    // The race's lines carry FJ's name too.
+    const auto slots = slot_lines(solve.lines);
+    CHECK(count_field(slots, "name", "fj") > gpu.size());
+    CHECK(count_field(slots, "name", "local_mip") > 0);
+}
+
+// `[no-device]`: ctest runs the case with `CUDA_VISIBLE_DEVICES` empty
+// (CMakeLists.txt), where a CUDA build keeps the CPU defaults.
+TEST_CASE("long-lived gpu: without a device the defaults are the CPU ones",
+          "[gpu][no-device][long-lived][options]") {
+    if (heuristics::long_lived_gpu_default()) {
+        SKIP("a device is visible: run it through ctest");
+    }
+    Highs h;
+    h.setOptionValue("output_flag", false);
+    REQUIRE(long_lived_options(h) == kCpuDefaults);
+}
+
 // The race starts right after setup, before the presolve chain, and runs
 // to the time limit, which stops it and joins it within a few replays
 // (`kGridPollInterval`, `GridClimber::request_stop`).  The chain's FJ runs
@@ -1807,15 +1876,19 @@ TEST_CASE("long-lived gpu: a solve with the race and two slots logging stops at 
 }
 
 // The owner starts before the presolve-only exit, so a race there would
-// span the chain alone: there is none, and the option is warned about (#423).
-TEST_CASE("long-lived gpu: a presolve-only run has no race and says so", "[gpu][long-lived]") {
+// span the chain alone: there is none (#423).  With a device the option is
+// on by default, so the run names nothing and is not warned about (#457);
+// "Options: fj_gpu is off by default and warns where no GPU race can run"
+// pins the warning where it is off.
+TEST_CASE("long-lived gpu: a presolve-only run has no race", "[gpu][long-lived]") {
     const OwnerSolve solve = solve_with_owner("lseu.mps", [](Highs& h) {
         gpu_on(h, 0);
         require_option(h, "mip_heuristic_presolve_only", true);
     });
     REQUIRE(solve.status == HighsModelStatus::kSolutionLimit);
     REQUIRE(gpu_lines(solve.lines).empty());
-    REQUIRE(log_contains(solve.lines, "FeasibilityJump runs on the CPU only"));
+    REQUIRE(heuristics::long_lived_gpu_default());
+    REQUIRE_FALSE(log_contains(solve.lines, "FeasibilityJump runs on the CPU only"));
 }
 
 // Each restart pauses the race (one line) and, when the solve goes on,
@@ -1967,6 +2040,7 @@ TEST_CASE("long-lived gpu: the race leaves the pump slot out of the deal", "[gpu
     Highs h;
     h.setOptionValue("output_flag", false);
     enable_scylla(h);
+    require_option(h, "mip_heuristic_long_lived", false);
     require_option(h, "mip_heuristic_fj_gpu", true);
     CHECK_FALSE(heuristics::long_lived_gpu_requested(h.getOptions()));
     require_option(h, "mip_heuristic_long_lived", true);

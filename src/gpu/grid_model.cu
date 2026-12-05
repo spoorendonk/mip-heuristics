@@ -64,6 +64,18 @@ bool create_context(std::string& error) {
            ok(cudaFree(nullptr), "create_context", error);
 }
 
+bool device_found() {
+    int count = 0;
+    int mode = cudaComputeModeDefault;
+    const bool found = cudaGetDeviceCount(&count) == cudaSuccess && count > 0 &&
+                       cudaDeviceGetAttribute(&mode, cudaDevAttrComputeMode, 0) == cudaSuccess &&
+                       mode != cudaComputeModeProhibited;
+    if (!found) {
+        static_cast<void>(cudaGetLastError());
+    }
+    return found;
+}
+
 double init_context_seconds(std::string& error) {
     const auto start = std::chrono::steady_clock::now();
     // `cudaFree(nullptr)` is the conventional no-op that forces the runtime

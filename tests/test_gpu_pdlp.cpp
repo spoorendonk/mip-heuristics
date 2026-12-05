@@ -270,6 +270,7 @@ TEST_CASE("cuPDLP-C: a failed allocation in Scylla leaves the MIP solve alone", 
             require_option(h, "mip_rel_gap", 0.0);
             require_option(h, "log_dev_level", 3);
             require_option(h, "mip_heuristic_skip_submip_chain", true);
+            cpu_long_lived_defaults(h);
             enable_scylla(h, 0.05);
         },
         [&](Highs& h) {

@@ -138,6 +138,17 @@ linked from each entry.
 
 ### Changed
 
+- **Long-lived mode with the GPU race is the default where CUDA finds a
+  device** (#457, from #456): in a `MIP_HEURISTICS_CUDA` build that finds a
+  device when the options are created, `mip_heuristic_long_lived` and
+  `mip_heuristic_fj_gpu` default to `true` and
+  `mip_heuristic_long_lived_threads` to `2`, so a default run there races
+  the GPU beside an FJ and a LocalMIP slot. A CPU build, or a CUDA build
+  with no device (or `CUDA_VISIBLE_DEVICES` empty), keeps `false`, `0`,
+  `false`, and its default run is unchanged. A value set always wins. Where
+  `mip_heuristic_fj_gpu` is on by default, a run that turns long-lived mode
+  off or runs presolve-only no longer warns that FJ runs on the CPU only.
+
 - **CPU FJ raced against the GPU climber starts from its weights** (#376,
   part of #312): with `mip_heuristic_long_lived` and `mip_heuristic_fj_gpu`
   on in a `MIP_HEURISTICS_CUDA` build, every FJ worker the presolve chain

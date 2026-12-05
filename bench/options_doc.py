@@ -32,7 +32,9 @@ def patch_options(patch: Path) -> list[tuple[str, str, str]]:
     """The patch's (name, kind, default), in the order ``_patch_options`` lists them.
 
     Every quoted entry of the ``set(_patch_options ...)`` call, wherever its
-    line breaks fall: ``<name>:<kind>:<default>:<bound>:<description>``.
+    line breaks fall: ``<name>:<kind>:<default>:<bound>:<description>``.  A
+    default spelled ``<cpu>/<gpu>`` is the CPU one here: the page is what a
+    solver that found no CUDA device writes, which the description states.
     """
     text = patch.read_text()
     begin = text.find("set(_patch_options")
@@ -51,7 +53,7 @@ def patch_options(patch: Path) -> list[tuple[str, str, str]]:
         name, kind, default = entry.split(":", 3)[:3]
         if not re.fullmatch(r"mip_heuristic_[a-z0-9_]+", name):
             sys.exit(f"{patch}: unexpected _patch_options entry {entry[:60]!r}")
-        options.append((name, kind, default))
+        options.append((name, kind, default.split("/", 1)[0]))
     if not options:
         sys.exit(f"{patch}: no _patch_options entries found")
     return options

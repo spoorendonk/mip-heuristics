@@ -250,13 +250,14 @@ TEST_CASE("Options: presolve-only defaults to false", "[options][presolve-only]"
     REQUIRE(highs.setOptionValue("mip_heuristic_presolve_only", true) == HighsStatus::kOk);
 }
 
-// #265: off by default, and an option-on solve where no GPU race can run (a
-// CPU build, long-lived mode off, or presolve-only) warns once (a
-// bench-contract warning, `CONFIG_IGNORED_WARNINGS`) and FJ still runs on the
-// CPU.  Not a byte comparison against an option-off run: FJ's workers race
-// into one pool, so two multi-worker runs differ (dev/benchmarking.md).  A
-// row without FJ does not warn.  A GPU build races in long-lived mode (#340),
-// without the warning.
+// #265: off by default where CUDA finds no device (#457), and an option-on
+// solve where no GPU race can run (a CPU build, long-lived mode off, or
+// presolve-only) warns once (a bench-contract warning,
+// `CONFIG_IGNORED_WARNINGS`) and FJ still runs on the CPU.  Not a byte
+// comparison against an option-off run: FJ's workers race into one pool, so
+// two multi-worker runs differ (dev/benchmarking.md).  A row without FJ does
+// not warn.  A GPU build races in long-lived mode (#340), without the
+// warning, and where `true` is the default nothing warns.
 namespace {
 constexpr const char* kBenchWarningCpuOnly = "FeasibilityJump runs on the CPU only";
 }  // namespace
@@ -264,9 +265,10 @@ constexpr const char* kBenchWarningCpuOnly = "FeasibilityJump runs on the CPU on
 TEST_CASE("Options: fj_gpu is off by default and warns where no GPU race can run",
           "[options][fj_gpu][bench-contract]") {
     Highs defaults;
-    bool fj_gpu = true;
+    bool fj_gpu = !heuristics::long_lived_gpu_default();
     REQUIRE(defaults.getOptionValue("mip_heuristic_fj_gpu", fj_gpu) == HighsStatus::kOk);
-    REQUIRE_FALSE(fj_gpu);
+    REQUIRE(fj_gpu == heuristics::long_lived_gpu_default());
+    const int warned = heuristics::long_lived_gpu_default() ? 0 : 1;
 
     // `build_bare_mipsolver`'s precondition; a no-op once started.
     highs::parallel::initialize_scheduler();
@@ -295,8 +297,8 @@ TEST_CASE("Options: fj_gpu is off by default and warns where no GPU race can run
             lines, [](const std::string& line) { return line.contains(kBenchWarningCpuOnly); });
     };
     REQUIRE(warnings("fpr", /*long_lived=*/false) == 0);
-    REQUIRE(warnings("fj", /*long_lived=*/false) == 1);
-    REQUIRE(warnings("fj", /*long_lived=*/true, /*presolve_only=*/true) == 1);
+    REQUIRE(warnings("fj", /*long_lived=*/false) == warned);
+    REQUIRE(warnings("fj", /*long_lived=*/true, /*presolve_only=*/true) == warned);
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
     REQUIRE(warnings("fj", /*long_lived=*/true) == 0);
 #else
@@ -314,6 +316,8 @@ TEST_CASE("Options: skip_submip_chain skips the chain in a sub-MIP only", "[opti
         Highs highs;
         highs.setOptionValue("output_flag", false);
         require_option(highs, "mip_heuristic_skip_submip_chain", skip);
+        // Slots would skip the sub-MIP's chain too.
+        cpu_long_lived_defaults(highs);
         HighsCallback cb(&highs);
         auto mipsolver = build_bare_mipsolver(highs, cb);
         mipsolver->submip = submip;
