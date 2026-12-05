@@ -11,6 +11,7 @@ from cuopt_smoke import (
     ARMS,
     BASELINE,
     CONFIG,
+    CPU_DEFAULTS,
     TIME_LIMIT,
     Arm,
     build_parser,
@@ -75,7 +76,12 @@ def test_a_solve_names_its_options_and_one_instance(tmp_path: Path, monkeypatch)
     assert listed == "b\n"
     assert command[command.index("--seeds") + 1] == "3"
     assert command[command.index("--output") + 1] == str(tmp_path / "x")
-    assert command[-2:] == ["--extra-options", "key=1"]
+    # The CPU defaults first, so the arm's own options override them.
+    assert command[command.index("--extra-options") :] == [
+        "--extra-options",
+        *CPU_DEFAULTS,
+        "key=1",
+    ]
 
 
 def test_a_run_without_an_incumbent_scores_the_limit():
@@ -770,7 +776,7 @@ def test_a_thread_count_is_passed_on_only_when_given(tmp_path: Path):
     )
     command = solve_command(solve, args)
     assert command[command.index("--threads") + 1] == "6"
-    assert command[-2:] == ["--extra-options", "key=1"]
+    assert command[-1] == "key=1"
 
 
 def test_a_tree_keeps_its_thread_count(tmp_path: Path):

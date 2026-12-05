@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import os
 import re
 import subprocess
 import sys
@@ -78,7 +79,9 @@ def dumped_records(dump: Path) -> dict[str, tuple[str, str, str]]:
     """Each option's (description, bracket line, assignment) as written."""
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "options.txt"
-        subprocess.run([str(dump), str(out)], check=True)
+        # No device, so a CUDA build writes the CPU defaults the page lists.
+        env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}
+        subprocess.run([str(dump), str(out)], check=True, env=env)
         lines = out.read_text().splitlines()
     records = {}
     for i, line in enumerate(lines):

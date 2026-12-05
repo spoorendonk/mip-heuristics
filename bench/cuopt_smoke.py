@@ -5,7 +5,9 @@
     bench/cuopt_smoke.py run               every pending solve, resumable
     bench/cuopt_smoke.py report            the ratio table, in Markdown
 
-Every arm is `all` at the binary's defaults with one option moved, so each idea
+Every arm is `all` at the CPU defaults with one option moved (a CUDA binary
+that finds a device defaults to the long-lived GPU arm, so every solve pins
+the CPU values first), so each idea
 is measured against main with the others at their defaults, FJ's lanes on; `lp_persona` moves two, since its
 lane lives in fpr_lp, and reads against the `fpr_lp` arm, and `no_lanes` moves
 two, turning off FJ's lane table and its exchange lanes, which main runs.  Main
@@ -116,6 +118,15 @@ SCYLLA = ("mip_heuristic_scylla_effort=1.0",)
 # heuristics the defaults enable, dealt in chain order (#335).
 LONG_LIVED_ON = "mip_heuristic_long_lived=true"
 LONG_LIVED = (LONG_LIVED_ON, "mip_heuristic_long_lived_threads=2")
+# Main is the CPU defaults on every binary: a MIP_HEURISTICS_CUDA one that
+# finds a device defaults to the long-lived GPU arm, which would make `main`
+# that arm and `long_lived` the same as `long_lived_gpu`.  Every solve passes
+# these first, so an arm's own options override them.
+CPU_DEFAULTS = (
+    "mip_heuristic_long_lived=false",
+    "mip_heuristic_long_lived_threads=0",
+    "mip_heuristic_fj_gpu=false",
+)
 
 
 @dataclass(frozen=True)
@@ -347,8 +358,7 @@ def solve_command(
         command.append("--dev-log")
     if args.threads is not None:
         command += ["--threads", str(args.threads)]
-    if solve.arm.options:
-        command += ["--extra-options", *solve.arm.options]
+    command += ["--extra-options", *CPU_DEFAULTS, *solve.arm.options]
     return command
 
 

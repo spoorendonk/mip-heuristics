@@ -262,7 +262,7 @@ namespace {
 constexpr const char* kBenchWarningCpuOnly = "FeasibilityJump runs on the CPU only";
 }  // namespace
 
-TEST_CASE("Options: fj_gpu is off by default and warns where no GPU race can run",
+TEST_CASE("Options: fj_gpu's default follows the device and warns where no GPU race can run",
           "[options][fj_gpu][bench-contract]") {
     Highs defaults;
     bool fj_gpu = !heuristics::long_lived_gpu_default();

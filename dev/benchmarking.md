@@ -132,7 +132,10 @@ own and its finds reach HiGHS through the long-lived queue, so the run depends
 on timing. A single climber is deterministic per seed per GPU, but the race is
 not. With long-lived mode off, or in a CPU build, the option runs FJ on the CPU
 only and the reproducible recipe holds (`tests/test_execution_modes.cpp` pins
-it).
+it). A GPU build that finds a device has this race on by default (#457), so a
+reproducible run there sets `mip_heuristic_long_lived=false`,
+`mip_heuristic_long_lived_threads=0` and `mip_heuristic_fj_gpu=false`, or runs
+with `CUDA_VISIBLE_DEVICES=` set empty.
 
 **Any run with `threads > 1`.** This is by design, not a defect.
 
@@ -182,7 +185,8 @@ turns it on is compared by spread over seeds, like a `threads > 1` run.
 reproducible at any thread count** for the same reason: they run on threads
 of their own beside B&B, and which of their points the solving thread
 installs, and at which poll point, depends on timing. Off by default
-(`0`), and compared by spread over seeds when on.
+(`0`) in a CPU build or without a device, two by default in a GPU build that
+finds one, and compared by spread over seeds when on.
 
 ## Why `threads=1` is not the benchmark configuration
 

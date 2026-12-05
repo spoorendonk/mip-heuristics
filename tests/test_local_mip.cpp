@@ -277,6 +277,9 @@ TEST_CASE("LocalMIP: cold-start construction fires when pool and incumbent are e
     // scenario is about: nothing has populated the pool when the start is
     // resolved.
     require_option(h, "threads", 1);
+    // No long-lived LocalMIP slot either (the defaults where CUDA finds a
+    // device): one resolving its own start would count too.
+    cpu_long_lived_defaults(h);
     REQUIRE(h.readModel(instances_dir() + "/flugpl.mps") == HighsStatus::kOk);
     REQUIRE(h.run() == HighsStatus::kOk);
 

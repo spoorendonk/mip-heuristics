@@ -158,6 +158,9 @@ SeededRun run_seeded(int seed, bool fj_gpu = false) {
         [&](Highs& h) {
             require_option(h, "threads", 1);
             require_option(h, "random_seed", seed);
+            // Long-lived threads are never reproducible, and they are the
+            // defaults where CUDA finds a device.
+            cpu_long_lived_defaults(h);
             require_option(h, "mip_heuristic_fj_gpu", fj_gpu);
             require_option(h, "log_dev_level", 3);
             // Same rationale as `solve_default`: the objective assertion
