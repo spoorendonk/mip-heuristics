@@ -6,7 +6,6 @@
 
 #include "gpu/grid_model.h"
 #include "io/HighsIO.h"
-#include "lp_data/HighsOptions.h"
 
 #include <atomic>
 #include <exception>
@@ -129,17 +128,9 @@ void warn_gpu_failure(const HighsLogOptions& log_options, bool raced, const std:
                      error.c_str());
         return;
     }
-    // Where `true` is the default, a run never named the option, so the
-    // failure is not the bench contract's ignored configuration: its
-    // phrase would discard a default-config row (`CONFIG_IGNORED_WARNINGS`
-    // in bench/run_benchmark.py) wherever the context cannot be made.
-    if (heuristics::long_lived_gpu_default()) {
-        highsLogUser(log_options, HighsLogType::kWarning,
-                     "The default GPU FJ race did not start (%s); "
-                     "FeasibilityJump continues without it.\n",
-                     error.c_str());
-        return;
-    }
+    // The bench contract's phrase even where `true` is the default (#457):
+    // a default run whose race never started did not run the default arm
+    // either, so its row is discarded as one naming the option is.
     highsLogUser(log_options, HighsLogType::kWarning,
                  "mip_heuristic_fj_gpu=true but the GPU FJ stopped (%s); "
                  "FeasibilityJump runs on the CPU only.\n",

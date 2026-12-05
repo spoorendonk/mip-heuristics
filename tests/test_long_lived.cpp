@@ -1878,7 +1878,7 @@ TEST_CASE("long-lived gpu: a solve with the race and two slots logging stops at 
 // The owner starts before the presolve-only exit, so a race there would
 // span the chain alone: there is none (#423).  With a device the option is
 // on by default, so the run names nothing and is not warned about (#457);
-// "Options: fj_gpu is off by default and warns where no GPU race can run"
+// "Options: fj_gpu's default follows the device and warns where no GPU race can run"
 // pins the warning where it is off.
 TEST_CASE("long-lived gpu: a presolve-only run has no race", "[gpu][long-lived]") {
     const OwnerSolve solve = solve_with_owner("lseu.mps", [](Highs& h) {

@@ -458,10 +458,14 @@ endif()
 # `MIP_HEURISTICS_CUDA` tree: serial too, since cases sharing one laptop GPU
 # contend for its memory.  A third spec, so the partition stays exact; in a
 # CPU tree it matches nothing.
+#
+# Outside `[gpu]` CUDA sees no device: where it finds one the defaults are
+# long-lived mode's GPU arm (#457), so an unpinned default solve would race
+# on the shared GPU from the parallel partition.
 catch_discover_tests(mip_heuristics_tests
     TEST_SPEC "[serial]${_stream_spec}"
     TEST_LIST mip_heuristics_tests_SERIAL
-    PROPERTIES RUN_SERIAL TRUE)
+    PROPERTIES RUN_SERIAL TRUE ENVIRONMENT "CUDA_VISIBLE_DEVICES=")
 catch_discover_tests(mip_heuristics_tests
     TEST_SPEC "[gpu]~[serial]~[no-device]${_stream_spec}"
     TEST_LIST mip_heuristics_tests_GPU
@@ -474,7 +478,8 @@ catch_discover_tests(mip_heuristics_tests
     PROPERTIES RUN_SERIAL TRUE ENVIRONMENT "CUDA_VISIBLE_DEVICES=")
 catch_discover_tests(mip_heuristics_tests
     TEST_SPEC "~[serial]~[gpu]${_stream_spec}"
-    TEST_LIST mip_heuristics_tests_PARALLEL)
+    TEST_LIST mip_heuristics_tests_PARALLEL
+    PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=")
 if(MIP_HEURISTICS_CUDA)
     target_compile_definitions(mip_heuristics_tests PRIVATE MIP_HEURISTICS_HAS_GPU_FJ=1)
 endif()
