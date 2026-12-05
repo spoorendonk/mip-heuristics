@@ -149,6 +149,13 @@ linked from each entry.
   `mip_heuristic_fj_gpu` is on by default, a run that turns long-lived mode
   off or runs presolve-only no longer warns that FJ runs on the CPU only.
 
+- **The GPU race captures its graph only while no PDLP solve runs** (#458):
+  with long-lived mode's GPU race on and `mip_heuristic_scylla_effort` above
+  0, a race ready to capture while the chain's Scylla solves its GPU PDLP
+  waits for the solve to end. A PDLP solve syncs the device every
+  iteration, which failed both the capture and the solve, and such a run
+  could crash. A default run is unchanged: Scylla's effort is 0.
+
 - **CPU FJ raced against the GPU climber starts from its weights** (#376,
   part of #312): with `mip_heuristic_long_lived` and `mip_heuristic_fj_gpu`
   on in a `MIP_HEURISTICS_CUDA` build, every FJ worker the presolve chain

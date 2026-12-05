@@ -2806,8 +2806,10 @@ struct GridClimber::Impl {
     }
 
     // `fill`'s work on `s`, captured into `g` in this thread's capture mode
-    // only, so another thread's CUDA calls (a CPU worker's PDLP) are not
-    // refused meanwhile; the capture ends whether or not `fill` succeeds.
+    // only, so another thread's CUDA calls are not refused merely for
+    // being potentially unsafe; one that syncs the device (cuPDLP's every
+    // iteration) still fails, and invalidates the capture (`launch`).  The
+    // capture ends whether or not `fill` succeeds.
     template <typename Fill>
     bool capture_into(cudaStream_t s, cudaGraph_t g, const char* what, std::string& error,
                       Fill fill) {
@@ -2907,10 +2909,16 @@ struct GridClimber::Impl {
             }
             return stepped;
         };
+        // A failed capture leaves `g` behind, undestroyed: one invalidated
+        // by another thread's device-wide sync (`launch`) leaves a graph the
+        // driver crashes destroying (CUDA 13.3, in `cuGraphDestroy`, #458).
+        // At most one per climber, whose failed launch ends its race.
         if (!capture_into(stream, g, what, error,
                           [&] { return if_node(stream, set, steps, what, error); }) ||
-            !capture_into(stream, steps, what, error, step_all) ||
-            !ok(cudaGraphInstantiate(&exec, g, 0), what, error)) {
+            !capture_into(stream, steps, what, error, step_all)) {
+            return false;
+        }
+        if (!ok(cudaGraphInstantiate(&exec, g, 0), what, error)) {
             cudaGraphDestroy(g);
             exec = nullptr;
             return false;
@@ -3187,6 +3195,10 @@ void GridClimber::set_target_objective(double objective) {
 
 void GridClimber::request_stop() {
     std::atomic_ref<std::int32_t>(*impl_->stop.get()).store(1, std::memory_order_relaxed);
+}
+
+bool GridClimber::captured() const {
+    return impl_->exec != nullptr;
 }
 
 bool GridClimber::launch(std::uint64_t max_steps, std::string& error) {

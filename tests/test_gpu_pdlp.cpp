@@ -14,10 +14,13 @@
 #include <atomic>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <dlfcn.h>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -94,6 +97,72 @@ private:
         nans_written = 0;
     }
 };
+
+// The race's first graph capture and a PDLP solve's first device sync, made to
+// meet (#458): the capture, once begun, waits for the sync, and the sync waits
+// for a capture to begin, each at most `kRendezvous`.  Without the device gate
+// the sync then lands inside the capture in every run; with it the race cannot
+// capture while the PDLP solves, and the sync goes on after its wait.
+constexpr auto kRendezvous = std::chrono::seconds(3);
+constexpr int kCudaSuccess = 0;
+
+struct Rendezvous {
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool armed = false;
+    bool capturing = false;  // the race's first capture has begun
+    bool sync_taken = false;
+    bool synced = false;  // that PDLP sync has returned, with `sync_status`
+    int sync_status = kCudaSuccess;
+};
+Rendezvous meet;
+
+// Arms the rendezvous for its lifetime.
+class RendezvousScope {
+public:
+    RendezvousScope() { reset(true); }
+    ~RendezvousScope() { reset(false); }
+    RendezvousScope(const RendezvousScope&) = delete;
+    RendezvousScope& operator=(const RendezvousScope&) = delete;
+
+private:
+    static void reset(bool armed) {
+        const std::scoped_lock lock(meet.mtx);
+        meet.armed = armed;
+        meet.capturing = false;
+        meet.sync_taken = false;
+        meet.synced = false;
+        meet.sync_status = kCudaSuccess;
+    }
+};
+
+void meet_capture() {
+    std::unique_lock lock(meet.mtx);
+    if (!meet.armed || meet.capturing) {
+        return;
+    }
+    meet.capturing = true;
+    meet.cv.notify_all();
+    meet.cv.wait_for(lock, kRendezvous, [] { return meet.synced; });
+}
+
+template <typename Sync>
+int meet_sync(Sync sync) {
+    std::unique_lock lock(meet.mtx);
+    if (!meet.armed || meet.sync_taken) {
+        lock.unlock();
+        return sync();
+    }
+    meet.sync_taken = true;
+    meet.cv.wait_for(lock, kRendezvous, [] { return meet.capturing; });
+    lock.unlock();
+    const int status = sync();
+    lock.lock();
+    meet.synced = true;
+    meet.sync_status = status;
+    meet.cv.notify_all();
+    return status;
+}
 
 template <typename Fn>
 Fn next_symbol(const char* name) {
@@ -199,6 +268,25 @@ extern "C" int cusparseDestroy(void* handle) {
     static const auto real = next_symbol<int (*)(void*)>("cusparseDestroy");
     in_pdlp = false;
     return real(handle);
+}
+
+extern "C" int cudaStreamBeginCaptureToGraph(void* stream, void* graph, const void* dependencies,
+                                             const void* edge_data, std::size_t num_dependencies,
+                                             int mode) {
+    static const auto real =
+        next_symbol<int (*)(void*, void*, const void*, const void*, std::size_t, int)>(
+            "cudaStreamBeginCaptureToGraph");
+    const int status = real(stream, graph, dependencies, edge_data, num_dependencies, mode);
+    if (!in_pdlp && status == kCudaSuccess) {
+        meet_capture();
+    }
+    return status;
+}
+
+// Only a PDLP thread's: the race's own setup syncs the device too.
+extern "C" int cudaDeviceSynchronize() {
+    static const auto real = next_symbol<int (*)()>("cudaDeviceSynchronize");
+    return in_pdlp ? meet_sync(real) : real();
 }
 // NOLINTEND(readability-identifier-naming)
 
@@ -318,5 +406,41 @@ TEST_CASE("cuPDLP-C: a failed allocation in Scylla leaves the GPU race alone", "
     } else {
         CHECK(std::stoull(field(last, "gpu_steps")) > 0);
     }
+}
+
+// The race beside the chain's Scylla on the GPU PDLP, with the race's capture
+// and the PDLP's sync made to meet (#458).  A sync inside the capture fails
+// both and invalidates the capture, whose graph the driver crashed destroying;
+// the device gate keeps the race from capturing while the PDLP solves, so the
+// sync succeeds and the race captures after it.
+TEST_CASE("cuPDLP-C: Scylla's GPU PDLP and the race's graph capture never overlap",
+          "[gpu][pdlp][long-lived]") {
+    const RendezvousScope rendezvous;
+    HighsModelStatus status = HighsModelStatus::kNotset;
+    const auto lines = solve_capturing_log(
+        "flugpl.mps",
+        [](Highs& h) {
+            require_option(h, "threads", 1);
+            require_option(h, "random_seed", 1);
+            require_option(h, "log_dev_level", 3);
+            require_option(h, "mip_heuristic_long_lived", true);
+            require_option(h, "mip_heuristic_long_lived_threads", 2);
+            require_option(h, "mip_heuristic_fj_gpu", true);
+            require_option(h, "mip_heuristic_fpr_effort", 0.0);
+            enable_scylla(h);
+        },
+        [&](Highs& h) { status = h.getModelStatus(); });
+    CHECK(status == HighsModelStatus::kOptimal);
+    CHECK(log_contains(lines, "[Heur] name=scylla phase=presolve "));
+    CHECK_FALSE(log_contains(lines, "stopped mid-race"));
+    {
+        const std::scoped_lock lock(meet.mtx);
+        CHECK(meet.capturing);
+        CHECK(meet.synced);
+        CHECK(meet.sync_status == kCudaSuccess);
+    }
+    const auto races = gpu_lines(lines);
+    REQUIRE_FALSE(races.empty());
+    CHECK(std::stoull(field(races.back(), "gpu_steps")) > 0);
 }
 #endif

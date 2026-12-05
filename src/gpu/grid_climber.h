@@ -391,8 +391,14 @@ public:
     // False, with `error` set, when a launch is already running, a climber
     // has had no `seed`, or on a CUDA failure, which leaves every climber
     // needing a new `seed`, except a failed graph capture, which runs
-    // nothing and leaves them as they were.
+    // nothing and leaves them as they were.  The capture fails if another
+    // thread syncs the device meanwhile, as a GPU PDLP solve does every
+    // iteration (and fails itself): a caller sharing the device keeps such
+    // work off it until `captured`.
     [[nodiscard]] bool launch(std::uint64_t max_steps, std::string& error);
+
+    // Whether a launch has captured the graph, so no later launch captures.
+    [[nodiscard]] bool captured() const;
 
     // For tests: every climber takes `steps` steps, and the call returns
     // once they are done; a finished climber takes none.  Each

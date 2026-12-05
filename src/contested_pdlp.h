@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <span>
 #include <utility>
 #include <vector>
@@ -163,6 +164,13 @@ public:
     // only below every earlier one, so this is strictly decreasing.
     // Dispatching-thread only, with every worker joined.
     const std::vector<double>& cut_moves() const { return cut_moves_; }
+
+    // The process's one gate on the device, across instances: every PDLP
+    // run holds it shared, and the long-lived GPU race holds it exclusive
+    // while it captures its graph (#458).  A GPU PDLP syncs the device
+    // every iteration, which fails while any stream captures and
+    // invalidates that capture.  Uncontended outside that race.
+    static std::shared_mutex& device_gate();
 
     // Solve PDLP with the caller's objective and warm-start.  The mutex
     // is held for the full changeColsCost + setSolution + run +

@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <utility>
 
 namespace {
@@ -546,7 +547,10 @@ ContestedPdlp::SolveResult ContestedPdlp::solve_locked(
         highs_.setSolution(warm);
     }
 
-    result.status = highs_.run();
+    {
+        const std::shared_lock<std::shared_mutex> gate(device_gate());
+        result.status = highs_.run();
+    }
     result.model_status = highs_.getModelStatus();
     highs_.getInfoValue("pdlp_iteration_count", result.pdlp_iters);
 
@@ -749,6 +753,11 @@ void ContestedPdlp::publish_snapshot_for_test(Snapshot snap) {
     snap.generation = snapshot_generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
     auto sp = std::make_shared<const Snapshot>(std::move(snap));
     snapshot_.store(sp, std::memory_order_release);
+}
+
+std::shared_mutex& ContestedPdlp::device_gate() {
+    static std::shared_mutex gate;
+    return gate;
 }
 
 ContestedPdlp::SolveResult ContestedPdlp::solve(const std::vector<double>& modified_cost,

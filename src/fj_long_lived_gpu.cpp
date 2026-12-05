@@ -5,6 +5,7 @@
 // (long_lived.cpp) and this is an empty translation unit.
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
 
+#include "contested_pdlp.h"
 #include "fj_personas.h"
 #include "fj_start_weights.h"
 #include "gpu/grid_climber.h"
@@ -20,6 +21,8 @@
 #include <exception>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <vector>
 
@@ -93,8 +96,7 @@ public:
     bool run(std::uint64_t steps_per_launch) {
         while (!exec_.past_deadline()) {
             aim();
-            if (!climber_.launch(steps_per_launch, report_.error) || !finish_launch() ||
-                !harvest() || !publish_weights()) {
+            if (!launch(steps_per_launch) || !finish_launch() || !harvest() || !publish_weights()) {
                 return false;
             }
         }
@@ -102,6 +104,21 @@ public:
     }
 
 private:
+    // `launch`, the one that captures the graph under the device gate,
+    // held exclusive: a PDLP solve's device syncs would fail it and the
+    // solve (#458).  The race waits for the chain's PDLP to finish, polling
+    // so that its end stops the wait; no launch is made then.
+    bool launch(std::uint64_t steps) {
+        std::unique_lock<std::shared_mutex> gate(ContestedPdlp::device_gate(), std::defer_lock);
+        while (!climber_.captured() && !gate.try_lock()) {
+            if (exec_.past_deadline()) {
+                return true;
+            }
+            std::this_thread::sleep_for(kGridPollInterval);
+        }
+        return climber_.launch(steps, report_.error);
+    }
+
     struct Lane {
         WorkerTrace trace;
         std::uint64_t seed = 0;
