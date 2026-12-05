@@ -565,8 +565,9 @@ TEST_CASE("long-lived pool: every drain of a solve leaves HiGHS's incumbent the 
     int mismatched = 0;
     bool heuristic_led = false;
     int highs_after_heuristic = 0;
-    // A long-lived slot logs from its own thread while B&B logs on the
-    // solving thread (`LongLivedSink`), so the lines take a lock (#459).
+    // Run with long-lived slots (`mip_heuristic_long_lived_threads`), a slot
+    // logs from its own thread while B&B logs on the solving thread
+    // (`LongLivedSink`), so the lines take a lock (#459).
     std::mutex lines_mtx;
     std::vector<std::string> lines;
     std::function<void(int, const std::string&)> on_callback = [&](int callback_type,
@@ -1763,15 +1764,19 @@ TEST_CASE("long-lived gpu: the race spans the solve and the time limit stops it"
     }
 }
 
-// The race beside an FJ and a LocalMIP slot, at the dev level that logs
-// their finds: each producer logs from its own thread while B&B logs on the
-// solving thread, so a log callback is called concurrently and must lock
-// (#459: a test's callback that did not hung its solve).  The time limit
-// lands in the race's launch and stops every producer.
+// The race beside two slots, at the dev level that logs their finds: each
+// producer logs from its own thread while B&B logs on the solving thread,
+// so a log callback is called concurrently and must lock (#459: a test
+// callback that did not is the likely cause of a hung solve).  The time
+// limit lands in the race's launch and stops every producer.
 TEST_CASE("long-lived gpu: a solve with the race and two slots logging stops at the time limit",
           "[gpu][long-lived]") {
     const OwnerSolve solve = solve_with_owner("issue-3166.mps", [](Highs& h) {
         gpu_on(h, 2);
+        // The chain cut to FJ's short dispatch, so it ends well inside the
+        // limit and the slots (two FJ) start.
+        require_option(h, "mip_heuristic_fpr_effort", 0.0);
+        require_option(h, "mip_heuristic_local_mip_effort", 0.0);
         require_option(h, "time_limit", 3.0);
     });
     REQUIRE(solve.run_status == HighsStatus::kWarning);
