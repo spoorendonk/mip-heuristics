@@ -152,7 +152,8 @@ linked from each entry.
 - **The GPU race captures its graph only while no PDLP solve runs** (#458):
   with long-lived mode's GPU race on and `mip_heuristic_scylla_effort` above
   0, a race ready to capture while the chain's Scylla solves its GPU PDLP
-  waits for the solve to end. A PDLP solve syncs the device every
+  waits until no PDLP solve runs, at most until Scylla's presolve phase
+  ends. A PDLP solve syncs the device every
   iteration, which failed both the capture and the solve, and such a run
   could crash. A default run is unchanged: Scylla's effort is 0.
 
