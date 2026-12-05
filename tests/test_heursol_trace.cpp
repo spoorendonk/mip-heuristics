@@ -160,8 +160,6 @@ std::set<std::string> heur_names(const std::vector<std::string>& lines) {
 std::vector<std::string> traced_solve(int dev_level) {
     return solve_capturing_log("egout.mps", [&](Highs& h) {
         require_option(h, "log_dev_level", dev_level);
-        // The chain's offers: a long-lived slot is a dispatch of its own.
-        cpu_long_lived_defaults(h);
         select_heuristics(h, "all");
     });
 }

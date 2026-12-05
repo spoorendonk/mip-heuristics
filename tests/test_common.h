@@ -89,7 +89,8 @@ public:
     ScopedThreadPin& operator=(const ScopedThreadPin&) = delete;
 };
 
-// Solve `inst` at default options and return the final objective.  Used
+// Solve `inst` at default options, the long-lived ones at their CPU values,
+// and return the final objective.  Used
 // by the execution-mode cross-heuristic parity tests.
 inline double solve_default(const char* inst) {
     Highs h;

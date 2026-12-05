@@ -259,20 +259,22 @@ TEST_CASE("Options: presolve-only defaults to false", "[options][presolve-only]"
 // comparison against an option-off run: FJ's workers race into one pool, so
 // two multi-worker runs differ (dev/benchmarking.md).  A row without FJ does
 // not warn.  A GPU build races in long-lived mode (#340), without the
-// warning, and where `true` is the default nothing warns.
+// warning (the `[gpu]` case below), and where `true` is the default nothing
+// warns.
 namespace {
 constexpr const char* kBenchWarningCpuOnly = "FeasibilityJump runs on the CPU only";
 
 // The CPU-only warnings a flugpl solve with `heuristics` selected and
 // `mip_heuristic_fj_gpu` on emits.
 std::ptrdiff_t cpu_only_warnings(const char* heuristics, bool long_lived,
-                                 bool presolve_only = false) {
+                                 bool presolve_only = false, int long_lived_threads = 0) {
     const auto lines = solve_capturing_log(
         "flugpl.mps",
         [&](Highs& h) {
             select_heuristics(h, heuristics);
             require_option(h, "mip_heuristic_fj_gpu", true);
             require_option(h, "mip_heuristic_long_lived", long_lived);
+            require_option(h, "mip_heuristic_long_lived_threads", long_lived_threads);
             require_option(h, "mip_heuristic_presolve_only", presolve_only);
         },
         [](Highs&) {}, presolve_only ? HighsStatus::kWarning : HighsStatus::kOk);
@@ -311,10 +313,12 @@ TEST_CASE("Options: fj_gpu's default follows the device and warns where no GPU r
 }
 
 #ifdef MIP_HEURISTICS_HAS_GPU_FJ
-// The race itself, apart so that it runs in the `[gpu]` partition (#460).
+// The race itself, apart so that it runs in the `[gpu]` partition (#460),
+// with the GPU arm's two slots beside it.
 TEST_CASE("Options: fj_gpu races in long-lived mode without the CPU-only warning",
           "[gpu][options][fj_gpu][bench-contract]") {
-    REQUIRE(cpu_only_warnings("fj", /*long_lived=*/true) == 0);
+    REQUIRE(cpu_only_warnings("fj", /*long_lived=*/true, /*presolve_only=*/false,
+                              /*long_lived_threads=*/2) == 0);
 }
 #endif
 

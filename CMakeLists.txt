@@ -827,6 +827,11 @@ if(TARGET highs-bin)
                 -DREADME=${CMAKE_CURRENT_SOURCE_DIR}/README.md
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/cli_smoke.cmake
     )
+    # Its defaults run is the GPU FJ race where CUDA finds a device (#457),
+    # so in a CUDA tree it runs serial, as `[gpu]` does (#460).
+    if(MIP_HEURISTICS_CUDA)
+        set_tests_properties(cli_smoke PROPERTIES RUN_SERIAL TRUE)
+    endif()
 else()
     message(WARNING "This build has no `highs` executable (highs-bin): "
                     "cli_smoke is not registered, so the gate skips the "

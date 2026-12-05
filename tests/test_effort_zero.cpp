@@ -97,7 +97,6 @@ std::vector<std::string> trace_solve(const char* inst, Configure&& configure) {
         require_option(h, "log_dev_level", 3);
         require_option(h, "threads", 1);
         require_option(h, "random_seed", 1);
-        cpu_long_lived_defaults(h);
         configure(h);
     });
 }
