@@ -324,6 +324,10 @@ $$
 
 - On cuOpt's exchange lanes (slots 1, 7, 11 and 15 mod 16), a move that sets one binary of an exact-k row $\sum_{j \in R} x_j = k$ from 1 to 0 and another from 0 to 1, keeping the count; it is scored as FJ's weighted violation change over both columns' rows, less the objective term.
 
+### FJ native equality rows
+
+- Every CPU FJ worker gets a row with $L_i = U_i$ as one constraint with one weight $w_i$ on $\nu_i(x) = |a_i^\top x - U_i|$, instead of a $\ge$ and a $\le$ row with a weight each; ranged rows keep the two, and the GPU climber's model is unchanged.
+
 ### FJ LP persona
 
 - With `fpr_lp` on and two or more workers, its last worker runs FJ from a random rounding of the dive's LP point instead of an LP-FPR arm, when the model has at most 8 million nonzeros and the worker's budget holds one FJ callback period.
