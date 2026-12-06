@@ -1,7 +1,8 @@
 # Copied verbatim from spoorendonk/mip-concurrent at 19245504ff3c
 # (bench/hard25/instances.txt); every line after this header is that file's,
 # byte for byte.  Its #124 is mip-concurrent's issue, its select_instances.py
-# mip-concurrent's script, and its headline run this repo's 600 s run.
+# and stages.py mip-concurrent's scripts, and its headline run this repo's
+# 600 s run.
 #
 # The hard list (#124): the 25 MIPFEAS instances on which stock HiGHS did
 # worst, for one question: does the race beat stock HiGHS at the same
