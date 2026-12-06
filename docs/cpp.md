@@ -1,7 +1,9 @@
 # C++ reference
 
-A caller of `highs` sets [options](options.md) and includes nothing of
-ours. The sections after *Using it from CMake* are for a caller of
+This page covers what the project adds, not the solver's API, which is
+[HiGHS's own](https://ergo-code.github.io/HiGHS/stable/interfaces/cpp/):
+the code compiled into HiGHS has no API beyond its [options](options.md), so a
+caller of `highs` sets them and includes nothing of ours. The sections after *Using it from CMake* are for a caller of
 `mip_heuristics_core`, the heuristics without the solver: build the view with
 `make_problem`, receive what the workers find through a `SolutionSink`, and
 run one FJ or LocalMIP worker on a thread of your own with `run_until_stopped`.

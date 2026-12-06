@@ -190,7 +190,7 @@ $$
 
 ## Ruin-and-repair
 
-A large-neighborhood search that ruins integer columns of the best point and repairs with FJ under an objective cutoff, after NVIDIA cuOpt's CPU LNS worker.
+A large-neighborhood search that ruins integer columns of the best point and repairs with FJ under an objective cutoff: large-neighborhood search (Shaw, 1998), or ruin and recreate (Schrimpf et al., 2000), adapted from the CPU LNS worker in NVIDIA cuOpt's source code.
 After $n$ repairs without improvement it ruins $k(n)$ of the $|I|$ non-fixed integer columns, and gives the repair $b(k)$ seconds of FJ effort at $2\cdot 10^8$ per second:
 
 $$
@@ -229,7 +229,7 @@ $$
 
 ## Recombination
 
-Recombines two pool points, chosen by a bandit over three recombiners, then runs FJ from the offspring, after NVIDIA cuOpt's diversity manager.
+Recombines two pool points, chosen by a bandit over three recombiners, then runs FJ from the offspring: the crossover of evolutionary polishing (Rothberg, 2007), which fixes what the parents agree on, adapted from the diversity manager in NVIDIA cuOpt's source code.
 The bandit is UCB with recency-weighted estimates; the bound-prop recombiner keeps at most $m$ of the $d$ differing integer columns free, adapting $m$ when $d > m$:
 
 $$
@@ -317,12 +317,13 @@ $$
 
 ### FJ personas
 
-- FJ slot $s$ runs cuOpt's CPU FJ lane $s \bmod 16$: the lane's start persona (covering, exact-k, precedence, affine equality, structural completion, fixed-charge network, p-median, unit commitment) on its first worker, where the model supports it.
+- Adapted from the CPU FJ portfolio in NVIDIA cuOpt's source code; it has no paper.
+- FJ slot $s$ runs the portfolio's lane $s \bmod 16$: the lane's start persona (covering, exact-k, precedence, affine equality, structural completion, fixed-charge network, p-median, unit commitment) on its first worker, where the model supports it.
 - Every worker of the slot also takes the lane's weight policy (smoothing, SAPS, donation, objective floor) and move policy (tabu, sampling, kicks, restores, perturbation, pair lift, compound repair, tight-row exchange).
 
 ### FJ cardinality exchange
 
-- On cuOpt's exchange lanes (slots 1, 7, 11 and 15 mod 16), a move that sets one binary of an exact-k row $\sum_{j \in R} x_j = k$ from 1 to 0 and another from 0 to 1, keeping the count; it is scored as FJ's weighted violation change over both columns' rows, less the objective term.
+- On the portfolio's exchange lanes (slots 1, 7, 11 and 15 mod 16), a move that sets one binary of an exact-k row $\sum_{j \in R} x_j = k$ from 1 to 0 and another from 0 to 1, keeping the count; it is scored as FJ's weighted violation change over both columns' rows, less the objective term.
 
 ### FJ native equality rows
 
@@ -334,6 +335,7 @@ $$
 
 ### Scylla's cuOpt-style pump
 
+- Adapted from the feasibility pump in NVIDIA cuOpt's source code.
 - The projection takes the exact L1 distance to the rounding $\tilde x$, through an auxiliary column $d_j \ge |x_j - \tilde x_j|$ per non-binary integer column, and the cost $(1 - a)\,\delta/\lVert\delta\rVert_2 + a\,c/\lVert c\rVert_2$, $\delta$ the distance's cost vector; $a$ starts at $0.99$, is multiplied by $0.9$ before each projection and is reset on an improvement.
 - PDLP's tolerance follows how integral $\bar x$ is; two cycle detectors run an FJ escape before a perturbation, and failed roundings earn FJ runs; FPR with repair rounds on every chain.
 - Off by default: on a GPU build its primal integral was within noise of the default pump's, and neither pump produced an improving incumbent.
@@ -371,11 +373,15 @@ $$
 3. **Mexi, Besançon, Bolusani, Chmiela, Hoen, Gleixner (2023)** — *Scylla: a matrix-free fix-propagate-and-project heuristic for mixed-integer optimization*. OR Proceedings 2023, 57–63. DOI: [10.1007/978-3-031-58405-3_9](https://doi.org/10.1007/978-3-031-58405-3_9) — Scylla.
 4. **Luteberget, Sartor (2023)** — *Feasibility Jump: an LP-free Lagrangian MIP heuristic*. Mathematical Programming Computation, 15:365–388. DOI: [10.1007/s12532-023-00234-8](https://doi.org/10.1007/s12532-023-00234-8) — FeasibilityJump.
 
-All four are open access under CC BY 4.0 and the PDFs are in
+These four are open access under CC BY 4.0 and the PDFs are in
 [`docs/`](https://github.com/spoorendonk/mip-heuristics/tree/main/docs), which maps each paper to the source files that
-implement it.
+implement it. The ideas behind ruin-and-repair and recombination:
+
+5. **Shaw (1998)** — *Using constraint programming and local search methods to solve vehicle routing problems*. Proc. CP 1998, LNCS vol. 1520, 417–431. DOI: [10.1007/3-540-49481-2_30](https://doi.org/10.1007/3-540-49481-2_30) — large-neighborhood search.
+6. **Schrimpf, Schneider, Stamm-Wilbrandt, Dueck (2000)** — *Record breaking optimization results using the ruin and recreate principle*. Journal of Computational Physics, 159(2):139–171. DOI: [10.1006/jcph.1999.6413](https://doi.org/10.1006/jcph.1999.6413) — ruin and recreate.
+7. **Rothberg (2007)** — *An evolutionary algorithm for polishing mixed integer programming solutions*. INFORMS Journal on Computing, 19(4):534–541. DOI: [10.1287/ijoc.1060.0189](https://doi.org/10.1287/ijoc.1060.0189) — recombination.
 
 ## Related Projects
 
 - [**HiGHS**](https://github.com/ERGO-Code/HiGHS) — the solver these heuristics are compiled into, via a patched build of v1.16.1
-- [**cuOpt**](https://github.com/NVIDIA/cuopt) — NVIDIA's GPU solver, with variants of LocalMIP and of the Scylla pump (arXiv:2510.20499)
+- [**cuOpt**](https://github.com/NVIDIA/cuopt) — NVIDIA's GPU solver, with variants of LocalMIP and of the Scylla pump (arXiv:2510.20499); ruin-and-repair, recombination, the FJ personas and the cuOpt-style pump are adapted from its source code, not from a paper

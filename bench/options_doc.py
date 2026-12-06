@@ -3,9 +3,10 @@
 
 The listing between ``<!-- options:start -->`` and ``<!-- options:end -->``
 is the patch's options as HiGHS writes them to an options file (description,
-type, range, default, and the line to set it), rendered from ``options_dump``,
-which calls ``Highs::writeOptions``.  The patch's option names come from
-``_patch_options`` in third_party/highs_patch/apply_patch.cmake, in its order.
+type, range and default), rendered from ``options_dump``, which calls
+``Highs::writeOptions``, as one table per heuristic.  The patch's option names
+come from ``_patch_options`` in third_party/highs_patch/apply_patch.cmake, and
+keep its order within a table; ``GROUPS`` names the tables.
 
 Check (the ``options_doc`` ctest): exit 1 with a diff when the page differs.
 Regenerate after changing an option: the same command with ``--write``.
@@ -21,12 +22,25 @@ import re
 import subprocess
 import sys
 import tempfile
-import textwrap
 from pathlib import Path
 
 START = "<!-- options:start -->"
 END = "<!-- options:end -->"
-WIDTH = 78
+
+# Each table's heading and the option names it takes; an option no pattern
+# matches fails the check, so a new option is placed by hand.
+GROUPS = (
+    ("FeasibilityJump", r"mip_heuristic_(early_)?fj_\w+"),
+    ("FPR", r"mip_heuristic_fpr_\w+"),
+    ("LocalMIP", r"mip_heuristic_local_mip_\w+"),
+    ("Scylla", r"mip_heuristic_scylla_\w+"),
+    ("Ruin-and-repair", r"mip_heuristic_ruin_\w+"),
+    ("Recombination", r"mip_heuristic_recombine_\w+"),
+    ("Solve-wide", r"mip_heuristic_(presolve_only|skip_submip_chain|long_lived\w*)"),
+)
+BRACKET = re.compile(
+    r"# \[type: (\w+), advanced: \w+, range: [\[{](\S+), (\S+)[\]}], default: [^\]]+\]"
+)
 
 
 def patch_options(patch: Path) -> list[tuple[str, str, str]]:
@@ -96,26 +110,60 @@ def dumped_records(dump: Path) -> dict[str, tuple[str, str, str]]:
     return records
 
 
+def group_of(name: str) -> str:
+    for title, pattern in GROUPS:
+        if re.fullmatch(pattern, name):
+            return title
+    sys.exit(f"{name}: no table in GROUPS takes it")
+
+
+def cell(text: str) -> str:
+    """Text as a table cell: Markdown's special characters escaped."""
+    return re.sub(r"([\\`*_|<>$\[\]])", r"\\\1", text)
+
+
+def type_and_range(name: str, bracket: str) -> str:
+    m = BRACKET.fullmatch(bracket)
+    if not m:
+        sys.exit(f"{name}: unexpected type line {bracket!r}")
+    kind, low, high = m.groups()
+    if kind == "bool":
+        return "bool"
+    if kind == "integer":
+        return f"integer, {low} to {high}"
+    if kind == "double":
+        return f"real, {low} to {high}"
+    sys.exit(f"{name}: unexpected type {kind!r}")
+
+
 def render(
     options: list[tuple[str, str, str]], records: dict[str, tuple[str, str, str]]
 ) -> str:
     missing = [name for name, _, _ in options if name not in records]
     if missing:
         sys.exit(f"options the patch declares but the solver does not write: {missing}")
-    out = ["```text"]
+    rows: dict[str, list[str]] = {title: [] for title, _ in GROUPS}
     for name, kind, default in options:
         description, bracket, assignment = records[name]
         check_default(name, kind, default, assignment)
-        out += textwrap.wrap(
-            description,
-            WIDTH,
-            initial_indent="# ",
-            subsequent_indent="# ",
-            break_on_hyphens=False,
+        written = assignment.split(" = ", 1)[1]
+        rows[group_of(name)].append(
+            f"| `{name}` | `{written}` | {type_and_range(name, bracket)} "
+            f"| {cell(description)} |"
         )
-        out += [bracket, assignment, ""]
-    out[-1] = "```"
-    return "\n".join(out)
+    out: list[str] = []
+    for title, lines in rows.items():
+        if not lines:
+            sys.exit(f"GROUPS' {title!r} takes no option")
+        out += [
+            f"## {title}",
+            "",
+            "| Option | Default | Type and range | What it does |",
+            "|---|---|---|---|",
+            *lines,
+            "",
+        ]
+    return "\n".join(out[:-1])
 
 
 def main() -> int:

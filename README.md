@@ -32,7 +32,7 @@ $$
 \end{aligned}
 $$
 
-The heuristics look for a good feasible $x$ early. A run is scored by its primal integral $P = \frac{1}{T}\int_0^T \gamma(t)\,dt$, with $T$ the time limit and $\gamma(t)$ the primal gap of the incumbent at time $t$, as the `mipfeas` benchmark defines it: $\max\{0,\ (z - z^*) / \max(|z|, |z^*|, 1)\}$ against the reference objective $z^*$, rounded to six decimals, 1 when the two have opposite signs, and 2 before the first incumbent. $P$ lies in $[0, 2]$; lower is better.
+The heuristics look for a good feasible $x$ early. A run is scored by its primal integral $P = \frac{1}{T}\int_0^T \gamma(t)\ dt$, with $T$ the time limit and $\gamma(t)$ the primal gap of the incumbent at time $t$, as the `mipfeas` benchmark defines it: $\max\lbrace 0,\ (z - z^\ast) / \max(|z|, |z^\ast|, 1)\rbrace$ against the reference objective $z^\ast$, rounded to six decimals, 1 when the two have opposite signs, and 2 before the first incumbent. $P$ lies in $[0, 2]$; lower is better.
 
 ## Method
 

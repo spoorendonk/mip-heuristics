@@ -38,6 +38,8 @@ python -c "import mip_heuristics.options as o; print(o.heuristic_options())"
 
 ## Python
 
+`mip_heuristics` is HiGHS's own Python API, highspy ([reference](https://ergo-code.github.io/HiGHS/stable/interfaces/python/)), built on the patched solver; the package adds only `mip_heuristics.options`.
+
 ```python
 import numpy as np
 from mip_heuristics import Highs
