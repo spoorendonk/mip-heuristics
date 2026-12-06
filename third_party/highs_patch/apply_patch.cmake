@@ -355,7 +355,10 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 # workers (#462): the GPU climber's model is unchanged.
 #
 # Version 83 turns `mip_heuristic_fj_native_equal` on by default (#464).
-set(PATCH_VERSION "83")
+#
+# Version 84 corrects the tight-row exchange's note on how a model row
+# reaches FJ: an equality row is one `Equal` constraint by default (#464).
+set(PATCH_VERSION "84")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -3945,9 +3948,10 @@ if(_fj_tr_found EQUAL -1)
   static constexpr size_t kTightRowHelpers = 16;
   size_t nTightRowExchanges = 0;
   // The first constraint of each model row, and the constraints that list
-  // was built over (#400).  The model's equality or ranged row reaches this
-  // solver as a `>=` and a `<=` over the same entries, one after the other,
-  // and cuOpt draws over model rows, where that is one row.
+  // was built over (#400).  The model's ranged row, and its equality row
+  // with `mip_heuristic_fj_native_equal` off, reaches this solver as a `>=`
+  // and a `<=` over the same entries, one after the other, and cuOpt draws
+  // over model rows, where that is one row; an `Equal` row is one already.
   std::vector<uint32_t> tightRowStarts;
   size_t tightRowStartsOver = 0;
 

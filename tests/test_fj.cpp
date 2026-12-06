@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -114,8 +115,10 @@ TEST_CASE("FJ native equal: the option reaches the chain's workers", "[heuristic
         Unhook& operator=(const Unhook&) = delete;
         ~Unhook() { FjWorker::set_weights_observer_for_test({}); }
     } const unhook;
+    // Off, on, and left at its default, which is on.
     std::vector<size_t> constraints;
-    for (const bool native : {false, true}) {
+    for (const std::optional<bool> native :
+         {std::optional(false), std::optional(true), std::optional<bool>()}) {
         most = 0;
         double objective = 0.0;
         solve_capturing_log(
@@ -123,7 +126,9 @@ TEST_CASE("FJ native equal: the option reaches the chain's workers", "[heuristic
             [native](Highs& h) {
                 select_heuristics(h, "fj");
                 require_option(h, "presolve", std::string("off"));
-                require_option(h, "mip_heuristic_fj_native_equal", native);
+                if (native) {
+                    require_option(h, "mip_heuristic_fj_native_equal", *native);
+                }
             },
             [&](Highs& h) { h.getInfoValue("objective_function_value", objective); });
         CHECK(objective == Catch::Approx(568.1007).epsilon(1e-6));
@@ -131,4 +136,5 @@ TEST_CASE("FJ native equal: the option reaches the chain's workers", "[heuristic
     }
     REQUIRE(constraints[0] > 0);
     CHECK(constraints[1] < constraints[0]);
+    CHECK(constraints[2] == constraints[1]);
 }
