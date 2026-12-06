@@ -1,0 +1,48 @@
+# Copied verbatim from spoorendonk/mip-concurrent at 19245504ff3c
+# (bench/hard25/instances.txt); every line after this header is that file's,
+# byte for byte.  Its #124 is mip-concurrent's issue, its select_instances.py
+# mip-concurrent's script, and its headline run this repo's 600 s run.
+#
+# The hard list (#124): the 25 MIPFEAS instances on which stock HiGHS did
+# worst, for one question: does the race beat stock HiGHS at the same
+# threads on hard instances?  Run at 600 s, seed 0, vanilla against stage4 at
+# 16 threads (`bench/stages.py run --suite hard25`).
+#
+# Selection rule: bench/select_instances.py, whose docstring states it and
+# whose output (`bench/select_instances.py hard25 --headline-logs <the
+# headline run's vanilla logs>`) the lines below are.  In short: the largest
+# vanilla primal integral (`--formula mipfeas`) in mip-heuristics' 600 s
+# headline run (233 instances, 16 threads, HiGHS 1.15.1, seed 0), ties by
+# name.  23 of the 25 had no vanilla solution within 600 s (integral 2):
+# 22 found none at all, ns1644855 its first at 600.1 s, past the limit.
+#
+# Selection caveat: these were picked because vanilla did badly on them, in
+# another run and version, so a paired ratio here leans towards the
+# challenger.  Only a full-set run removes that bias.
+#
+# instance                   rank  evidence
+app1-2                       #  1  vanilla PI 2.000000
+cryptanalysiskb128n5obj16    #  2  vanilla PI 2.000000
+fhnw-binpack4-48             #  3  vanilla PI 2.000000
+germanrr                     #  4  vanilla PI 2.000000
+gfd-schedulen180f7d50m30k18  #  5  vanilla PI 2.000000
+momentum1                    #  6  vanilla PI 2.000000
+neos-1354092                 #  7  vanilla PI 2.000000
+neos-2746589-doon            #  8  vanilla PI 2.000000
+neos-3656078-kumeu           #  9  vanilla PI 2.000000
+neos-4532248-waihi           # 10  vanilla PI 2.000000
+neos-5104907-jarama          # 11  vanilla PI 2.000000
+ns1644855                    # 12  vanilla PI 2.000000
+ns1760995                    # 13  vanilla PI 2.000000
+ns1952667                    # 14  vanilla PI 2.000000
+peg-solitaire-a3             # 15  vanilla PI 2.000000
+physiciansched3-3            # 16  vanilla PI 2.000000
+radiationm40-10-02           # 17  vanilla PI 2.000000
+rail01                       # 18  vanilla PI 2.000000
+rail02                       # 19  vanilla PI 2.000000
+square41                     # 20  vanilla PI 2.000000
+square47                     # 21  vanilla PI 2.000000
+supportcase19                # 22  vanilla PI 2.000000
+supportcase22                # 23  vanilla PI 2.000000
+neos-3024952-loue            # 24  vanilla PI 1.810191
+bnatt400                     # 25  vanilla PI 1.809333

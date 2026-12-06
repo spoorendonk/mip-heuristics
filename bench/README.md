@@ -22,6 +22,7 @@ logs with a `REGENERATE.sh` that re-derives every table and diffs it — so
 | `run_target.py` | scores **one parameter vector** on one instance set — the inner loop of the #107 tuning search |
 | `cuopt_smoke.py` | the smoke A/B of the cuOpt ideas (#238): `size`, `run`, `report`. Each arm is `all` with one option moved (`lp_persona`, #217, moves two and reads against `fpr_lp`; `no_lanes`, #312, turns the lane table and exchange off; the long-lived arms, #341, add two slot threads on top of `threads`, the GPU one with the whole-solve GPU race; `report` counts main's FJ finds per lane on a `--dev-log` tree, and at two or more seeds gives each arm's verdict by #341's rule; a solve that leaves no log stays listed under `unfinished/` and stops a resume), on `instances_small.txt` at 60 s; `main` runs a second seed as the noise floor (at several seeds, its own serve); one tree per host, `SMOKE_WRAP` holds a host's lock or budget per solve |
 | `run_unsolved15.sh`, `instances_unsolved15.txt` | `cuopt_smoke.py` for #244: main, ruin, recombine, 3 seeds, on the 15 instances main left unsolved in the #238 smoke |
+| `hard25/instances.txt` | mip-concurrent's hard-25 list, copied verbatim under a provenance header: the 25 mipfeas instances with the highest vanilla primal integral in the 600 s headline run, for the shipped defaults against stock HiGHS at equal threads (#463) |
 | `download_miplib.sh` | fetches MIPLIB2017 once per machine (3.5 GB, outside every checkout) |
 
 ## Reading things
