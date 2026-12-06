@@ -160,7 +160,8 @@ mip_heuristic_fj_exchange = true
 
 # Hand FeasibilityJump each equality row as one equality constraint, with one
 # weight, instead of a >= and a <= constraint over the same entries, in every
-# heuristic that runs FeasibilityJump. Ranged rows keep the two
+# CPU FeasibilityJump worker. Ranged rows keep the two, and the GPU
+# FeasibilityJump worker's model is unchanged
 # [type: bool, advanced: false, range: {false, true}, default: false]
 mip_heuristic_fj_native_equal = false
 

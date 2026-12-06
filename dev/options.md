@@ -3827,8 +3827,10 @@ policy draws nothing and searches exactly as upstream does. The parts:
   `kTightRowRows` consecutive model rows from a random one, cyclic (a model
   with fewer rows sees one twice, as cuOpt's), a row is used if
   `|rhs - lhs|` is within the row tolerance for either of its halves and it
-  has two entries or more. FJ gets an equality or ranged row as a `>=` and a
-  `<=` over the same entries, one after the other (`FjWorker::add_rows`);
+  has two entries or more. FJ gets a ranged row, and an equality row with
+  `mip_heuristic_fj_native_equal` off, as a `>=` and a `<=` over the same
+  entries, one after the other (`FjWorker::add_rows`); with it on, an
+  equality row is one `Equal` constraint and a row of its own;
   the draw takes such a pair as the one model row it is, as cuOpt's draws
   over model rows, and the objective cutoff row, when FJ carries one, as a
   row like any other. `min(kTightRowPrimaries, width)` cyclic entries of it

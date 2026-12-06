@@ -8,9 +8,9 @@ linked from each entry.
 ### Added
 
 - **`mip_heuristic_fj_native_equal`** (bool, default `false`; #462): every
-  heuristic that runs FeasibilityJump hands it an equality row as one
-  equality constraint, with one weight, instead of a `>=` and a `<=` over
-  the same entries. Ranged rows keep the two. A start weight from the GPU
+  CPU FeasibilityJump worker gets an equality row as one equality
+  constraint, with one weight, instead of a `>=` and a `<=` over the same
+  entries. Ranged rows and the GPU climber's model keep the split. A start weight from the GPU
   climber is the larger of the row's two. A default run is unchanged.
 
 - **`mip_heuristic_scylla_objective_cut`** (bool, default `false`; #412,
