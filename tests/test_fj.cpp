@@ -1,8 +1,14 @@
+#include "fj_worker.h"
 #include "Highs.h"
 #include "test_common.h"
 
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
+#include <mutex>
+#include <string>
+#include <vector>
 
 // ── FJ standalone: HiGHS dispatches FJ via fj::run ──
 
@@ -88,4 +94,41 @@ TEST_CASE("FJ personas and exchange: on by default, no detection pass with both 
     const auto off = solve(true);
     CHECK(heuristic_reported_effort(off, "fj"));
     CHECK_FALSE(log_contains(off, "[FjPersonas]"));
+}
+
+// ── FJ native equality rows (#462): behind `mip_heuristic_fj_native_equal`, default off ──
+
+TEST_CASE("FJ native equal: the option reaches the chain's workers", "[heuristic][fj]") {
+    // The most constraints any worker's model had.  Presolve off: egout's
+    // 43 equality rows reach FJ as they are, so the option drops some.
+    std::mutex mtx;
+    size_t most = 0;
+    FjWorker::set_weights_observer_for_test([&](const FjAppliedWeightsForTest& a) {
+        std::scoped_lock lock(mtx);
+        most = std::max(most, a.constraint_side.size());
+    });
+    // Cleared on a throw too, so no later case calls into this frame.
+    struct Unhook {
+        Unhook() = default;
+        Unhook(const Unhook&) = delete;
+        Unhook& operator=(const Unhook&) = delete;
+        ~Unhook() { FjWorker::set_weights_observer_for_test({}); }
+    } const unhook;
+    std::vector<size_t> constraints;
+    for (const bool native : {false, true}) {
+        most = 0;
+        double objective = 0.0;
+        solve_capturing_log(
+            "egout.mps",
+            [native](Highs& h) {
+                select_heuristics(h, "fj");
+                require_option(h, "presolve", std::string("off"));
+                require_option(h, "mip_heuristic_fj_native_equal", native);
+            },
+            [&](Highs& h) { h.getInfoValue("objective_function_value", objective); });
+        CHECK(objective == Catch::Approx(568.1007).epsilon(1e-6));
+        constraints.push_back(most);
+    }
+    REQUIRE(constraints[0] > 0);
+    CHECK(constraints[1] < constraints[0]);
 }

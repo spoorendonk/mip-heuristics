@@ -161,7 +161,8 @@ struct EarlyFj::Run {
                // thread is not the solve's.  The stop flag and the clock
                // are the write-free halves (`ExecutionContext`).
                .terminator = {},
-               .stop = &stop} {}
+               .stop = &stop,
+               .fj_native_equal = options.mip_heuristic_fj_native_equal} {}
 
     // The worker thread's body: build the view, size the budget, search.
     // Slot 0 is plain FJ.  The lane slot runs its lane (`fj_personas`), the

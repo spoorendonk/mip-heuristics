@@ -50,7 +50,8 @@ inline ExecutionContext make_exec(HighsMipSolver& mipsolver) {
         .base_seed = heuristic_base_seed(mipsolver.options_mip_->random_seed),
         .deadline = deadline_of(mipsolver),
         .log_options = mipsolver.options_mip_->log_options,
-        .terminator = [&mipsolver] { return mipsolver.mipdata_->terminatorTerminated(); }};
+        .terminator = [&mipsolver] { return mipsolver.mipdata_->terminatorTerminated(); },
+        .fj_native_equal = mipsolver.options_mip_->mip_heuristic_fj_native_equal};
 }
 
 // A view over the solver's model and row-wise buffers plus a CSC transpose

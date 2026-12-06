@@ -239,10 +239,18 @@ void FjWorker::apply_weights(bool reset_weights) {
         impl_->solver.resetWeights();
     }
     if (from_gpu) {
+        // A whole equality row's one constraint takes the larger of its two
+        // sides' weights: the climber exports both as that already
+        // (`GridClimber::export_weights`), so this is its weight exactly.
         for (size_t k = 0; k < constraint_side_.size(); ++k) {
-            const auto row = static_cast<size_t>(constraint_side_[k] / 2);
-            const std::int32_t weight =
-                constraint_side_[k] % 2 == 0 ? start_weights_.left[row] : start_weights_.right[row];
+            const std::int32_t row = constraint_side_[k] / 2;
+            const auto r = static_cast<size_t>(row);
+            std::int32_t weight = start_weights_.left[r];
+            if (constraint_side_[k] % 2 != 0) {
+                weight = start_weights_.right[r];
+            } else if (whole_equality(row)) {
+                weight = std::max(weight, start_weights_.right[r]);
+            }
             impl_->solver.setConstraintWeight(static_cast<int>(k), static_cast<double>(weight));
         }
         if (start_source_ != nullptr) {
@@ -336,6 +344,10 @@ void FjWorker::add_rows() {
         }
     };
     for (HighsInt row = 0; row < problem_.nrow; ++row) {
+        if (whole_equality(row)) {
+            add(row, 0, RowType::Equal, row_lower[row]);
+            continue;
+        }
         if (std::isfinite(row_lower[row])) {
             add(row, 0, RowType::Gte, row_lower[row]);
         }
@@ -343,6 +355,13 @@ void FjWorker::add_rows() {
             add(row, 1, RowType::Lte, row_upper[row]);
         }
     }
+}
+
+bool FjWorker::whole_equality(HighsInt row) const {
+    // Exact equality, as presolve leaves an equality row's two bounds; a
+    // ranged row, however narrow, keeps its two sides.
+    const double lower = (*problem_.row_lower)[row];
+    return exec_.fj_native_equal && std::isfinite(lower) && lower == (*problem_.row_upper)[row];
 }
 
 void FjWorker::add_cutoff_row() {

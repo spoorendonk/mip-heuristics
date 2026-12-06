@@ -26,8 +26,9 @@ constexpr size_t kFjCallbackEffort = 500000;
 
 // What `FjWorker` handed FJ's solver as its starting weights, read back from
 // the solver right after (#376): per FJ constraint, the cutoff row left out,
-// its model row and side as `2 * row + side` (0 the lower side, 1 the upper)
-// and its weight, and the objective weight.  For the tests.
+// its model row and side as `2 * row + side` (0 the lower side or a whole
+// equality row, 1 the upper) and its weight, and the objective weight.  For
+// the tests.
 struct FjAppliedWeightsForTest {
     std::span<const std::int32_t> constraint_side;
     std::vector<double> weights;
@@ -124,7 +125,8 @@ public:
     // the next `reset`, so set it before the `reset` it is for.  With
     // weights for the model's `nrow` rows, FJ's constraint from row `i`'s
     // lower side starts at `left[i]`, one from its upper side at `right[i]`,
-    // the cutoff row at 1, and the objective weight is the weight policy's
+    // one from a whole equality row (`fj_native_equal`) at the larger of
+    // the two, the cutoff row at 1, and the objective weight is the weight policy's
     // initial one replaced by `objective`; with any other count, none.  Each
     // model build or reset that applies them counts once on `shared`
     // (`SharedFjWeights::count_applied`), so `shared` must outlive the
@@ -205,6 +207,9 @@ private:
     void build_model();
     [[nodiscard]] bool add_columns();
     void add_rows();
+    // Whether FJ takes `row` as one `Equal` constraint, recorded as side 0
+    // (`ExecutionContext::fj_native_equal`, #462).
+    [[nodiscard]] bool whole_equality(HighsInt row) const;
     void add_cutoff_row();
     void add_exchange_groups();
     // FJ's start, `start_` clamped into FJ's bounds, into `impl_->col_value`.
@@ -232,8 +237,9 @@ private:
     // they came from, is told each time they are applied.
     FjStartWeights start_weights_;
     const SharedFjWeights* start_source_ = nullptr;
-    // Per FJ constraint from a model row, in FJ's order, `2 * row + side`;
-    // the cutoff row, added last, has none.
+    // Per FJ constraint from a model row, in FJ's order, `2 * row + side`,
+    // a whole equality row's one constraint side 0; the cutoff row, added
+    // last, has none.
     std::vector<std::int32_t> constraint_side_;
     // Held until FJ's model is built, then handed over and dropped.
     FjNetworkBasis network_basis_;

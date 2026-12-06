@@ -347,7 +347,10 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 #
 # Version 80 is the HiGHS v1.16.1 tree (#461): the user-solution
 # callback's objective is re-anchored on upstream's renamed parameter.
-set(PATCH_VERSION "80")
+#
+# Version 81 adds `mip_heuristic_fj_native_equal` (#462): a bool record,
+# default false.
+set(PATCH_VERSION "81")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -718,6 +721,7 @@ set(_patch_options
     "mip_heuristic_fj_personas:bool:true:-:Run FeasibilityJump's slots, long-lived ones included, as cuOpt's lane table, slot s being lane s mod 16. A slot's first worker starts as its lane does, by cuOpt's seeding rule (with a point, lane 0 and odd lanes keep it and the other even lanes drop it) and from the lane's structural start where the model supports it (greedy covering on lanes 3 and 10, exact-k then covering then the precedence start on lane 8, the affine equality start on lanes 2 and 4, and on lanes 1, 9, 11, 12 and 15 the structural completion, with covering around it and the affine equality start after them on lane 11, ambiguous-lock bounds and covering before it on lane 12 and the ordinal midpoint after it on lane 15), and on every lane but 0 and 8, on a fixed-charge flow network, cuOpt's network start after those and before the affine start"
     "mip_heuristic_fj_lp_persona:bool:false:-:Give the last worker of the dive-time fpr_lp heuristic, when it has two or more, to FeasibilityJump started from the dive's LP solution rounded at random (cuOpt's LP start persona) instead of an LP-FPR arm, when its budget holds FJ's callback period (about 488 nonzeros per worker at the default share). Needs mip_heuristic_fpr_lp_effort above 0"
     "mip_heuristic_fj_exchange:bool:true:-:Give the FeasibilityJump workers on cuOpt's exchange lanes (slots 1, 7, 11 and 15 mod 16, long-lived ones included) cuOpt's cardinality exchange, a compound move that sets one member of a uniform binary equality row from 1 to 0 and another from 0 to 1 so the row's count is kept"
+    "mip_heuristic_fj_native_equal:bool:false:-:Hand FeasibilityJump each equality row as one equality constraint, with one weight, instead of a >= and a <= constraint over the same entries, in every heuristic that runs FeasibilityJump. Ranged rows keep the two"
     "mip_heuristic_scylla_cuopt_pump:bool:false:-:Run the Scylla presolve heuristic's pump as cuOpt's: an L1 distance projection blended with the objective, its weight reset on each improvement, a PDLP tolerance set by how integral the last LP point is, a warm start from the rounding, and fix-and-propagate with repair on every chain. Needs mip_heuristic_scylla_effort above 0"
     "mip_heuristic_scylla_pdlp_per_worker:bool:false:-:Give each Scylla presolve worker a PDLP of its own, so no worker waits for another's LP solve or rounds a peer's last LP point, at one copy of the LP per worker. A build with the GPU PDLP ignores it and keeps one shared instance. Needs mip_heuristic_scylla_effort above 0"
     "mip_heuristic_scylla_objective_cut:bool:false:-:Keep the Scylla presolve heuristic's pump going after the first incumbent, as cuOpt does: its projection LP takes the row objective <= best - max(0.1% of |best|, 1e-7), moved down as the incumbent improves, and a pump whose LP is infeasible under the cut stops. Needs mip_heuristic_scylla_effort above 0"

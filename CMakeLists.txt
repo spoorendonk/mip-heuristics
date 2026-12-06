@@ -495,6 +495,7 @@ add_executable(mip_heuristics_core_tests tests/test_core.cpp tests/test_fj_perso
     tests/test_paths.cpp tests/test_ruin_repair.cpp tests/test_recombine.cpp
     tests/test_fj_exchange.cpp tests/test_fj_weight_policy.cpp tests/test_fj_move_policy.cpp
     tests/test_fj_network_pivot.cpp tests/test_fj_reuse.cpp tests/test_fj_start_weights.cpp
+    tests/test_fj_native_equal.cpp
     tests/test_core_standalone.cpp)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(mip_heuristics_core_tests PRIVATE -Werror=unused-result -Werror=switch

@@ -158,6 +158,12 @@ mip_heuristic_fj_lp_persona = false
 # [type: bool, advanced: false, range: {false, true}, default: true]
 mip_heuristic_fj_exchange = true
 
+# Hand FeasibilityJump each equality row as one equality constraint, with one
+# weight, instead of a >= and a <= constraint over the same entries, in every
+# heuristic that runs FeasibilityJump. Ranged rows keep the two
+# [type: bool, advanced: false, range: {false, true}, default: false]
+mip_heuristic_fj_native_equal = false
+
 # Run the Scylla presolve heuristic's pump as cuOpt's: an L1 distance
 # projection blended with the objective, its weight reset on each improvement,
 # a PDLP tolerance set by how integral the last LP point is, a warm start from

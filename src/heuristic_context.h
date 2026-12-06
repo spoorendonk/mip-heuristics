@@ -571,6 +571,12 @@ struct ExecutionContext {
     // each long-lived slot's; no other heuristic reads it.
     const SharedFjWeights* fj_start_weights = nullptr;
 
+    // `mip_heuristic_fj_native_equal` (#462): every `FjWorker` hands FJ an
+    // equality row as one `Equal` constraint rather than a `Gte` and an
+    // `Lte`.  The HiGHS adapter sets it from the option on every context
+    // it builds; off is upstream's split.
+    bool fj_native_equal = false;
+
     // The write-free half of "should we stop?": the caller's stop flag or
     // the wall-clock deadline.  Any worker thread may call it.
     [[nodiscard]] bool past_deadline() const {

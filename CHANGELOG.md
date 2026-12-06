@@ -7,6 +7,12 @@ linked from each entry.
 
 ### Added
 
+- **`mip_heuristic_fj_native_equal`** (bool, default `false`; #462): every
+  heuristic that runs FeasibilityJump hands it an equality row as one
+  equality constraint, with one weight, instead of a `>=` and a `<=` over
+  the same entries. Ranged rows keep the two. A start weight from the GPU
+  climber is the larger of the row's two. A default run is unchanged.
+
 - **`mip_heuristic_scylla_objective_cut`** (bool, default `false`; #412,
   part of #338): Scylla's pump keeps going after the first incumbent, as
   cuOpt's does. Its projection LP carries the row

@@ -140,7 +140,8 @@ struct LongLivedOwner::Slot {
                // solving thread may.
                .terminator = {},
                .stop = &owner.stop_,
-               .fj_start_weights = owner.fj_start_weights()} {}
+               .fj_start_weights = owner.fj_start_weights(),
+               .fj_native_equal = mipsolver.options_mip_->mip_heuristic_fj_native_equal} {}
 
     LongLivedSlotSpec spec;
     LongLivedSink sink;
@@ -321,7 +322,8 @@ bool LongLivedOwner::build_pump_setup(std::span<LongLivedSlotSpec> pumps) {
         .deadline = slot_deadline(),
         .log_options = mipsolver_.options_mip_->log_options,
         .terminator = {},
-        .stop = &stop_};
+        .stop = &stop_,
+        .fj_native_equal = mipsolver_.options_mip_->mip_heuristic_fj_native_equal};
     const HighsInt pdlp_iter_cap =
         scylla::until_stopped_pdlp_iter_cap(pumps.front().budget.attempt_cap, problem.nnz);
     auto built = scylla::build_setup(mipsolver_, problem, exec, pdlp_iter_cap, num_pdlps);
