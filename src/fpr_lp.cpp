@@ -773,8 +773,8 @@ void run(HighsMipSolver& mipsolver) {
         // arm, and stall at its first callback on every rebuild.  Strictly
         // above, as FJ's stall test is `>`.  With `worker_stale` above one
         // period the slot's `per_worker`, four times it, bounds the overrun
-        // to a quarter of the slot.  In nonzeros: at the default share
-        // (`nnz << 12` at most) the lane needs about `488 x workers`.
+        // to a quarter of the slot.  In nonzeros: at a share of 1.0 with
+        // headroom to spare (`nnz << 12`) the lane needs about `488 x workers`.
         const bool fj_lane = options.mip_heuristic_fj_lp_persona && exec.num_workers >= 2 &&
                              nnz <= kPersonaNnzLimit && budget.worker_stale > kFjCallbackEffort;
         outcome = run_workers(problem, setup, exec, budget, sink, fj_lane);
