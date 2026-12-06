@@ -229,7 +229,7 @@ $$
 
 ## Recombination
 
-Recombines two pool points, chosen by a bandit over three recombiners, then runs FJ from the offspring: the crossover of evolutionary polishing (Rothberg, 2007), which fixes what the parents agree on, adapted from the diversity manager in NVIDIA cuOpt's source code.
+Recombines two pool points drawn by tournament, with one of three recombiners chosen by a bandit, then runs FJ from the offspring: the crossover of evolutionary polishing (Rothberg, 2007), which fixes what the parents agree on, adapted from the diversity manager in NVIDIA cuOpt's source code.
 The bandit is UCB with recency-weighted estimates; the bound-prop recombiner keeps at most $m$ of the $d$ differing integer columns free, adapting $m$ when $d > m$:
 
 $$
@@ -318,7 +318,7 @@ $$
 ### FJ personas
 
 - Adapted from the CPU FJ portfolio in NVIDIA cuOpt's source code; it has no paper.
-- FJ slot $s$ runs the portfolio's lane $s \bmod 16$: the lane's start persona (covering, exact-k, precedence, affine equality, structural completion, fixed-charge network, p-median, unit commitment) on its first worker, where the model supports it.
+- FJ slot $s$ runs the portfolio's lane $s \bmod 16$: the lane's start persona (covering, exact-k, precedence, affine equality, structural completion, fixed-charge network, p-median, unit commitment) on its first worker, where the model supports it; given a starting point, lane 0 and the odd lanes keep that point instead.
 - Every worker of the slot also takes the lane's weight policy (smoothing, SAPS, donation, objective floor) and move policy (tabu, sampling, kicks, restores, perturbation, pair lift, compound repair, tight-row exchange).
 
 ### FJ cardinality exchange
@@ -370,7 +370,7 @@ $$
 
 1. **Salvagnin, Roberti, Fischetti (2025)** — *A fix-propagate-repair heuristic for mixed integer programming*. Mathematical Programming Computation, 17:111–139. DOI: [10.1007/s12532-024-00269-5](https://doi.org/10.1007/s12532-024-00269-5) — FPR and `fpr_lp`.
 2. **Lin, Zou, Cai (2024)** — *An Efficient Local Search Solver for Mixed Integer Programming*. Proc. CP 2024, LIPIcs vol. 307, Article 19, pp. 19:1–19:19. DOI: [10.4230/LIPIcs.CP.2024.19](https://doi.org/10.4230/LIPIcs.CP.2024.19) — LocalMIP.
-3. **Mexi, Besançon, Bolusani, Chmiela, Hoen, Gleixner (2023)** — *Scylla: a matrix-free fix-propagate-and-project heuristic for mixed-integer optimization*. OR Proceedings 2023, 57–63. DOI: [10.1007/978-3-031-58405-3_9](https://doi.org/10.1007/978-3-031-58405-3_9) — Scylla.
+3. **Mexi, Besançon, Bolusani, Chmiela, Hoen, Gleixner (2023)** — *Scylla: a matrix-free fix-propagate-and-project heuristic for mixed-integer optimization*. Operations Research Proceedings 2023 (Springer, 2025), 65–72. DOI: [10.1007/978-3-031-58405-3_9](https://doi.org/10.1007/978-3-031-58405-3_9) — Scylla.
 4. **Luteberget, Sartor (2023)** — *Feasibility Jump: an LP-free Lagrangian MIP heuristic*. Mathematical Programming Computation, 15:365–388. DOI: [10.1007/s12532-023-00234-8](https://doi.org/10.1007/s12532-023-00234-8) — FeasibilityJump.
 
 These four are open access under CC BY 4.0 and the PDFs are in

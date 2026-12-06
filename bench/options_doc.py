@@ -119,7 +119,7 @@ def group_of(name: str) -> str:
 
 def cell(text: str) -> str:
     """Text as a table cell: Markdown's special characters escaped."""
-    return re.sub(r"([\\`*_|<>$\[\]])", r"\\\1", text)
+    return re.sub(r"([\\`*_|<>$&\[\]])", r"\\\1", text)
 
 
 def type_and_range(name: str, bracket: str) -> str:
@@ -193,8 +193,8 @@ def main() -> int:
         return 0
     sys.stdout.writelines(
         difflib.unified_diff(
-            current.splitlines(keepends=True),
-            listing.splitlines(keepends=True),
+            (current + "\n").splitlines(keepends=True),
+            (listing + "\n").splitlines(keepends=True),
             "docs/options.md",
             "solver",
         )
