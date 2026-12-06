@@ -57,7 +57,9 @@ private:
 
 // What a caller owning its model sets up: the storage its view points at,
 // the view, and an execution context of its own — one worker, no deadline,
-// no terminator.
+// no terminator.  FJ gets an equality row whole, as a default solve's
+// workers do (`mip_heuristic_fj_native_equal`); a test about the split sets
+// `exec.fj_native_equal = false` itself.
 struct Setup {
     ProblemStorage storage;
     ProblemView problem;
@@ -69,7 +71,8 @@ struct Setup {
                .base_seed = heuristic_base_seed(0),
                .deadline = Deadline{},
                .log_options = log_options,
-               .terminator = {}} {}
+               .terminator = {},
+               .fj_native_equal = true} {}
     // The view borrows the model's `integrality_` and `col_cost_`, so a
     // temporary would leave it dangling.
     Setup(HighsLp&& lp, const HighsLogOptions& log_options) = delete;

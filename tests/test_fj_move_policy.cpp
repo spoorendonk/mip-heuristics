@@ -1284,6 +1284,11 @@ const std::vector<Row> kSplitTightRows = {{fj::RowType::Gte, 3.0, {0, 1}},
                                           {fj::RowType::Gte, 1.0, {4, 5}, {1.0, 2.0}},
                                           {fj::RowType::Lte, 4.0, {4, 5}, {1.0, 2.0}},
                                           {fj::RowType::Gte, 2.0, {6, 7}}};
+// The two equalities alone, as the adapter writes them by default
+// (`mip_heuristic_fj_native_equal`): an exchange there is found only on an
+// `Equal` row.
+const std::vector<double> kEqualCost = {2.0, 1.0, -1.0, -3.0};
+const std::vector<Row> kEqualRows = {kTightRows[0], kTightRows[1]};
 // That ranged row alone: an exchange there is found only through its `<=`
 // half.
 const std::vector<double> kRangedCost = {-1.0, -3.0};
@@ -1351,6 +1356,7 @@ TEST_CASE("move policy: a tight-row exchange keeps a tight row's activity and lo
     for (const Policy& policy : {Policy{}, tabu}) {
         CAPTURE(policy.tabuTenureMax);
         CHECK(check_tight_row_exchanges(kTightCost, kTightRows, policy) > 0);
+        CHECK(check_tight_row_exchanges(kEqualCost, kEqualRows, policy) > 0);
         CHECK(check_tight_row_exchanges(kTightCost, kSplitTightRows, policy, true) > 0);
         CHECK(check_tight_row_exchanges(kRangedCost, kRangedRows, policy, true) > 0);
     }

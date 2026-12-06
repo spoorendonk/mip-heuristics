@@ -1047,7 +1047,8 @@ Trajectory fj_trajectory(const HeuristicBudget& budget) {
 TEST_CASE("core: the default rebuild draws what it drew before the restart options",
           "[core][until_stopped][restart][libstdcxx-stream]") {
     // Measured on the commit before #200's options existed, then re-pinned
-    // at #204, whose pool refuses twins and so moves both trajectories.  A
+    // at #204, whose pool refuses twins and so moves both trajectories, and
+    // FJ's at #465, whose fixture hands FJ egout's equality rows whole.  A
     // change to either heuristic's search or to the pool's admission moves
     // these too: re-pin then, on the parent commit if the change is to the
     // restart options themselves.
@@ -1056,9 +1057,9 @@ TEST_CASE("core: the default rebuild draws what it drew before the restart optio
     REQUIRE(lm.effort == 33554978);
     REQUIRE(lm.objective == Catch::Approx(680.351).margin(1e-3));
     const Trajectory fj = fj_trajectory(forced_rebuild_budget());
-    REQUIRE(fj.accepted == 7);
-    REQUIRE(fj.effort == 33595767);
-    REQUIRE(fj.objective == Catch::Approx(734.144).margin(1e-3));
+    REQUIRE(fj.accepted == 10);
+    REQUIRE(fj.effort == 34046935);
+    REQUIRE(fj.objective == Catch::Approx(717.274).margin(1e-3));
 }
 
 TEST_CASE("core: the restart options reach a rebuilt worker", "[core][until_stopped][restart]") {
