@@ -574,7 +574,8 @@ struct ExecutionContext {
     // `mip_heuristic_fj_native_equal` (#462): every `FjWorker` hands FJ an
     // equality row as one `Equal` constraint rather than a `Gte` and an
     // `Lte`.  The HiGHS adapter sets it from the option on every context
-    // it builds; off is upstream's split.
+    // it builds (the option's default is on, #464); off, the core's
+    // default, is upstream's split.
     bool fj_native_equal = false;
 
     // The write-free half of "should we stop?": the caller's stop flag or

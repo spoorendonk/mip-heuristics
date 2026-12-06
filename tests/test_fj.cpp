@@ -96,7 +96,7 @@ TEST_CASE("FJ personas and exchange: on by default, no detection pass with both 
     CHECK_FALSE(log_contains(off, "[FjPersonas]"));
 }
 
-// ── FJ native equality rows (#462): behind `mip_heuristic_fj_native_equal`, default off ──
+// ── FJ native equality rows (#462): behind `mip_heuristic_fj_native_equal`, default on ──
 
 TEST_CASE("FJ native equal: the option reaches the chain's workers", "[heuristic][fj]") {
     // The most constraints any worker's model had.  Presolve off: egout's

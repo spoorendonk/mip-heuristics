@@ -162,8 +162,8 @@ mip_heuristic_fj_exchange = true
 # weight, instead of a >= and a <= constraint over the same entries, in every
 # CPU FeasibilityJump worker. Ranged rows keep the two, and the GPU
 # FeasibilityJump worker's model is unchanged
-# [type: bool, advanced: false, range: {false, true}, default: false]
-mip_heuristic_fj_native_equal = false
+# [type: bool, advanced: false, range: {false, true}, default: true]
+mip_heuristic_fj_native_equal = true
 
 # Run the Scylla presolve heuristic's pump as cuOpt's: an L1 distance
 # projection blended with the objective, its weight reset on each improvement,

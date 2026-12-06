@@ -275,7 +275,7 @@ $$
 | FJ personas | `true` | `mip_heuristic_fj_personas` |
 | FJ cardinality exchange | `true` | `mip_heuristic_fj_exchange` |
 | FJ LP persona | `false` | `mip_heuristic_fj_lp_persona` |
-| FJ native equality rows | `false` | `mip_heuristic_fj_native_equal` |
+| FJ native equality rows | `true` | `mip_heuristic_fj_native_equal` |
 | Scylla's cuOpt-style pump | `false` | `mip_heuristic_scylla_cuopt_pump` |
 | Per-worker PDLP | `false` | `mip_heuristic_scylla_pdlp_per_worker` |
 | Scylla's objective cut | `false` | `mip_heuristic_scylla_objective_cut` |
