@@ -109,7 +109,9 @@ TEST_CASE("fj_native_equal: FJ's finds on equality rows hold on the model",
         highs.setOptionValue("output_flag", false);
         REQUIRE(highs.readModel(instances_dir() + "/" + name + ".mps") == HighsStatus::kOk);
         const HighsLp& lp = highs.getLp();
-        const Setup s(lp, highs.getOptions().log_options);
+        Setup s(lp, highs.getOptions().log_options);
+        // The fixture's default too, set here so this case does not lean on it.
+        s.exec.fj_native_equal = true;
         BestSink sink(*s.problem.integrality, 0);
         FjWorker fj(s.problem, s.exec, sink, kBudget, kBudget, /*seed=*/0, {}, WorkerTrace{});
         run_until_found(fj, sink);

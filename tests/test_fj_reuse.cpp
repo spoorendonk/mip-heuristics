@@ -168,19 +168,24 @@ TEST_CASE("fj_reuse: a reset FjWorker searches as a fresh one", "[fj][fj_reuse]"
     // Instances FJ alone solves within a few thousand effort units, with
     // several improvements, so each search finds something.  lseu and
     // qap04: under ruin's cutoff, which moves every search.  gt2 and p01: no
-    // cutoff, as recombine's local search runs.
+    // cutoff, as recombine's local search runs.  qap04's equality rows run
+    // split too (`fj_native_equal` off), which a solve can still take.
     struct Case {
         const char* instance;
         bool cut;
+        bool native;
     };
-    for (const Case c : {Case{"lseu.mps", true}, Case{"gt2.mps", false}, Case{"p01.mps", false},
-                         Case{"qap04.mps", true}}) {
+    for (const Case c :
+         {Case{"lseu.mps", true, true}, Case{"gt2.mps", false, true}, Case{"p01.mps", false, true},
+          Case{"qap04.mps", true, true}, Case{"qap04.mps", true, false}}) {
         for (const Hold hold : {Hold::kAlways, Hold::kNever, Hold::kAlternate}) {
-            INFO(c.instance << " cut=" << c.cut << " hold=" << static_cast<int>(hold));
+            INFO(c.instance << " cut=" << c.cut << " native=" << c.native
+                            << " hold=" << static_cast<int>(hold));
             Highs highs;
             highs.setOptionValue("output_flag", false);
             REQUIRE(highs.readModel(instances_dir() + "/" + c.instance) == HighsStatus::kOk);
-            const Setup s(highs.getLp(), highs.getOptions().log_options);
+            Setup s(highs.getLp(), highs.getOptions().log_options);
+            s.exec.fj_native_equal = c.native;
             check_reuse_matches_fresh(s, c.cut, hold);
         }
     }
