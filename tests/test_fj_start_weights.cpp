@@ -1,9 +1,10 @@
 // CPU FJ lanes raced against the GPU climber start from its weights (#376):
 // `FjWorker` maps each model row's left and right weight onto FJ's
-// constraints by side (a whole equality row's one at the larger), takes the GPU's objective weight
-// in place of its lane's initial one, and does so at its model's build and every `reset`;
-// `fj::run_until_stopped` hands every worker it builds the published
-// snapshot.  The GPU side is `test_gpu_fj.cpp`'s.
+// constraints by side (a whole equality row's one at the larger), takes
+// the GPU's objective weight in place of its lane's initial one, and does
+// so at its model's build and every `reset`; `fj::run_until_stopped` hands
+// every worker it builds the published snapshot.  The GPU side is
+// `test_gpu_fj.cpp`'s.
 
 #include "core_test_support.h"
 #include "fj.h"
@@ -209,8 +210,9 @@ TEST_CASE("fj_start_weights: every worker of a run_until_stopped slot starts fro
         std::vector<std::int32_t> left(nrow);
         std::vector<std::int32_t> right(nrow);
         for (size_t i = 0; i < nrow; ++i) {
-            left[i] = static_cast<std::int32_t>(2 + i);
-            right[i] = static_cast<std::int32_t>(100 + i);
+            // The larger side alternates, so neither side alone is the max.
+            left[i] = static_cast<std::int32_t>(i % 2 == 0 ? 2 + i : 100 + i);
+            right[i] = static_cast<std::int32_t>(i % 2 == 0 ? 100 + i : 2 + i);
         }
         SharedFjWeights shared;
         shared.publish(left, right, 0);

@@ -190,15 +190,20 @@ TEST_CASE("fj_reuse: a reset FjWorker with exchange rows searches as a fresh one
           "[fj][fj_reuse]") {
     // An exchange slot of `fj::run` keeps its exact-k rows across rebuilds
     // (#323), so the exchange's step counter and scratch must reset too.
+    // Its exact-k rows are equalities: whole by default, and split with
+    // `fj_native_equal` off, both of which a solve can run.
     for (const char* instance : {"issue-2095.mps"}) {
-        INFO(instance);
-        Highs highs;
-        highs.setOptionValue("output_flag", false);
-        REQUIRE(highs.readModel(instances_dir() + "/" + instance) == HighsStatus::kOk);
-        const Setup s(highs.getLp(), highs.getOptions().log_options);
-        const RowStructure structure = detect_structure(s.problem);
-        REQUIRE_FALSE(structure.exact_k.empty());
-        check_reuse_matches_fresh(s, /*cut=*/false, Hold::kNever, structure.exact_k);
+        for (const bool native : {true, false}) {
+            INFO(instance << " native=" << native);
+            Highs highs;
+            highs.setOptionValue("output_flag", false);
+            REQUIRE(highs.readModel(instances_dir() + "/" + instance) == HighsStatus::kOk);
+            Setup s(highs.getLp(), highs.getOptions().log_options);
+            s.exec.fj_native_equal = native;
+            const RowStructure structure = detect_structure(s.problem);
+            REQUIRE_FALSE(structure.exact_k.empty());
+            check_reuse_matches_fresh(s, /*cut=*/false, Hold::kNever, structure.exact_k);
+        }
     }
 }
 

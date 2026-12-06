@@ -1274,7 +1274,8 @@ const std::vector<Row> kTightRows = {{fj::RowType::Equal, 3.0, {0, 1}},
                                      {fj::RowType::Gte, 2.0, {6, 7}}};
 constexpr double kTightUb = 3.0;
 
-// The same model as the adapter writes it (`FjWorker::add_rows`): each
+// The same model as the adapter writes it (`FjWorker::add_rows`) with
+// `mip_heuristic_fj_native_equal` off: each
 // equality a `>=` then a `<=` over the same entries, and the `<=` row a
 // ranged one, `1 <= x4 + 2 x5 <= 4`, tight on its `<=` half only.
 const std::vector<Row> kSplitTightRows = {{fj::RowType::Gte, 3.0, {0, 1}},
