@@ -373,7 +373,7 @@ $$
 3. **Mexi, Besançon, Bolusani, Chmiela, Hoen, Gleixner (2023)** — *Scylla: a matrix-free fix-propagate-and-project heuristic for mixed-integer optimization*. Operations Research Proceedings 2023 (Springer, 2025), 65–72. DOI: [10.1007/978-3-031-58405-3_9](https://doi.org/10.1007/978-3-031-58405-3_9) — Scylla.
 4. **Luteberget, Sartor (2023)** — *Feasibility Jump: an LP-free Lagrangian MIP heuristic*. Mathematical Programming Computation, 15:365–388. DOI: [10.1007/s12532-023-00234-8](https://doi.org/10.1007/s12532-023-00234-8) — FeasibilityJump.
 
-These four are open access under CC BY 4.0 and the PDFs are in
+Their PDFs, under CC BY 4.0 (Scylla's is the arXiv preprint), are in
 [`docs/`](https://github.com/spoorendonk/mip-heuristics/tree/main/docs), which maps each paper to the source files that
 implement it. The ideas behind ruin-and-repair and recombination:
 
