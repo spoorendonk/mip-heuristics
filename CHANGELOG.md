@@ -47,7 +47,8 @@ pin bump that has no entry of its own.
   `[Heur] name=fj phase=longlived` line with its `gpu_steps` (real
   steps), and `gpu_context=pending` when the CUDA context never came. The
   chain's FJ runs on the CPU only. With `mip_heuristic_presolve_only` on
-  there is no race. A default run is unchanged: both options are off.
+  there is no race. A default run is unchanged where both options are off:
+  in a CPU build, and in a CUDA build that finds no device (#457, below).
 
 - **FJ's lane 5 tries cuOpt's p-median start** (#396, part of #373): with
   `mip_heuristic_fj_personas` on, lane 5's first worker recognises a
@@ -109,8 +110,9 @@ pin bump that has no entry of its own.
   B&B's incumbents (#414); in a `MIP_HEURISTICS_CUDA` build it is left out,
   with one warning, while the whole-solve GPU race is on (#429). With only
   Scylla's effort above zero a slot now runs, and sub-MIPs then skip their
-  chain. A default run
-  is unchanged: `0` starts none.
+  chain. A default run is unchanged where the default is `0`, which starts
+  none: in a CPU build, and in a CUDA build that finds no device (#457,
+  below).
 - **`mip_heuristic_fj_gpu`** (bool, default `false`; #265, #282, #340,
   #423): in a `MIP_HEURISTICS_CUDA` build in long-lived mode, an option-on
   run races one GPU grid climber for the whole solve (the entry above), and
@@ -120,7 +122,9 @@ pin bump that has no entry of its own.
   as a GPU build does when its device setup fails. The CUDA context is
   created on a thread of its own from before presolve, with blocking-sync
   scheduling, and no dispatch waits for it; only the solve's end waits for a
-  creation still running (#289). A default run is unchanged.
+  creation still running (#289). A default run is unchanged where the
+  default is `false`: in a CPU build, and in a CUDA build that finds no
+  device (#457, below).
 - **`mip_heuristic_scylla_cuopt_pump`** (bool, default `false`; #290, part of
   #211): Scylla's pump projects with cuOpt's technique instead of Mexi et
   al.'s: an exact L1 distance (auxiliary columns for general integers), an

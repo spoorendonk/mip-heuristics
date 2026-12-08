@@ -8,8 +8,9 @@ output copied unedited from the results tree; the README's and
 
 - **Arms**: `all`, mip-heuristics main at 5a89b63 (HiGHS v1.16.1,
   PATCH_VERSION 84), which the pages report as release v0.1.13: v0.1.13
-  differs from it only in a code comment and one option's description
-  (PATCH_VERSION 85), so a default run is the same. Release CUDA build at
+  differs from it only in comments, one option's description and the
+  PATCH_VERSION bump that description needs (85), so a default run is the
+  same. Release CUDA build at
   default options, so long-lived
   mode with the GPU race and 2 long-lived threads; `vanilla`, stock HiGHS
   v1.16.1 (ae2dc9e), unpatched, at default options.
