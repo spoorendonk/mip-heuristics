@@ -3,7 +3,10 @@
 Notable changes to options and behaviour. Measurements live in the issues
 linked from each entry.
 
-## Unreleased
+## v0.1.13 (2026-12-08)
+
+On HiGHS v1.16.1. This entry also covers v0.1.12 (2026-11-29), a tag for a
+pin bump that has no entry of its own.
 
 ### Added
 

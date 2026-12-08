@@ -5,7 +5,7 @@
 
 ## The 25 hardest instances, HiGHS v1.16.1
 
-The 25 `mipfeas` instances with vanilla HiGHS's largest primal integral in the full run below, 600 s, one seed, 16 threads on an AMD Ryzen 9 3950X (16 cores) with an NVIDIA GeForce RTX 5070 Ti. The code after release v0.1.12, CUDA build, at default options, against an unpatched HiGHS v1.16.1 at default options. One solve at a time, pinned to one CPU per physical core.
+The 25 `mipfeas` instances with vanilla HiGHS's largest primal integral in the full run below, 600 s, one seed, 16 threads on an AMD Ryzen 9 3950X (16 cores) with an NVIDIA GeForce RTX 5070 Ti. Release v0.1.13, CUDA build, at default options, against an unpatched HiGHS v1.16.1 at default options. One solve at a time, pinned to one CPU per physical core.
 
 - **Interval**: the Student-t 95% one, since 25 instances are few.
 - **Threads**: the CUDA build's defaults add the GPU race and two long-lived threads beside the 16 workers, so the patched arm keeps more cores busy.
@@ -46,17 +46,16 @@ The 25 `mipfeas` instances with vanilla HiGHS's largest primal integral in the f
 python3 bench/analyze_results.py --check README.md docs/results.md
 ```
 
-The 25 hardest, about 8.5 hours: the binary built at the commit `bench/hard25/README.md` names, in a CUDA build tree of its own, and the harness run from main:
+The 25 hardest, at the release in a CUDA build tree of its own, about 8.5 hours:
 
 ```bash
-git checkout <the commit bench/hard25/README.md names>
+git checkout v0.1.13
 export CUDA_HOME=/usr/local/cuda
-cmake -B build-gpu -DCMAKE_BUILD_TYPE=Release -DMIP_HEURISTICS_CUDA=ON
-cmake --build build-gpu -j$(nproc)
-git checkout main
+cmake -B build-v0.1.13-gpu -DCMAKE_BUILD_TYPE=Release -DMIP_HEURISTICS_CUDA=ON
+cmake --build build-v0.1.13-gpu -j$(nproc)
 bash bench/download_miplib.sh
 # Vanilla then patched per instance, one solve at a time, one CPU per physical core
-nice -n 19 taskset -c 0-15 python3 bench/run_benchmark.py --instances bench/hard25/instances.txt --configs vanilla all --interleave --binary build-gpu/bin/highs --vanilla-binary /path/to/unpatched/highs-1.16.1 --time-limit 600 --seeds 0 --threads 16 --output bench/results/hard25
+nice -n 19 taskset -c 0-15 python3 bench/run_benchmark.py --instances bench/hard25/instances.txt --configs vanilla all --interleave --binary build-v0.1.13-gpu/bin/highs --vanilla-binary /path/to/unpatched/highs-1.16.1 --time-limit 600 --seeds 0 --threads 16 --output bench/results/hard25
 python3 bench/analyze_results.py bench/results/hard25 --configs vanilla all --time-limit 600 --csv bench/hard25/runs.csv
 ```
 

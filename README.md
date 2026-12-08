@@ -56,7 +56,7 @@ The paired primal integral of the patched HiGHS over unpatched HiGHS v1.16.1 on 
 | Hard 25 | 25 | 0.472 | [0.257, 0.867] | 11 / 11 / 3 | 13 / 6 |
 <!-- results-hard:end -->
 
-Setup: the 25 `mipfeas` instances with vanilla HiGHS's largest primal integral in the full run below, 600 s, one seed, 16 threads on an AMD Ryzen 9 3950X (16 cores) with an NVIDIA GeForce RTX 5070 Ti; the code after release v0.1.12, CUDA build, at default options, against unpatched HiGHS v1.16.1 at default options. The list was picked for vanilla's poor showing, so it favours the heuristics. The CUDA build's defaults add the GPU race and two long-lived threads beside the 16.
+Setup: the 25 `mipfeas` instances with vanilla HiGHS's largest primal integral in the full run below, 600 s, one seed, 16 threads on an AMD Ryzen 9 3950X (16 cores) with an NVIDIA GeForce RTX 5070 Ti; release v0.1.13, CUDA build, at default options, against unpatched HiGHS v1.16.1 at default options. The list was picked for vanilla's poor showing, so it favours the heuristics. The CUDA build's defaults add the GPU race and two long-lived threads beside the 16.
 
 Over all of `mipfeas`, release v0.1.0 against unpatched HiGHS v1.15.1:
 

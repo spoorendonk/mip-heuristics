@@ -22,7 +22,7 @@ and the heuristics compiled in, static; `#include "Highs.h"` works as is:
 include(FetchContent)
 FetchContent_Declare(mip_heuristics
     GIT_REPOSITORY https://github.com/spoorendonk/mip-heuristics.git
-    GIT_TAG        v0.1.12)
+    GIT_TAG        v0.1.13)
 FetchContent_MakeAvailable(mip_heuristics)
 
 target_link_libraries(my_solver PRIVATE highs)            # the solver
