@@ -13,8 +13,11 @@ repository-code: "https://github.com/spoorendonk/mip-heuristics"
 url: "https://github.com/spoorendonk/mip-heuristics"
 date-released: "2026-12-08"
 license: MIT
-doi: 10.5281/zenodo.22837481
+doi: 10.5281/zenodo.24972475
 identifiers:
+  - type: doi
+    value: 10.5281/zenodo.24972475
+    description: "Version DOI for v0.1.13"
   - type: doi
     value: 10.5281/zenodo.22837482
     description: "Version DOI for v0.1.0"
