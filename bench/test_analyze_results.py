@@ -1695,8 +1695,9 @@ def _write_runs(path: Path, rows: list[tuple[str, str, int, str, float]]) -> Pat
 def test_hard_results_table_uses_the_t_interval_and_counts_feasible(tmp_path: Path):
     from analyze_results import hard_results_table, integral_shift, paired
 
-    # vanilla's c found its incumbent after the limit: feasible, but no bound
-    # at the limit, so it does not count.
+    # vanilla's c finished with its first incumbent after the limit, the row
+    # write_runs_csv writes for it: feasible and a bound, but integral 2, so
+    # it does not count.
     runs = _write_runs(
         tmp_path / "runs.csv",
         [
@@ -1706,7 +1707,7 @@ def test_hard_results_table_uses_the_t_interval_and_counts_feasible(tmp_path: Pa
             ("all", "only-patched", 1, "1.0", 0.1),
             ("vanilla", "a", 0, "", 2.0),
             ("vanilla", "b", 1, "2.0", 0.4),
-            ("vanilla", "c", 1, "", 2.0),
+            ("vanilla", "c", 1, "3.0", 2.0),
         ],
     )
     st = paired([0.1, 0.5, 2.0], [2.0, 0.4, 2.0], integral_shift())

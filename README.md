@@ -51,7 +51,7 @@ A heuristic's budget is its effort times `nnz << 10`, vanilla HiGHS's own Feasib
 The paired primal integral of the patched HiGHS over unpatched HiGHS v1.16.1 on the 25 hardest `mipfeas` instances (below 1: the heuristics ahead):
 
 <!-- results-hard:start -->
-| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse | Feasible, patched / vanilla |
+| Instances | n | Primal-integral ratio | 95% CI (Student t) | Better / tied / worse | Feasible, patched / vanilla |
 |---|---|---|---|---|---|
 | Hard 25 | 25 | 0.472 | [0.257, 0.867] | 11 / 11 / 3 | 13 / 6 |
 <!-- results-hard:end -->

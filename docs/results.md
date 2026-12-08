@@ -12,7 +12,7 @@ The 25 `mipfeas` instances with vanilla HiGHS's largest primal integral in the f
 - **Selection**: the list was picked for vanilla's poor showing, in another run on HiGHS v1.15.1, so the ratio favours the heuristics and says nothing about `mipfeas` as a whole.
 
 <!-- results-hard:start -->
-| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse | Feasible, patched / vanilla |
+| Instances | n | Primal-integral ratio | 95% CI (Student t) | Better / tied / worse | Feasible, patched / vanilla |
 |---|---|---|---|---|---|
 | Hard 25 | 25 | 0.472 | [0.257, 0.867] | 11 / 11 / 3 | 13 / 6 |
 <!-- results-hard:end -->
@@ -46,18 +46,17 @@ The 25 `mipfeas` instances with vanilla HiGHS's largest primal integral in the f
 python3 bench/analyze_results.py --check README.md docs/results.md
 ```
 
-The 25 hardest, about 8.5 hours, in a CUDA build tree of its own, at the commit `bench/hard25/README.md` names:
+The 25 hardest, about 8.5 hours: the binary built at the commit `bench/hard25/README.md` names, in a CUDA build tree of its own, and the harness run from main:
 
 ```bash
 git checkout <the commit bench/hard25/README.md names>
 export CUDA_HOME=/usr/local/cuda
 cmake -B build-gpu -DCMAKE_BUILD_TYPE=Release -DMIP_HEURISTICS_CUDA=ON
 cmake --build build-gpu -j$(nproc)
+git checkout main
 bash bench/download_miplib.sh
 # Vanilla then patched per instance, one solve at a time, one CPU per physical core
 nice -n 19 taskset -c 0-15 python3 bench/run_benchmark.py --instances bench/hard25/instances.txt --configs vanilla all --interleave --binary build-gpu/bin/highs --vanilla-binary /path/to/unpatched/highs-1.16.1 --time-limit 600 --seeds 0 --threads 16 --output bench/results/hard25
-# The per-run CSV, back on main
-git checkout main
 python3 bench/analyze_results.py bench/results/hard25 --configs vanilla all --time-limit 600 --csv bench/hard25/runs.csv
 ```
 

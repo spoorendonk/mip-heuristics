@@ -1154,8 +1154,9 @@ def hard_results_table(runs_csv: str) -> str:
 
     The paired primal integral with the t_{n-1} 95% interval, which at n = 25
     is wider than the normal one the 233-instance tables use, and how many
-    instances each arm found a solution on by the limit: `primal_bound` is
-    empty without one, while `feasible` also counts an incumbent found after it.
+    instances each arm found a solution on by the limit: a primal integral
+    below 2, the score of a run with none.  Not `feasible` or `primal_bound`,
+    which a finished run also carries for an incumbent found after the limit.
     """
     arms = read_runs_by_arm(runs_csv)
     patched, vanilla = arms["all"], arms["vanilla"]
@@ -1166,10 +1167,12 @@ def hard_results_table(runs_csv: str) -> str:
         integral_shift(),
     )
     feasible = [
-        sum(arm[i]["primal_bound"] != "" for i in names) for arm in (patched, vanilla)
+        sum(float(arm[i]["primal_integral"]) < 2.0 for i in names)
+        for arm in (patched, vanilla)
     ]
     header = (
-        "| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse "
+        "| Instances | n | Primal-integral ratio | 95% CI (Student t) "
+        "| Better / tied / worse "
         "| Feasible, patched / vanilla |"
     )
     row = (
