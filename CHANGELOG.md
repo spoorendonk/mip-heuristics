@@ -5,8 +5,9 @@ linked from each entry.
 
 ## v0.1.13 (2026-12-08)
 
-On HiGHS v1.16.1. This entry also covers v0.1.12 (2026-11-29), a tag for a
-pin bump that has no entry of its own.
+On HiGHS v1.16.1. This entry also covers v0.1.12 (2026-11-29), a tag cut
+for a downstream pin with no entry of its own, so part of what is listed
+here shipped in v0.1.12 already.
 
 ### Added
 
@@ -174,6 +175,11 @@ pin bump that has no entry of its own.
   `false`, and its default run is unchanged. A value set always wins. Where
   `mip_heuristic_fj_gpu` is on by default, a run that turns long-lived mode
   off or runs presolve-only no longer warns that FJ runs on the CPU only.
+  This release's other entries on long-lived mode, its slots, the GPU race
+  and `mip_heuristic_fj_gpu`, above and below, say a default run is
+  unchanged or starts no thread: that holds in a CPU build and in a CUDA
+  build that finds no device, and was before this change in one that finds
+  a device.
 
 - **The GPU race captures its graph only while no PDLP solve runs** (#458):
   with long-lived mode's GPU race on and `mip_heuristic_scylla_effort` above
