@@ -46,15 +46,19 @@ The 25 `mipfeas` instances with vanilla HiGHS's largest primal integral in the f
 python3 bench/analyze_results.py --check README.md docs/results.md
 ```
 
-The 25 hardest, about 8.5 hours, in a CUDA build tree of its own:
+The 25 hardest, about 8.5 hours, in a CUDA build tree of its own, at the commit `bench/hard25/README.md` names:
 
 ```bash
+git checkout <the commit bench/hard25/README.md names>
 export CUDA_HOME=/usr/local/cuda
 cmake -B build-gpu -DCMAKE_BUILD_TYPE=Release -DMIP_HEURISTICS_CUDA=ON
 cmake --build build-gpu -j$(nproc)
 bash bench/download_miplib.sh
-taskset -c 0-15 python3 bench/run_benchmark.py --instances bench/hard25/instances.txt --configs vanilla all --binary build-gpu/bin/highs --vanilla-binary /path/to/unpatched/highs-1.16.1 --time-limit 600 --seeds 0 --threads 16 --output bench/results/hard25
-python3 bench/analyze_results.py bench/results/hard25 --configs all vanilla --time-limit 600 --csv bench/hard25/runs.csv
+# Vanilla then patched per instance, one solve at a time, one CPU per physical core
+nice -n 19 taskset -c 0-15 python3 bench/run_benchmark.py --instances bench/hard25/instances.txt --configs vanilla all --interleave --binary build-gpu/bin/highs --vanilla-binary /path/to/unpatched/highs-1.16.1 --time-limit 600 --seeds 0 --threads 16 --output bench/results/hard25
+# The per-run CSV, back on main
+git checkout main
+python3 bench/analyze_results.py bench/results/hard25 --configs vanilla all --time-limit 600 --csv bench/hard25/runs.csv
 ```
 
 All of `mipfeas`, at the release in a build tree of its own: the MIPLIB instances once per machine (3.5 GB), then both arms at 600 s, about 77 hours:
