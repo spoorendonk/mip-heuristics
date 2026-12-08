@@ -15,7 +15,7 @@ The contracts are in the headers' comments, which this page does not render:
 
 ## Using it from CMake
 
-Build it inside your project and link `highs`, HiGHS v1.16.0 with the patch
+Build it inside your project and link `highs`, HiGHS v1.16.1 with the patch
 and the heuristics compiled in, static; `#include "Highs.h"` works as is:
 
 ```cmake
