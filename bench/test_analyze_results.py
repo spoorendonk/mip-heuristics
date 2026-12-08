@@ -1671,3 +1671,48 @@ def test_seed_paired_values_do_not_call_an_unpaired_instance_differing():
     }
     sp = seed_paired_values(results, "x", "y", ["i"], lambda r, i: 1.0, 1.0)
     assert sp.unpaired == ["i"] and sp.differing == {}
+
+
+def _write_runs(path: Path, rows: list[tuple[str, str, int, float]]) -> Path:
+    """A per-run CSV with the columns the results tables read."""
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["config", "seed", "instance", "feasible", "primal_integral"])
+        for config, inst, feasible, pi in rows:
+            w.writerow([config, 0, inst, feasible, pi])
+    return path
+
+
+def test_hard_results_table_uses_the_t_interval_and_counts_feasible(tmp_path: Path):
+    from analyze_results import hard_results_table, integral_shift, paired
+
+    runs = _write_runs(
+        tmp_path / "runs.csv",
+        [
+            ("all", "a", 1, 0.1),
+            ("all", "b", 1, 0.5),
+            ("all", "c", 0, 2.0),
+            ("all", "only-patched", 1, 0.1),
+            ("vanilla", "a", 0, 2.0),
+            ("vanilla", "b", 1, 0.4),
+            ("vanilla", "c", 0, 2.0),
+        ],
+    )
+    st = paired([0.1, 0.5, 2.0], [2.0, 0.4, 2.0], integral_shift())
+    row = hard_results_table(str(runs)).split("\n")[2]
+    assert row == (
+        f"| Hard 25 | 3 | {st.ratio:.3f} | [{st.ci_lo:.3f}, {st.ci_hi:.3f}] | "
+        "1 / 1 / 1 | 2 / 1 |"
+    )
+    assert st.ci_lo < st.normal_ci_lo
+
+
+def test_results_tables_refuse_a_second_run_of_an_instance(tmp_path: Path):
+    from analyze_results import hard_results_table
+
+    runs = _write_runs(
+        tmp_path / "runs.csv",
+        [("all", "a", 1, 0.1), ("all", "a", 1, 0.2), ("vanilla", "a", 1, 0.3)],
+    )
+    with pytest.raises(ValueError, match="more than one run"):
+        hard_results_table(str(runs))

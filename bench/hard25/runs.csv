@@ -1,0 +1,51 @@
+config,seed,instance,feasible,t_first,primal_bound,reference,primal_integral,opt_found,opt_proven,time,status,killed
+vanilla,0,app1-2,0,,,-41.0,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,bnatt400,1,69.5,1.0,1.0,0.23166666666666666,1,1,82.33,Optimal,0
+vanilla,0,cryptanalysiskb128n5obj16,0,,,0.0,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,fhnw-binpack4-48,0,,,0.0,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,germanrr,1,55.2,47629381.1648,47095869.649,0.19417050800000002,0,0,600.0,Time limit reached,0
+vanilla,0,gfd-schedulen180f7d50m30k18,0,,,1.0,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,momentum1,0,,,109143.4935,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,neos-1354092,0,,,46.0,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,neos-2746589-doon,1,350.6,2008.2,2008.199999999999,1.178435308,1,1,569.19,Optimal,0
+vanilla,0,neos-3024952-loue,1,75.3,26755.9999998,26756.0,0.2522332198333333,1,0,600.0,Time limit reached,0
+vanilla,0,neos-3656078-kumeu,0,,,-13172.2,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,neos-4532248-waihi,1,42.4,61.6000000001,61.59999999999999,0.2062347555,1,0,600.0,Time limit reached,0
+vanilla,0,neos-5104907-jarama,0,,,935.0,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,ns1644855,0,,,-1524.33333333333,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,ns1760995,0,,,-549.21438505,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,ns1952667,0,,,0.0,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,peg-solitaire-a3,0,,,1.0,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,physiciansched3-3,0,,,2623271.326667,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,radiationm40-10-02,0,,,155328.0,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,rail01,1,592.7,-70.4891350667,-70.5699643,1.9756805975,0,0,600.0,Time limit reached,0
+vanilla,0,rail02,0,,,-200.4499077,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,square41,0,,,15.0,2.0,0,0,600.0,Killed (timeout),1
+vanilla,0,square47,0,,,15.9999999997877,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,supportcase19,0,,,12677205.99992052,2.0,0,0,600.0,Time limit reached,0
+vanilla,0,supportcase22,0,,,110.0,2.0,0,0,600.0,Time limit reached,0
+all,0,app1-2,1,115.9,-20.0,-41.0,0.7995893325,0,0,600.0,Time limit reached,0
+all,0,bnatt400,1,74.1,1.0,1.0,0.24699999999999997,1,1,87.63,Optimal,0
+all,0,cryptanalysiskb128n5obj16,0,,,0.0,2.0,0,0,600.0,Time limit reached,0
+all,0,fhnw-binpack4-48,1,0.7,0.0,0.0,0.002333333333333333,1,1,0.66,Optimal,0
+all,0,germanrr,1,3.0,47872816.418,47095869.649,0.036456447833333336,0,0,600.0,Time limit reached,0
+all,0,gfd-schedulen180f7d50m30k18,0,,,1.0,2.0,0,0,600.0,Time limit reached,0
+all,0,momentum1,0,,,109143.4935,2.0,0,0,600.0,Time limit reached,0
+all,0,neos-1354092,0,,,46.0,2.0,0,0,600.0,Time limit reached,0
+all,0,neos-2746589-doon,1,103.4,2010.4,2008.199999999999,0.446003015,0,0,600.0,Time limit reached,0
+all,0,neos-3024952-loue,1,0.8,26756.0,26756.0,0.09904501283333333,1,1,356.13,Optimal,0
+all,0,neos-3656078-kumeu,1,16.0,-12765.4,-13172.2,0.09118564733333333,0,0,600.0,Time limit reached,0
+all,0,neos-4532248-waihi,1,41.5,77.1,61.59999999999999,0.3315264195,0,0,600.0,Time limit reached,0
+all,0,neos-5104907-jarama,0,,,935.0,2.0,0,0,600.0,Time limit reached,0
+all,0,ns1644855,1,199.4,-225.000000016,-1524.33333333333,1.2354302273333333,0,0,600.0,Time limit reached,0
+all,0,ns1760995,0,,,-549.21438505,2.0,0,0,600.0,Time limit reached,0
+all,0,ns1952667,0,,,0.0,2.0,0,0,600.0,Time limit reached,0
+all,0,peg-solitaire-a3,0,,,1.0,2.0,0,0,600.0,Time limit reached,0
+all,0,physiciansched3-3,0,,,2623271.326667,2.0,0,0,600.0,Time limit reached,0
+all,0,radiationm40-10-02,1,0.8,158560.0,155328.0,0.11399530933333331,0,0,600.0,Time limit reached,0
+all,0,rail01,0,,,-70.5699643,2.0,0,0,600.0,Time limit reached,0
+all,0,rail02,1,10.8,-44.8277587778,-200.4499077,0.7983894480000001,0,0,600.0,Time limit reached,0
+all,0,square41,1,156.7,28.0,15.0,0.9291673853333333,0,0,600.0,Killed (timeout),1
+all,0,square47,1,330.8,32.0,15.9999999997877,1.4268953631666668,0,0,600.0,Time limit reached,0
+all,0,supportcase19,0,,,12677205.99992052,2.0,0,0,600.0,Time limit reached,0
+all,0,supportcase22,0,,,110.0,2.0,0,0,600.0,Time limit reached,0

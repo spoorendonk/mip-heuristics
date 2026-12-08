@@ -33,7 +33,7 @@ uv run --only-group docs sphinx-build -W -b html docs build/docs/html       # th
 .venv/bin/python bench/method_numbers.py --write                            # regenerate the Method page's numbers from runs
 ```
 
-Results live in `bench/headline/` (`runs.csv`, the release's per-run scores, and the paired tables); `ctest --test-dir build -R 'results_tables|bench_smoke'` checks the README's table against them and runs the harness on two instances. `dev/benchmarking.md` is the protocol. To use the solver rather than work on it, read `docs/quickref.md`.
+Results live in `bench/headline/` (`runs.csv`, the release's per-run scores, and the paired tables) and `bench/hard25/` (`runs.csv`, the hard-25 run against HiGHS v1.16.1); `ctest --test-dir build -R 'results_tables|bench_smoke'` checks the README's tables against them and runs the harness on two instances. `dev/benchmarking.md` is the protocol. To use the solver rather than work on it, read `docs/quickref.md`.
 
 # CLAUDE.md
 
@@ -267,7 +267,7 @@ Custom MIP (Mixed-Integer Programming) heuristics integrated into the HiGHS solv
 - `README.md` — the landing page: problem, method, the results table, usage, citing. ~150 lines. The figure's alt text, here and on `docs/index.md`, is **generated and checked** (`figure_numbers`, `docs/figures/make_figure.py check`) from the figure's committed trajectories; the link card in `docs/conf.py` reads the README's.
 - `docs/quickref.md` — Terminal (every command once), Python and C++ blocks, and bullets for the output lines and exit status only.
 - `docs/options.md` — a short intro and the patch's options as the solver writes them, one table per heuristic. **Generated and checked** (`options_doc`, `bench/options_doc.py`): after changing an option's description or default, rerun its command with `--write`; a new option also needs its table in the script's `GROUPS`. The descriptions live in `_patch_options` in `apply_patch.cmake` and read as finished text too.
-- `docs/results.md` — setup, known issues, the table, the reproduce commands. Its table and README's are **generated and checked** (`results_tables`, `bench/analyze_results.py --check`) from `bench/headline/runs.csv`.
+- `docs/results.md` — setup, known issues, the table, the reproduce commands. Its tables and README's are **generated and checked** (`results_tables`, `bench/analyze_results.py --check`) from `bench/hard25/runs.csv` (the hard-25 table, which leads both) and `bench/headline/runs.csv`.
 - `docs/method.md` — short math and `{pcode}` pseudocode per heuristic (sphinxcontrib-pseudocode, MathJax 3 and pseudocode.js vendored in `docs/_static/`; `-W` misses a block that fails to typeset, so look at the page), and the feature table. Its numbers from runs are **generated and checked** (`method_numbers`, `bench/method_numbers.py`) between `<!-- num:NAME -->` markers from committed per-run rows (`bench/ablation_fprlp/runs.csv`, written by `bench/analyze_ablation_c.py rows`).
 - `docs/cpp.md` — the CMake use, its `GIT_TAG` the latest release (`docs_cpp_pin`), and the core's API.
 - `CHANGELOG.md` — notable option and behaviour changes, under `## Unreleased` until a release, grouped by `### Added` / `### Changed` / `### Removed`. **An entry is due in the commit that adds or removes a `mip_heuristic_*` option, changes an option's default, or changes what a default run does**; it links the issues and says what a default run now does. Measurements stay in the issues.

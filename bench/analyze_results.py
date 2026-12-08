@@ -1126,6 +1126,56 @@ README_RESULTS_END = "<!-- results:end -->"
 # docs/results.md's table: the same, plus the tuning set's and unseen rows.
 RESULTS_PAGE_START = "<!-- results-full:start -->"
 RESULTS_PAGE_END = "<!-- results-full:end -->"
+# The hard-25 table, the same in both files, from its own per-run CSV.
+HARD_RESULTS_START = "<!-- results-hard:start -->"
+HARD_RESULTS_END = "<!-- results-hard:end -->"
+
+
+def read_runs_by_arm(runs_csv: str) -> dict[str, dict[str, dict[str, str]]]:
+    """A per-run CSV as `--csv` writes it, as arm -> instance -> row.
+
+    One seed per arm and instance: a CSV with more is refused, since one row
+    per instance would silently keep only the last seed.
+    """
+    arms: dict[str, dict[str, dict[str, str]]] = {}
+    with open(runs_csv, newline="") as f:
+        for row in csv.DictReader(f):
+            per_arm = arms.setdefault(row["config"], {})
+            if row["instance"] in per_arm:
+                raise ValueError(
+                    f"{runs_csv}: {row['config']}/{row['instance']} has more than one run"
+                )
+            per_arm[row["instance"]] = row
+    return arms
+
+
+def hard_results_table(runs_csv: str) -> str:
+    """The hard-25 table: `all` over `vanilla` on every instance both ran.
+
+    The paired primal integral with the t_{n-1} 95% interval, which at n = 25
+    is wider than the normal one the 233-instance tables use, and how many
+    instances each arm found a solution on.
+    """
+    arms = read_runs_by_arm(runs_csv)
+    patched, vanilla = arms["all"], arms["vanilla"]
+    names = sorted(patched.keys() & vanilla.keys())
+    st = paired(
+        [float(patched[i]["primal_integral"]) for i in names],
+        [float(vanilla[i]["primal_integral"]) for i in names],
+        integral_shift(),
+    )
+    feasible = [
+        sum(arm[i]["feasible"] == "1" for i in names) for arm in (patched, vanilla)
+    ]
+    header = (
+        "| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse "
+        "| Feasible, patched / vanilla |"
+    )
+    row = (
+        f"| Hard 25 | {st.n} | {st.ratio:.3f} | [{st.ci_lo:.3f}, {st.ci_hi:.3f}] | "
+        f"{st.better} / {st.tied} / {st.worse} | {feasible[0]} / {feasible[1]} |"
+    )
+    return "\n".join([header, "|---|---|---|---|---|---|", row])
 
 
 def readme_results_table(
@@ -1137,19 +1187,12 @@ def readme_results_table(
     the formula in effect, with the normal 95% interval that
     `bench/headline/paired.txt` gives: over every instance both arms ran, and
     over the held-out ones (those not in the tuning set).  `full` adds the
-    tuning set and the unseen ones (held-out, less those in `seen`).  One seed
-    per arm and instance: a CSV with more is refused, since one row per
-    instance would silently keep only the last seed.
+    tuning set and the unseen ones (held-out, less those in `seen`).
     """
-    arms: dict[str, dict[str, float]] = {}
-    with open(runs_csv, newline="") as f:
-        for row in csv.DictReader(f):
-            per_arm = arms.setdefault(row["config"], {})
-            if row["instance"] in per_arm:
-                raise ValueError(
-                    f"{runs_csv}: {row['config']}/{row['instance']} has more than one run"
-                )
-            per_arm[row["instance"]] = float(row["primal_integral"])
+    arms = {
+        arm: {i: float(row["primal_integral"]) for i, row in runs.items()}
+        for arm, runs in read_runs_by_arm(runs_csv).items()
+    }
     patched, vanilla = arms["all"], arms["vanilla"]
     every = sorted(patched.keys() & vanilla.keys())
     tuned = set(read_instance_list(tuning))
@@ -1177,22 +1220,45 @@ def readme_results_table(
 
 
 def check_readme_results(
-    paths: list[str], runs_csv: str, tuning: str, seen: str | None, write: bool
+    paths: list[str],
+    runs_csv: str,
+    tuning: str,
+    seen: str | None,
+    write: bool,
+    hard_runs_csv: str,
 ) -> int:
-    """Compare each file's results tables with those `runs_csv` gives; 0 when all equal.
+    """Compare each file's results tables with those the runs give; 0 when all equal.
 
-    A file holds README's table between `README_RESULTS_START`/`_END`, the
-    results page's between `RESULTS_PAGE_START`/`_END`, or both; each marker
-    once, alone on its line, with the table on the lines between.  With
-    `write`, a differing table is rewritten in place.
+    A file holds README's table between `README_RESULTS_START`/`_END` and the
+    results page's between `RESULTS_PAGE_START`/`_END`, both from `runs_csv`,
+    and the hard-25 table between `HARD_RESULTS_START`/`_END`, from
+    `hard_runs_csv`; any of them, at least one.  Each marker once, alone on
+    its line, with the table on the lines between.  With `write`, a differing
+    table is rewritten in place.
     """
     failed = 0
     for path in paths:
         text = Path(path).read_text()
         found = False
-        for start, end, full in (
-            (README_RESULTS_START, README_RESULTS_END, False),
-            (RESULTS_PAGE_START, RESULTS_PAGE_END, True),
+        for start, end, source, make in (
+            (
+                README_RESULTS_START,
+                README_RESULTS_END,
+                runs_csv,
+                lambda: readme_results_table(runs_csv, tuning, seen, False),
+            ),
+            (
+                RESULTS_PAGE_START,
+                RESULTS_PAGE_END,
+                runs_csv,
+                lambda: readme_results_table(runs_csv, tuning, seen, True),
+            ),
+            (
+                HARD_RESULTS_START,
+                HARD_RESULTS_END,
+                hard_runs_csv,
+                lambda: hard_results_table(hard_runs_csv),
+            ),
         ):
             if start not in text and end not in text:
                 continue
@@ -1211,15 +1277,15 @@ def check_readme_results(
                 failed = 1
                 continue
             current = "\n".join(lines[a + 1 : b])
-            table = readme_results_table(runs_csv, tuning, seen, full)
+            table = make()
             if table == current:
-                print(f"{path}: the results table matches {runs_csv}")
+                print(f"{path}: the results table matches {source}")
             elif write:
                 text = "\n".join([*lines[: a + 1], table, *lines[b:]])
                 Path(path).write_text(text)
-                print(f"{path}: results table rewritten from {runs_csv}")
+                print(f"{path}: results table rewritten from {source}")
             else:
-                print(f"{path}: the results table differs from {runs_csv}:")
+                print(f"{path}: the results table differs from {source}:")
                 print(f"--- {path}\n{current}\n+++ computed\n{table}")
                 failed = 1
         if not found:
@@ -2440,13 +2506,20 @@ def main() -> None:
             "Check the results tables in FILEs (README.md between "
             f"{README_RESULTS_START} and {README_RESULTS_END}, docs/results.md "
             f"between {RESULTS_PAGE_START} and {RESULTS_PAGE_END}) against "
-            "--runs-csv and exit; with --write, rewrite them. Needs no results tree."
+            f"--runs-csv, and the one between {HARD_RESULTS_START} and "
+            f"{HARD_RESULTS_END} against --hard-runs-csv, and exit; with --write, "
+            "rewrite them. Needs no results tree."
         ),
     )
     parser.add_argument(
         "--runs-csv",
         default="bench/headline/runs.csv",
         help="Per-run CSV (--csv's format) for --check (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--hard-runs-csv",
+        default="bench/hard25/runs.csv",
+        help="Per-run CSV of the hard-25 run for --check (default: %(default)s)",
     )
     parser.add_argument(
         "--tuning",
@@ -2657,7 +2730,12 @@ def main() -> None:
     if args.check:
         sys.exit(
             check_readme_results(
-                args.check, args.runs_csv, args.tuning, args.seen, args.write
+                args.check,
+                args.runs_csv,
+                args.tuning,
+                args.seen,
+                args.write,
+                args.hard_runs_csv,
             )
         )
     if args.results_dir is None:

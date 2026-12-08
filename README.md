@@ -48,7 +48,17 @@ A heuristic's budget is its effort times `nnz << 10`, vanilla HiGHS's own Feasib
 
 ## Results
 
-The paired primal integral of the patched HiGHS over vanilla HiGHS on `mipfeas` (below 1: the heuristics ahead):
+The paired primal integral of the patched HiGHS over unpatched HiGHS v1.16.1 on the 25 hardest `mipfeas` instances (below 1: the heuristics ahead):
+
+<!-- results-hard:start -->
+| Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse | Feasible, patched / vanilla |
+|---|---|---|---|---|---|
+| Hard 25 | 25 | 0.472 | [0.257, 0.867] | 11 / 11 / 3 | 13 / 6 |
+<!-- results-hard:end -->
+
+Setup: the 25 `mipfeas` instances with vanilla HiGHS's largest primal integral in the full run below, 600 s, one seed, 16 threads on an AMD Ryzen 9 3950X (16 cores) with an NVIDIA GeForce RTX 5070 Ti; the code after release v0.1.12, CUDA build, at default options, against unpatched HiGHS v1.16.1 at default options. The list was picked for vanilla's poor showing, so it favours the heuristics. The CUDA build's defaults add the GPU race and two long-lived threads beside the 16.
+
+Over all of `mipfeas`, release v0.1.0 against unpatched HiGHS v1.15.1:
 
 <!-- results:start -->
 | Instances | n | Primal-integral ratio | 95% CI | Better / tied / worse |
@@ -59,7 +69,7 @@ The paired primal integral of the patched HiGHS over vanilla HiGHS on `mipfeas` 
 
 Setup: the 233 MIPLIB 2017 instances of `mipfeas`, 600 s, one seed, 16 workers on an AMD Ryzen 9 3950X (16 cores), release v0.1.0 on HiGHS v1.15.1 against unpatched HiGHS v1.15.1 at default options; held-out instances were not used for tuning ([Results](docs/results.md) also gives the 95 never seen before the final run).
 The heuristics reach a good solution sooner; at the time limit the patched solver is slightly ahead.
-From v0.1.10 on, releases run on HiGHS v1.16. [Results](docs/results.md) has the full table and how to reproduce it.
+[Results](docs/results.md) has the full tables and how to reproduce them.
 
 ## Usage
 

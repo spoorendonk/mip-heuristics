@@ -660,7 +660,8 @@ if(_bench_py)
     )
 
     # README's and docs/results.md's results tables, recomputed from the
-    # committed per-run CSV (bench/headline/runs.csv); --write regenerates.
+    # committed per-run CSVs (bench/headline/runs.csv, bench/hard25/runs.csv);
+    # --write regenerates.
     add_test(
         NAME results_tables
         COMMAND ${_bench_py} ${CMAKE_CURRENT_SOURCE_DIR}/bench/analyze_results.py
