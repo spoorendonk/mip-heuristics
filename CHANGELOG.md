@@ -3,6 +3,25 @@
 Notable changes to options and behaviour. Measurements live in the issues
 linked from each entry.
 
+## Unreleased
+
+### Added
+
+- **`mip_heuristic_long_lived_min_nnz`** (int, default `1000`; #467): no
+  long-lived slot (`mip_heuristic_long_lived_threads`) starts on a presolved
+  model with fewer nonzeros, tested again after each restart; `0` starts
+  them at any size. The GPU race does not read it. A CPU default run is
+  unchanged (it starts no slot). A `MIP_HEURISTICS_CUDA` default run where
+  CUDA finds a device no longer starts its two slots on such a model, and
+  its RINS/RENS sub-MIPs then run the presolve chain again.
+
+### Changed
+
+- **The sub-MIP chain skip** (#467, #337) now follows whether the parent
+  solve really started long-lived slots, which a sub-MIP inherits from it,
+  rather than whether the copied options ask for them: below the floor, or
+  when no slot starts, a sub-MIP runs its presolve chain.
+
 ## v0.1.13 (2026-12-08)
 
 On HiGHS v1.16.1. This entry also covers v0.1.12 (2026-11-29), a tag cut

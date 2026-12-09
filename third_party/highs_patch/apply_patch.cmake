@@ -361,7 +361,11 @@ file(READ "${LP_DATA_DIR}/HighsOptions.h" OPTIONS_CONTENT)
 #
 # Version 85 rewrites `mip_heuristic_fj_lp_persona`'s description: its
 # size floor holds at an fpr_lp share of 1.0, not the default share (#439).
-set(PATCH_VERSION "85")
+#
+# Version 86 adds `mip_heuristic_long_lived_min_nnz` (#467): an int record,
+# default 1000, and `HighsMipSolver::long_lived_slots_`, which
+# `solveSubMip` copies into each sub-MIP.
+set(PATCH_VERSION "86")
 string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version ${PATCH_VERSION}" _patch_version_found)
 if(_patch_version_found EQUAL -1)
     string(FIND "${OPTIONS_CONTENT}" "mip-heuristics patch version" _patch_marker_found)
@@ -725,7 +729,7 @@ set(_patch_options
     "mip_heuristic_ruin_patience:double:0.0:${kEffortMax}:Patience for the ruin-and-repair LNS presolve heuristic: improvement-free effort tolerated before it gives up, as a multiple of nnz<<10, the same unit as this heuristic's effort option, clamped to a quarter of it (0 disables the gate)"
     "mip_heuristic_recombine_patience:double:0.0:${kEffortMax}:Patience for the recombination presolve heuristic: improvement-free effort tolerated before it gives up, as a multiple of nnz<<10, the same unit as this heuristic's effort option, clamped to a quarter of it (0 disables the gate)"
     "mip_heuristic_presolve_only:bool:false:-:Exit the solve after the presolve heuristic chain, before the root LP, keeping the incumbent it found"
-    "mip_heuristic_skip_submip_chain:bool:false:-:Run no presolve heuristic in a RINS/RENS sub-MIP, which inherits every other option from its parent. The default false runs the chain there as in the top-level solve, except while long-lived slots run (mip_heuristic_long_lived on, mip_heuristic_long_lived_threads above 0 and a slot heuristic enabled), when a sub-MIP skips it too"
+    "mip_heuristic_skip_submip_chain:bool:false:-:Run no presolve heuristic in a RINS/RENS sub-MIP, which inherits every other option from its parent. The default false runs the chain there as in the top-level solve, except while the top-level solve runs long-lived slots (mip_heuristic_long_lived_threads), when a sub-MIP skips it too"
     "mip_heuristic_fj_restart:int:0:2:Point a rebuilt FeasibilityJump presolve worker restarts from. 0 the default (the pool's best). 1 best (the same for FJ). 2 hybrid (Local-MIP v2's hybrid restart, each column the best's value or a random one within its bounds, 50/50)"
     "mip_heuristic_local_mip_restart:int:0:2:Point a rebuilt LocalMIP presolve worker restarts from. 0 the default (a pool draw, perturbed). 1 best (the pool's best, unperturbed). 2 hybrid (Local-MIP v2's hybrid restart, each column the best's value or a random one within its bounds, 50/50)"
     "mip_heuristic_local_mip_restart_weights:bool:false:-:Start a rebuilt LocalMIP presolve worker's weights, with probability one half, at draws from {1, 2} instead of 1 (CP-SAT's restart weight draw)"
@@ -739,7 +743,8 @@ set(_patch_options
     "mip_heuristic_fj_gpu:bool:false/true:-:Race a GPU FeasibilityJump worker beside the whole solve in long-lived mode. Needs a MIP_HEURISTICS_CUDA build, mip_heuristic_long_lived on and mip_heuristic_presolve_only off. Any other run with it on runs FeasibilityJump on the CPU only, and warns unless true is the default. The default is true in a MIP_HEURISTICS_CUDA build where CUDA finds a device when the options are created, and false elsewhere"
     "mip_heuristic_early_fj_effort:double:0.0:${kEffortMax}:Effort budget multiplier for FeasibilityJump on the original model while presolve runs, per worker (one on a thread of its own, and with mip_heuristic_fj_personas, FeasibilityJump in the chain and at least 7 threads a second on lane 6), as a multiple of the original model's nnz<<10. It stops when presolve returns, and its best solution becomes the MIP start, kept in original space as the answer unless the solve finds better. The default 0 disables it"
     "mip_heuristic_long_lived:bool:false/true:-:Keep an owner for heuristics that run on threads of their own beside branch and bound for the main MIP's whole solve, whose solutions the solving thread installs at HiGHS's external-solution poll points and once more at the end. mip_heuristic_long_lived_threads sets how many such threads run. The default is true in a MIP_HEURISTICS_CUDA build where CUDA finds a device when the options are created, with mip_heuristic_fj_gpu's race beside it, and false elsewhere, which allocates nothing and starts no thread"
-    "mip_heuristic_long_lived_threads:int:0/2:kHighsIInf:Number of long-lived heuristic threads beside branch and bound, dealt round-robin to FeasibilityJump, LocalMIP, Scylla (not beside the whole-solve GPU race in a MIP_HEURISTICS_CUDA build), ruin-and-repair and recombine, those whose effort option is above zero, from the end of the presolve heuristics to the end of the solve, paused across each restart. Needs mip_heuristic_long_lived. The default is 2 in a MIP_HEURISTICS_CUDA build where CUDA finds a device when the options are created, and 0 elsewhere, which starts none")
+    "mip_heuristic_long_lived_threads:int:0/2:kHighsIInf:Number of long-lived heuristic threads beside branch and bound, dealt round-robin to FeasibilityJump, LocalMIP, Scylla (not beside the whole-solve GPU race in a MIP_HEURISTICS_CUDA build), ruin-and-repair and recombine, those whose effort option is above zero, from the end of the presolve heuristics to the end of the solve, paused across each restart. Needs mip_heuristic_long_lived. The default is 2 in a MIP_HEURISTICS_CUDA build where CUDA finds a device when the options are created, and 0 elsewhere, which starts none"
+    "mip_heuristic_long_lived_min_nnz:int:1000:kHighsIInf:Start no mip_heuristic_long_lived_threads thread on a presolved model with fewer nonzeros than this, tested again over each restart's model. On such a model branch and bound usually ends before a thread repays its start, and a thread that runs on competes with branch and bound for the cores. 0 starts them on any model. The race of mip_heuristic_fj_gpu does not read it")
 
 # The upstream record block all four record insertions anchor on, spelled
 # once: four copies of a four-line exact-match string is four chances for
@@ -4505,6 +4510,7 @@ endif()
 file(READ "${MIP_DIR}/HighsMipSolver.h" LL_H)
 file(READ "${MIP_DIR}/HighsMipSolver.cpp" LL_CPP)
 file(READ "${MIP_DIR}/HighsMipSolverData.cpp" LL_DATA)
+file(READ "${MIP_DIR}/HighsPrimalHeuristics.cpp" LL_PRIMAL)
 string(FIND "${LL_CPP}" "heuristics::LongLived" _ll_found)
 if(_ll_found EQUAL -1)
     string(REPLACE
@@ -4513,7 +4519,7 @@ if(_ll_found EQUAL -1)
       LL_H "${LL_H}")
     string(REPLACE
       "  std::unique_ptr<HighsMipSolverData> mipdata_;\n"
-      "  std::unique_ptr<HighsMipSolverData> mipdata_;\n  // mip-heuristics (#332): the long-lived owner while the main MIP's solve\n  // runs with mip_heuristic_long_lived, else null.\n  heuristics::LongLivedOwner* long_lived_ = nullptr;\n"
+      "  std::unique_ptr<HighsMipSolverData> mipdata_;\n  // mip-heuristics (#332): the long-lived owner while the main MIP's solve\n  // runs with mip_heuristic_long_lived, else null.\n  heuristics::LongLivedOwner* long_lived_ = nullptr;\n  // mip-heuristics (#467): whether the main MIP runs long-lived slots, set\n  // on its solving thread; a sub-MIP holds its parent's (solveSubMip).\n  bool long_lived_slots_ = false;\n"
       LL_H "${LL_H}")
     string(REPLACE
       "#include \"mode_dispatch.h\"\n"
@@ -4570,10 +4576,19 @@ if(_ll_found EQUAL -1)
       "  if (use_callback) {\n    setCallbackDataOut(original_space_objective_value);\n"
       "  if (use_callback) {\n    // mip-heuristics (#332): after the drain, which may have improved it.\n    setCallbackDataOut(mipsolver.long_lived_ != nullptr\n                           ? mipsolver.solution_objective_\n                           : original_space_objective_value);\n"
       LL_DATA "${LL_DATA}")
+    # A sub-MIP copies its parent's options but not whether the parent's
+    # slots run, which also depends on the size floor and on their start
+    # (#467); `run_presolve` skips a sub-MIP's chain on it (#337).
+    string(REPLACE
+      "  HighsMipSolver submipsolver(*mipsolver.callback_, submipoptions, submip,\n                              solution, true, mipsolver.submip_level + 1);\n"
+      "  HighsMipSolver submipsolver(*mipsolver.callback_, submipoptions, submip,\n                              solution, true, mipsolver.submip_level + 1);\n  submipsolver.long_lived_slots_ = mipsolver.long_lived_slots_;  // mip-heuristics (#467)\n"
+      LL_PRIMAL "${LL_PRIMAL}")
 
     foreach(_ll_check
             "LL_H|class LongLivedOwner;"
             "LL_H|heuristics::LongLivedOwner* long_lived_"
+            "LL_H|bool long_lived_slots_ = false;"
+            "LL_PRIMAL|submipsolver.long_lived_slots_ = mipsolver.long_lived_slots_;"
             "LL_CPP|#include \"long_lived.h\""
             "LL_CPP|heuristics::LongLived long_lived(*this)"
             "LL_CPP|heuristics::stop_long_lived(*this)"
@@ -4599,7 +4614,8 @@ if(_ll_found EQUAL -1)
     file(WRITE "${MIP_DIR}/HighsMipSolver.h" "${LL_H}")
     file(WRITE "${MIP_DIR}/HighsMipSolver.cpp" "${LL_CPP}")
     file(WRITE "${MIP_DIR}/HighsMipSolverData.cpp" "${LL_DATA}")
-    message(STATUS "Applied long-lived patch to HighsMipSolver.h/.cpp and HighsMipSolverData.cpp")
+    file(WRITE "${MIP_DIR}/HighsPrimalHeuristics.cpp" "${LL_PRIMAL}")
+    message(STATUS "Applied long-lived patch to HighsMipSolver.h/.cpp, HighsMipSolverData.cpp and HighsPrimalHeuristics.cpp")
 else()
     message(STATUS "Long-lived patch already applied, skipping")
 endif()

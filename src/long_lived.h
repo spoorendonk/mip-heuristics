@@ -45,11 +45,15 @@ void drain_long_lived(HighsMipSolver& mipsolver);
 
 // Start the long-lived slots `mip_heuristic_long_lived_threads` asks for
 // (#356), once the presolve chain has returned and before the root node.
-// Nothing without an owner, with 0 threads, while the owner is paused, when
+// Nothing without an owner, with 0 threads, on a presolved model below
+// `mip_heuristic_long_lived_min_nnz` (#467), while the owner is paused, when
 // the slots already run (after a restart's resume), or past the deadline.
+// Sets `HighsMipSolver::long_lived_slots_` once a slot starts; each sub-MIP
+// copies it and skips its chain while it holds (#337).
 void start_long_lived(HighsMipSolver& mipsolver);
 
-// Pause the owner (every thread joined), drain what its slots queued while
+// Pause the owner (every thread joined, `long_lived_slots_` cleared), drain
+// what its slots queued while
 // it is still in this space, then book their effort with
 // `stopped_by=restart` and postsolve the pool for `resume_long_lived`
 // (#362).  The first line of `performRestart`, before it overwrites
@@ -64,7 +68,8 @@ void restart_long_lived(HighsMipSolver& mipsolver);
 // for all four of its call sites.
 void resume_long_lived(HighsMipSolver& mipsolver);
 
-// Stop the owner (every thread joined), drain once more, so a solution
+// Stop the owner (every thread joined, `long_lived_slots_` cleared), drain
+// once more, so a solution
 // pushed after the last poll point is still installed, then book its
 // slots' effort with `stopped_by=end` (or `deadline`).  The first line of
 // `cleanupSolve`, which every exit of `run` goes through after setup.

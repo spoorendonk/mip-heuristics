@@ -424,6 +424,7 @@ TEST_CASE("cuPDLP-C: Scylla's GPU PDLP and the race's graph capture never overla
             require_option(h, "log_dev_level", 3);
             require_option(h, "mip_heuristic_long_lived", true);
             require_option(h, "mip_heuristic_long_lived_threads", 2);
+            slots_at_any_size(h);
             require_option(h, "mip_heuristic_fj_gpu", true);
             require_option(h, "mip_heuristic_fpr_effort", 0.0);
             enable_scylla(h);

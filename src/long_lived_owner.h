@@ -69,8 +69,9 @@ struct LongLivedSlotSpec {
 // for its seed.  Each gets one chain worker's attempt cap and patience at one
 // worker, and no other ceiling; `start_slots` raises a pump's to what its
 // PDLP needs to reach a rounding.  Empty when `mip_heuristic_long_lived` is
-// off, the thread count is 0 or none of the five runs.  Defined beside the
-// chain table (mode_dispatch.cpp).
+// off, the thread count is 0, `nnz` is below
+// `mip_heuristic_long_lived_min_nnz` (#467) or none of the five runs.
+// Defined beside the chain table (mode_dispatch.cpp).
 [[nodiscard]] std::vector<LongLivedSlotSpec> long_lived_slot_specs(const HighsOptions& options,
                                                                    size_t nnz);
 

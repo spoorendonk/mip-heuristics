@@ -664,8 +664,11 @@ void start_long_lived(HighsMipSolver& mipsolver) {
         long_lived_slot_specs(options, mipsolver.mipdata_->ARindex_.size());
     const size_t started = owner->start_slots(specs);
     if (started == 0) {
+        // Also a restart's `goto restart` with the slots resumed already:
+        // the flag stays as their start set it.
         return;
     }
+    mipsolver.long_lived_slots_ = true;
     // Once per solve: a resume after a restart starts the same slots again.
     const int threads = highs::parallel::num_threads();
     const unsigned hardware = owner->hardware_threads();
@@ -689,6 +692,7 @@ void restart_long_lived(HighsMipSolver& mipsolver) {
         return;
     }
     owner->stop();
+    mipsolver.long_lived_slots_ = false;
     // Before `numRestarts` moves and the model is replaced: what the slots
     // queued since the last poll point is still in this space, and the
     // first drain after the restart would drop it as an older epoch's.
@@ -715,6 +719,7 @@ void stop_long_lived(HighsMipSolver& mipsolver) {
         return;
     }
     owner->stop();
+    mipsolver.long_lived_slots_ = false;
     owner->drain();
     owner->charge_slots(SlotStop::kEnd);
     owner->log_pool();

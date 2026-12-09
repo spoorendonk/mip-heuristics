@@ -1,7 +1,7 @@
 # Method
 
 The heuristics run inside HiGHS's MIP solve, after presolve and before the root LP, as a fixed chain: FeasibilityJump → FPR → LocalMIP → Scylla → ruin-and-repair → recombination.
-Each entry runs on parallel workers (HiGHS's `threads`) that share one solution pool and hand every improving point to HiGHS; the chain runs again after a restart that re-enters the pre-root heuristics, and inside a RENS/RINS sub-MIP unless `mip_heuristic_skip_submip_chain` or long-lived threads are on. The pool holds 10 points and refuses a twin of an entry's integer columns unless it is better; when full, it admits a dominated point within 10% of the best that is far from every entry.
+Each entry runs on parallel workers (HiGHS's `threads`) that share one solution pool and hand every improving point to HiGHS; the chain runs again after a restart that re-enters the pre-root heuristics, and inside a RENS/RINS sub-MIP unless `mip_heuristic_skip_submip_chain` is on or long-lived threads run. The pool holds 10 points and refuses a twin of an entry's integer columns unless it is better; when full, it admits a dominated point within 10% of the best that is far from every entry.
 The algorithms show each heuristic's core and leave out guards, tolerances and caps, which are in the source.
 
 ## Budget
@@ -309,7 +309,7 @@ $$
 
 ### Long-lived threads beside branch and bound
 
-- `mip_heuristic_long_lived_threads` threads, on top of `threads`, from the end of the chain to the end of the solve, dealt round-robin over the enabled FJ, LocalMIP, Scylla, ruin and recombination entries.
+- `mip_heuristic_long_lived_threads` threads, on top of `threads`, from the end of the chain to the end of the solve, dealt round-robin over the enabled FJ, LocalMIP, Scylla, ruin and recombination entries; none on a presolved model below `mip_heuristic_long_lived_min_nnz` nonzeros (1000), where B&B usually finishes before a thread repays its start.
 - Each runs one worker that restarts from one pool spanning the solve, which also takes B&B's incumbents; HiGHS installs their points at its external-solution poll points. While they run, RENS/RINS sub-MIPs skip their chain.
 - Over a solve: the slots start after the chain; at a restart they are joined, their points installed and the pool carried into the new presolved model, and they start again after its setup; at the end they are joined before postsolve. Only the solving thread installs points; a slot reads the presolved model in place, which nothing writes until a restart has joined the slots. The GPU race (below) pauses across restarts the same way.
 - On by default in a CUDA build that finds a device, with two slots (one FJ, one LocalMIP) and the GPU race beside them: there the primal integral was below the default's, and solves were no slower.

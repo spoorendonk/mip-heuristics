@@ -714,6 +714,7 @@ void slots_on(Highs& h, int threads) {
     require_option(h, "log_dev_level", 3);
     require_option(h, "mip_heuristic_long_lived", true);
     require_option(h, "mip_heuristic_long_lived_threads", threads);
+    slots_at_any_size(h);
     // CPU slots only; `gpu_on` adds the race.
     require_option(h, "mip_heuristic_fj_gpu", false);
 }
@@ -731,6 +732,7 @@ TEST_CASE("long-lived slots: an FJ slot takes the lane table and exchange option
         // No slot without the mode (#337).
         require_option(h, "mip_heuristic_long_lived", true);
         require_option(h, "mip_heuristic_long_lived_threads", 3);
+        slots_at_any_size(h);
         require_option(h, "mip_heuristic_fj_personas", on);
         require_option(h, "mip_heuristic_fj_exchange", on);
         const auto specs = heuristics::long_lived_slot_specs(h.getOptions(), 100);
@@ -748,18 +750,75 @@ TEST_CASE("long-lived slots: they start only when both options ask for them", "[
     struct Case {
         bool on;
         int threads;
+        int min_nnz;
         size_t slots;
     };
-    for (const Case c :
-         {Case{.on = true, .threads = 0, .slots = 0}, Case{.on = false, .threads = 4, .slots = 0},
-          Case{.on = true, .threads = 4, .slots = 4}}) {
+    // flugpl's presolved model is far below the last case's floor (#467).
+    for (const Case c : {Case{.on = true, .threads = 0, .min_nnz = 0, .slots = 0},
+                         Case{.on = false, .threads = 4, .min_nnz = 0, .slots = 0},
+                         Case{.on = true, .threads = 4, .min_nnz = 0, .slots = 4},
+                         Case{.on = true, .threads = 4, .min_nnz = 1000, .slots = 0}}) {
+        INFO("on = " << c.on << ", K = " << c.threads << ", min_nnz = " << c.min_nnz);
         const auto lines = solve_capturing_log("flugpl.mps", [&](Highs& h) {
             slots_on(h, c.threads);
             require_option(h, "mip_heuristic_long_lived", c.on);
+            require_option(h, "mip_heuristic_long_lived_min_nnz", c.min_nnz);
         });
         // The trace is on, so a missing slot line is not a missing trace.
         REQUIRE(log_contains(lines, "[Heur] name=fj phase=presolve "));
         REQUIRE(slot_lines(lines).size() == c.slots);
+    }
+}
+
+// #467: no slot on a presolved model below `mip_heuristic_long_lived_min_nnz`
+// nonzeros, the floor inclusive, and 0 is no floor.
+TEST_CASE("long-lived slots: none below the size floor", "[long-lived]") {
+    Highs h;
+    h.setOptionValue("output_flag", false);
+    select_heuristics(h, "fj");
+    require_option(h, "mip_heuristic_long_lived", true);
+    require_option(h, "mip_heuristic_long_lived_threads", 2);
+    HighsInt floor = 0;
+    REQUIRE(h.getOptionValue("mip_heuristic_long_lived_min_nnz", floor) == HighsStatus::kOk);
+    REQUIRE(floor == 1000);
+    const auto slots = [&](size_t nnz) {
+        return heuristics::long_lived_slot_specs(h.getOptions(), nnz).size();
+    };
+    CHECK(slots(999) == 0);
+    CHECK(slots(1000) == 2);
+    slots_at_any_size(h);
+    CHECK(slots(0) == 2);
+}
+
+// #467: what a sub-MIP's chain skip reads (`run_presolve`, copied by
+// `solveSubMip`) is whether slots started, not whether the options ask for
+// them: none on a model below the floor, and none once the solve stops.
+TEST_CASE("long-lived slots: the solve's flag says whether they started", "[long-lived][submip]") {
+    // `build_bare_mipsolver`'s precondition; a no-op once started.
+    highs::parallel::initialize_scheduler(1);
+    for (const bool floored : {false, true}) {
+        CAPTURE(floored);
+        Highs h;
+        h.setOptionValue("output_flag", false);
+        slots_on(h, 2);
+        if (floored) {
+            // flugpl has fewer nonzeros than this.
+            require_option(h, "mip_heuristic_long_lived_min_nnz", 1000);
+        }
+        HighsCallback cb(&h);
+        auto mipsolver = build_bare_mipsolver(h, cb);
+        {
+            const heuristics::LongLived long_lived(*mipsolver);
+            REQUIRE_FALSE(mipsolver->long_lived_slots_);
+            heuristics::start_long_lived(*mipsolver);
+            CHECK(mipsolver->long_lived_slots_ == !floored);
+            // A second start, as a root restart's `goto restart` makes,
+            // starts nothing and leaves the flag alone.
+            heuristics::start_long_lived(*mipsolver);
+            CHECK(mipsolver->long_lived_slots_ == !floored);
+            heuristics::stop_long_lived(*mipsolver);
+            CHECK_FALSE(mipsolver->long_lived_slots_);
+        }
     }
 }
 
@@ -775,6 +834,7 @@ TEST_CASE("long-lived slots: dealt round-robin in chain order, FJ first", "[long
         require_option(h, "mip_heuristic_recombine_effort", 1.0);
         require_option(h, "mip_heuristic_long_lived", true);
         require_option(h, "mip_heuristic_fj_gpu", gpu);
+        slots_at_any_size(h);
         std::vector<std::string> order = {"fj", "local_mip", "scylla", "ruin", "recombine"};
         if (heuristics::long_lived_gpu_requested(h.getOptions())) {
             order.erase(order.begin() + 2);
@@ -811,6 +871,7 @@ TEST_CASE("long-lived pump: a capped solve leaves the attempt room to round", "[
             require_option(h, "mip_heuristic_scylla_patience", patience);
             require_option(h, "mip_heuristic_long_lived", true);
             require_option(h, "mip_heuristic_long_lived_threads", 1);
+            slots_at_any_size(h);
             const auto specs = heuristics::long_lived_slot_specs(h.getOptions(), kNnz);
             REQUIRE(specs.size() == 1);
             const HeuristicBudget& spec = specs.front().budget;
@@ -1320,6 +1381,7 @@ TEST_CASE("long-lived pool: resume queues a member only when the new space made 
         require_option(bare.highs, "mip_heuristic_long_lived", true);
         require_option(bare.highs, "mip_heuristic_long_lived_threads", c.threads);
         require_option(bare.highs, "mip_heuristic_fj_gpu", false);
+        slots_at_any_size(bare.highs);
         // `upper_bound` excludes the offset that pool objectives include, so
         // without the conversion this makes the bound look far better.  The
         // two models' offsets agree, as an incumbent's objective needs.
@@ -1443,6 +1505,7 @@ TEST_CASE("long-lived pool: a carried member made the incumbent's twin keeps its
     HighsMipSolver& mipsolver = *bare.mipsolver;
     require_option(bare.highs, "mip_heuristic_long_lived", true);
     require_option(bare.highs, "mip_heuristic_long_lived_threads", 1);
+    slots_at_any_size(bare.highs);
     const size_t column = used_column(*mipsolver.model_, optimum.x);
     const std::vector<double> refused = without_column(optimum.x, column);
     LongLivedSink fj(mipsolver, *bare.owner, kSolutionSourceFJ);
@@ -1670,6 +1733,7 @@ TEST_CASE("long-lived pump: a setup that fails leaves no view behind", "[long-li
     select_heuristics(bare.highs, "scylla");
     enable_scylla(bare.highs, 0.05);
     require_option(bare.highs, "mip_heuristic_long_lived_threads", 1);
+    slots_at_any_size(bare.highs);
     const auto specs = heuristics::long_lived_slot_specs(bare.highs.getOptions(),
                                                          bare.mipsolver->mipdata_->ARindex_.size());
     REQUIRE(specs.size() == 1);
@@ -1760,7 +1824,8 @@ void gpu_on(Highs& h, int threads) {
 }  // namespace
 
 // With a device the defaults are the arm (#457), and a solve that sets none
-// of the three races the GPU beside an FJ and a LocalMIP slot.
+// of the three races the GPU beside an FJ and a LocalMIP slot (lseu is below
+// the slots' size floor, so the floor is at 0).
 TEST_CASE("long-lived gpu: the defaults are the GPU arm where CUDA finds a device",
           "[gpu][long-lived][options]") {
     REQUIRE(heuristics::long_lived_gpu_default());
@@ -1769,8 +1834,10 @@ TEST_CASE("long-lived gpu: the defaults are the GPU arm where CUDA finds a devic
     REQUIRE(long_lived_options(h) == kGpuArm);
     REQUIRE(heuristics::long_lived_gpu_requested(h.getOptions()));
 
-    const OwnerSolve solve =
-        solve_with_owner("lseu.mps", [](Highs& h) { require_option(h, "log_dev_level", 3); });
+    const OwnerSolve solve = solve_with_owner("lseu.mps", [](Highs& h) {
+        require_option(h, "log_dev_level", 3);
+        slots_at_any_size(h);
+    });
     REQUIRE(solve.status == HighsModelStatus::kOptimal);
     const auto gpu = gpu_lines(solve.lines);
     REQUIRE_FALSE(gpu.empty());
@@ -2036,6 +2103,7 @@ TEST_CASE("long-lived gpu: the race leaves the pump slot out of the deal", "[gpu
         require_option(h, "mip_heuristic_long_lived", true);
         require_option(h, "mip_heuristic_long_lived_threads", 6);
         require_option(h, "mip_heuristic_fj_gpu", true);
+        slots_at_any_size(h);
         require_option(h, c.option, c.value);
         CHECK(heuristics::long_lived_pump_withheld(h.getOptions()) == c.withheld);
         const auto specs = heuristics::long_lived_slot_specs(h.getOptions(), 100);

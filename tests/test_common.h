@@ -52,6 +52,13 @@ inline void cpu_long_lived_defaults(Highs& h) {
     require_option(h, "mip_heuristic_fj_gpu", false);
 }
 
+// Long-lived slots on a model of any size, for a case that wants them: the
+// instances here are below `mip_heuristic_long_lived_min_nnz`'s default
+// (#467).
+inline void slots_at_any_size(Highs& h) {
+    require_option(h, "mip_heuristic_long_lived_min_nnz", 0);
+}
+
 // The value an optional holds, failing the case when it holds none.  An
 // explicit throw rather than `REQUIRE(opt.has_value())`: clang-tidy's
 // unchecked-optional-access does not see a Catch2 assertion as a guard.

@@ -275,6 +275,7 @@ std::ptrdiff_t cpu_only_warnings(const char* heuristics, bool long_lived,
             require_option(h, "mip_heuristic_fj_gpu", true);
             require_option(h, "mip_heuristic_long_lived", long_lived);
             require_option(h, "mip_heuristic_long_lived_threads", long_lived_threads);
+            slots_at_any_size(h);
             require_option(h, "mip_heuristic_presolve_only", presolve_only);
         },
         [](Highs&) {}, presolve_only ? HighsStatus::kWarning : HighsStatus::kOk);
@@ -332,7 +333,6 @@ TEST_CASE("Options: skip_submip_chain skips the chain in a sub-MIP only", "[opti
         Highs highs;
         highs.setOptionValue("output_flag", false);
         require_option(highs, "mip_heuristic_skip_submip_chain", skip);
-        // Slots would skip the sub-MIP's chain too.
         cpu_long_lived_defaults(highs);
         HighsCallback cb(&highs);
         auto mipsolver = build_bare_mipsolver(highs, cb);
@@ -352,40 +352,31 @@ TEST_CASE("Options: skip_submip_chain skips the chain in a sub-MIP only", "[opti
 }
 
 // #337: a sub-MIP runs no chain while its parent runs long-lived slots, and
-// only then: the mode on, a thread asked for, and a heuristic a slot can run.
-// FPR alone has no run-until-stopped entry point, so it starts no slot and
-// the sub-MIP's chain is all that runs it.  `mip_heuristic_fj_gpu` is on
-// throughout: the race is the owner's, so it changes no chain.
+// only then.  It reads `long_lived_slots_`, which `solveSubMip` copies from
+// its parent, not the options it copies (#467): slots asked for on a model
+// below the size floor, or whose start failed, run none, so the sub-MIP's
+// chain runs.  The main MIP's own flag skips nothing.
 TEST_CASE("Options: long-lived slots skip the chain in a sub-MIP only", "[options][submip]") {
     highs::parallel::initialize_scheduler();
     struct Case {
         bool submip;
-        bool on;
-        int threads;
-        const char* only;
+        bool slots;
         bool charged;
     };
-    for (const Case c : {
-             Case{.submip = true, .on = true, .threads = 1, .only = nullptr, .charged = false},
-             Case{.submip = true, .on = true, .threads = 0, .only = nullptr, .charged = true},
-             Case{.submip = true, .on = false, .threads = 1, .only = nullptr, .charged = true},
-             Case{.submip = true, .on = true, .threads = 1, .only = "fpr", .charged = true},
-             Case{.submip = true, .on = true, .threads = 1, .only = "scylla", .charged = false},
-             Case{.submip = false, .on = true, .threads = 1, .only = nullptr, .charged = true},
-         }) {
-        CAPTURE(c.submip, c.on, c.threads, c.only != nullptr ? c.only : "");
+    for (const Case c : {Case{.submip = true, .slots = true, .charged = false},
+                         Case{.submip = true, .slots = false, .charged = true},
+                         Case{.submip = false, .slots = true, .charged = true}}) {
+        CAPTURE(c.submip, c.slots);
         Highs highs;
         highs.setOptionValue("output_flag", false);
-        require_option(highs, "mip_heuristic_long_lived", c.on);
-        require_option(highs, "mip_heuristic_long_lived_threads", c.threads);
-        require_option(highs, "mip_heuristic_fj_gpu", true);
-        if (c.only != nullptr) {
-            select_heuristics(highs, c.only);
-            enable_scylla(highs, std::string(c.only) == "scylla" ? 0.05 : 0.0);
-        }
+        // Slots asked for throughout: the options decide nothing here.
+        require_option(highs, "mip_heuristic_long_lived", true);
+        require_option(highs, "mip_heuristic_long_lived_threads", 2);
+        require_option(highs, "mip_heuristic_fj_gpu", false);
         HighsCallback cb(&highs);
         auto mipsolver = build_bare_mipsolver(highs, cb);
         mipsolver->submip = c.submip;
+        mipsolver->long_lived_slots_ = c.slots;
         const size_t before = mipsolver->mipdata_->heuristic_effort_used;
         REQUIRE_FALSE(heuristics::run_presolve(*mipsolver));
         CHECK((mipsolver->mipdata_->heuristic_effort_used > before) == c.charged);
