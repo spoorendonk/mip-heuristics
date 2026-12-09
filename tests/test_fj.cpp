@@ -100,13 +100,26 @@ TEST_CASE("FJ personas and exchange: on by default, no detection pass with both 
 // ── FJ native equality rows (#462): behind `mip_heuristic_fj_native_equal`, default on ──
 
 TEST_CASE("FJ native equal: the option reaches the chain's workers", "[heuristic][fj]") {
-    // The most constraints any worker's model had.  Presolve off: egout's
-    // 43 equality rows reach FJ as they are, so the option drops some.
+    // Every model a run's workers built, by whether it kept equality rows
+    // whole, and the fewest constraints any had.  Presolve off: egout's 43
+    // equality rows reach FJ as they are, so the option drops some from every
+    // slot that searches the model itself.  Not the most: a substituting
+    // lane's reduced model (`lane_substitutes`) keeps each eliminated
+    // equality as a ranged row, two constraints, and whether that lane builds
+    // one, and how many pivots its capped reduction gets, is timing.
     std::mutex mtx;
-    size_t most = 0;
+    size_t fewest = 0;
+    size_t native_models = 0;
+    size_t split_models = 0;
     FjWorker::set_weights_observer_for_test([&](const FjAppliedWeightsForTest& a) {
         std::scoped_lock lock(mtx);
-        most = std::max(most, a.constraint_side.size());
+        const size_t n = a.constraint_side.size();
+        fewest = (native_models + split_models == 0) ? n : std::min(fewest, n);
+        if (a.native_equal) {
+            ++native_models;
+        } else {
+            ++split_models;
+        }
     });
     // Cleared on a throw too, so no later case calls into this frame.
     struct Unhook {
@@ -119,7 +132,12 @@ TEST_CASE("FJ native equal: the option reaches the chain's workers", "[heuristic
     std::vector<size_t> constraints;
     for (const std::optional<bool> native :
          {std::optional(false), std::optional(true), std::optional<bool>()}) {
-        most = 0;
+        {
+            std::scoped_lock lock(mtx);
+            fewest = 0;
+            native_models = 0;
+            split_models = 0;
+        }
         double objective = 0.0;
         solve_capturing_log(
             "egout.mps",
@@ -132,7 +150,11 @@ TEST_CASE("FJ native equal: the option reaches the chain's workers", "[heuristic
             },
             [&](Highs& h) { h.getInfoValue("objective_function_value", objective); });
         CHECK(objective == Catch::Approx(568.1007).epsilon(1e-6));
-        constraints.push_back(most);
+        const std::scoped_lock lock(mtx);
+        // Every worker of the run had the option's value.
+        CHECK((native.value_or(true) ? split_models : native_models) == 0);
+        CHECK(native_models + split_models > 0);
+        constraints.push_back(fewest);
     }
     REQUIRE(constraints[0] > 0);
     CHECK(constraints[1] < constraints[0]);
