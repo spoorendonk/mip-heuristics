@@ -1,3 +1,4 @@
+#include "fj_substitution.h"
 #include "fj_worker.h"
 #include "Highs.h"
 #include "test_common.h"
@@ -101,25 +102,27 @@ TEST_CASE("FJ personas and exchange: on by default, no detection pass with both 
 
 TEST_CASE("FJ native equal: the option reaches the chain's workers", "[heuristic][fj]") {
     // Every model a run's workers built, by whether it kept equality rows
-    // whole, and the fewest constraints any had.  Presolve off: egout's 43
-    // equality rows reach FJ as they are, so the option drops some from every
-    // slot that searches the model itself.  Not the most: a substituting
-    // lane's reduced model (`lane_substitutes`) keeps each eliminated
-    // equality as a ranged row, two constraints, and whether that lane builds
-    // one, and how many pivots its capped reduction gets, is timing.
+    // whole, and the fewest and most constraints of those a slot that
+    // searches the model itself built.  Presolve off: egout's 43 equality
+    // rows reach FJ as they are, so the option drops some.  A substituting
+    // slot (`lane_substitutes`) is left out of the count: its reduced model
+    // keeps an eliminated equality as a ranged row, two constraints, and can
+    // empty a row, which FJ adds none for, and whether that slot reduces at
+    // all, and how far its capped reduction gets, is timing.
     std::mutex mtx;
     size_t fewest = 0;
+    size_t most = 0;
     size_t native_models = 0;
     size_t split_models = 0;
     FjWorker::set_weights_observer_for_test([&](const FjAppliedWeightsForTest& a) {
         std::scoped_lock lock(mtx);
-        const size_t n = a.constraint_side.size();
-        fewest = (native_models + split_models == 0) ? n : std::min(fewest, n);
-        if (a.native_equal) {
-            ++native_models;
-        } else {
-            ++split_models;
+        ++(a.native_equal ? native_models : split_models);
+        if (a.slot >= 0 && lane_substitutes(static_cast<size_t>(a.slot))) {
+            return;
         }
+        const size_t n = a.constraint_side.size();
+        fewest = most == 0 ? n : std::min(fewest, n);
+        most = std::max(most, n);
     });
     // Cleared on a throw too, so no later case calls into this frame.
     struct Unhook {
@@ -135,6 +138,7 @@ TEST_CASE("FJ native equal: the option reaches the chain's workers", "[heuristic
         {
             std::scoped_lock lock(mtx);
             fewest = 0;
+            most = 0;
             native_models = 0;
             split_models = 0;
         }
@@ -153,8 +157,11 @@ TEST_CASE("FJ native equal: the option reaches the chain's workers", "[heuristic
         const std::scoped_lock lock(mtx);
         // Every worker of the run had the option's value.
         CHECK((native.value_or(true) ? split_models : native_models) == 0);
-        CHECK(native_models + split_models > 0);
-        constraints.push_back(fewest);
+        // At least one slot searched the model itself, and all of them built
+        // the same model.
+        CHECK(most > 0);
+        CHECK(fewest == most);
+        constraints.push_back(most);
     }
     REQUIRE(constraints[0] > 0);
     CHECK(constraints[1] < constraints[0]);

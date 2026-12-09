@@ -27,12 +27,13 @@ constexpr size_t kFjCallbackEffort = 500000;
 // What `FjWorker` handed FJ's solver as its starting weights, read back from
 // the solver right after (#376): per FJ constraint, the cutoff row left out,
 // its model row and side as `2 * row + side` (0 the lower side or a whole
-// equality row, 1 the upper) and its weight, the objective weight, and
-// whether the worker kept exact equality rows whole (`fj_native_equal`).  For
-// the tests.
+// equality row, 1 the upper) and its weight, the objective weight, whether
+// the worker kept exact equality rows whole (`fj_native_equal`), and its
+// slot (`WorkerTrace::worker`).  For the tests.
 struct FjAppliedWeightsForTest {
     std::span<const std::int32_t> constraint_side;
     bool native_equal = false;
+    int slot = -1;
     std::vector<double> weights;
     double objective_weight = 0.0;
 };

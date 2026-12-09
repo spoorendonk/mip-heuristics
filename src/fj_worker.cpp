@@ -260,6 +260,7 @@ void FjWorker::apply_weights(bool reset_weights) {
     if (g_weights_observer) {
         FjAppliedWeightsForTest applied{.constraint_side = constraint_side_,
                                         .native_equal = exec_.fj_native_equal,
+                                        .slot = trace_.worker,
                                         .weights = std::vector<double>(constraint_side_.size()),
                                         .objective_weight = impl_->solver.currentObjectiveWeight()};
         for (size_t k = 0; k < constraint_side_.size(); ++k) {
