@@ -31,12 +31,15 @@ from analyze_results import (
     heuristic_attribution,
     latex_ablation_table,
     load_results,
+    opt_found,
+    opt_proven,
     parse_solu_file,
     read_instance_list,
     source_label,
 )
 from parse_highs_log import (
     KILLED_STATUS,
+    TIME_LIMIT_STATUS,
     Incumbent,
     SolveResult,
     parse_log,
@@ -981,8 +984,9 @@ def test_primal_at_reads_a_finished_run_off_its_report():
 
 
 def test_primal_at_keeps_the_report_of_a_run_killed_after_it():
-    # A report followed by a kill marker: HiGHS's own word stands, even
-    # against an incumbent the cutoff would read differently.
+    # A report followed by a kill marker: HiGHS's own word stands at a limit
+    # it returned by.  Read at a limit it returned past (#468), it is late and
+    # read off its incumbents: the one at 40 s is past a 10 s limit.
     r = parse_log(
         _feasible_log(objective=60.0, found_at=40.0, solve_time=100.0)
         + "TIMEOUT: process killed after 120s\n"
@@ -990,7 +994,7 @@ def test_primal_at_keeps_the_report_of_a_run_killed_after_it():
     assert r.killed
     assert r.status != KILLED_STATUS
     assert r.primal_at(100.0) == 60.0
-    assert r.primal_at(10.0) == 60.0  # the incumbent at 40 s is past this cutoff
+    assert r.primal_at(10.0) == float("inf")
 
 
 def test_count_wins_credits_a_killed_run_by_its_incumbents():
@@ -1428,6 +1432,132 @@ def test_csv_writes_one_row_per_run(tmp_path: Path):
     assert float(rows["d"]["reference"]) == 40.0
     assert float(rows["a"]["primal_integral"]) == pytest.approx(0.1)  # 2 for 5 of 100 s
     assert rows["e"]["feasible"] == "1"
+
+
+# --- runs that returned past the limit (#468) -------------------------------
+
+
+def _late_log() -> str:
+    """A run at a 100 s limit that returned at 140 s, Optimal on 60.
+
+    80 at 50 s, 70 at 100.5 s (inside the grace), 60 at 130 s (after it); its
+    report closes the gap and gives a P-D integral it had only on return.
+    """
+    return _report_log(
+        incumbents=[(50.0, 80.0), (100.5, 70.0), (130.0, 60.0)],
+        status="Optimal",
+        primal=60.0,
+        timing=140.0,
+    ) + (
+        "      Dual bound        60\n"
+        "      Gap               0% (tolerance: 0.01%)\n"
+        "      P-D integral      12.5\n"
+    )
+
+
+def test_at_limit_cuts_a_late_run_to_its_state_at_the_limit():
+    r = parse_log(_late_log())
+    assert (r.status, r.primal_bound, r.gap) == ("Optimal", 60.0, 0.0)
+    assert r.returned_late(100.0)
+    cut = r.at_limit(100.0)
+    assert [inc.objective for inc in cut.incumbents] == [80.0, 70.0]
+    assert cut.primal_bound == 70.0
+    assert cut.status == TIME_LIMIT_STATUS
+    assert cut.dual_bound == -math.inf
+    assert cut.gap == math.inf and cut.pd_integral == math.inf
+    assert cut.solve_time == 140.0  # as logged
+    # The parsed run itself is left as logged.
+    assert r.primal_bound == 60.0 and len(r.incumbents) == 3
+    # Scored at the limit: not proven, not found against z* = 60.
+    assert not opt_proven(cut, 100.0)
+    assert not opt_found(cut, 100.0, 60.0)
+    assert r.primal_at(100.0) == cut.primal_at(100.0) == 70.0
+
+
+def test_at_limit_keeps_a_run_that_returned_by_the_limit_and_its_grace():
+    for timing in (40.0, 100.0, 101.0):
+        r = parse_log(
+            _report_log(
+                incumbents=[(5.0, 10.0)], status="Optimal", primal=10.0, timing=timing
+            )
+        )
+        assert not r.returned_late(100.0)
+        assert r.at_limit(100.0) is r
+    # Killed without a report: the parser's solve time is 0, never late.
+    killed = _killed([(150.0, 5.0)])
+    assert killed.at_limit(100.0) is killed
+
+
+def test_count_wins_reads_a_late_run_at_the_limit():
+    # At the limit the late run holds 70 against 65; it won only after.
+    late = parse_log(_late_log())
+    finished = SolveResult(primal_bound=65.0, solve_time=100.0)
+    agg = {"late": {"i": late}, "finished": {"i": finished}}
+    configs = ["late", "finished"]
+    assert count_wins(agg, configs, ["i"], time_limit=100.0) == {
+        "late": 0,
+        "finished": 1,
+    }
+    # Read at a limit past its return, it is its report.
+    assert count_wins(agg, configs, ["i"], time_limit=150.0) == {
+        "late": 1,
+        "finished": 0,
+    }
+
+
+def test_cli_reads_a_late_run_at_the_limit_in_every_output(tmp_path: Path):
+    _write_seeded_tree(
+        tmp_path,
+        {
+            "late": {0: {"i": _late_log()}},
+            "finished": {
+                0: {
+                    "i": _report_log(
+                        incumbents=[(20.0, 65.0)],
+                        status="Time limit reached",
+                        primal=65.0,
+                        timing=100.0,
+                    )
+                }
+            },
+        },
+    )
+    z = _write_z(tmp_path, {"i": 60.0})
+    out = tmp_path / "runs.csv"
+    res = _run_cli(
+        tmp_path,
+        "--configs",
+        "late",
+        "finished",
+        "--time-limit",
+        "100",
+        "--mipfeas-z",
+        str(z),
+        "--baseline",
+        "--csv",
+        str(out),
+    )
+    assert res.returncode == 0, res.stderr
+    lines = res.stdout.splitlines()
+    late_block = res.stdout.split("## Late returns (1)", 1)[1]
+    assert "late" in late_block and "140.0s" in late_block
+    win = next(ln for ln in lines if ln.startswith("#Win (best obj)"))
+    assert win.split()[-2:] == ["0", "1"], win
+    # Per-instance row: the status at the limit, and no P-D integral.
+    row = next(ln for ln in lines if ln.startswith("i "))
+    assert "Optimal" not in row and row.count("Time limit reached") == 2, row
+    assert "12.5" not in row
+    pd = next(ln for ln in lines if ln.startswith("SGM P-D Integral"))
+    assert "12.5" not in pd
+    block = res.stdout.split("## mipfeas Headline Metrics", 1)[1]
+    headline = next(ln.split() for ln in block.splitlines() if ln.startswith("late "))
+    assert headline[3:5] == ["0", "0"]  # #OptFound, #OptProven
+    with open(out, newline="") as f:
+        rows = {r["config"]: r for r in csv.DictReader(f)}
+    assert rows["late"]["status"] == TIME_LIMIT_STATUS
+    assert float(rows["late"]["primal_bound"]) == 70.0
+    assert (rows["late"]["opt_found"], rows["late"]["opt_proven"]) == ("0", "0")
+    assert float(rows["late"]["time"]) == 100.0
 
 
 def test_csv_is_not_written_unless_asked(tmp_path: Path):

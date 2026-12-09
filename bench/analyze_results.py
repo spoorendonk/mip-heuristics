@@ -37,6 +37,7 @@ from typing import TypedDict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from parse_highs_log import (
+    MIPFEAS_LIMIT_GRACE_S,
     MIPFEAS_NO_INCUMBENT,
     MIPFEAS_SHIFT,
     SolveResult,
@@ -265,6 +266,52 @@ def load_results(
     return results
 
 
+def cut_late_runs(
+    results: dict[str, dict[int, dict[str, SolveResult]]], time_limit: float
+) -> dict[str, dict[int, dict[str, SolveResult]]]:
+    """Every run as it stood at `time_limit` (`SolveResult.at_limit`).
+
+    So that every table and the per-run CSV read a run that returned late at
+    the limit, never on what it found, closed or proved after it.
+    """
+    return {
+        config: {
+            seed: {inst: r.at_limit(time_limit) for inst, r in runs.items()}
+            for seed, runs in seeds.items()
+        }
+        for config, seeds in results.items()
+    }
+
+
+def print_late_runs(
+    results: dict[str, dict[int, dict[str, SolveResult]]],
+    configs: list[str],
+    time_limit: float,
+) -> None:
+    """Name the runs that returned late, which `cut_late_runs` cut at the limit."""
+    late = [
+        (config, seed, inst, r.solve_time)
+        for config in configs
+        for seed in sorted(results.get(config, {}))
+        for inst, r in sorted(results[config][seed].items())
+        if r.returned_late(time_limit)
+    ]
+    if not late:
+        return
+    print(f"\n## Late returns ({len(late)})\n")
+    print(
+        f"Returned more than {MIPFEAS_LIMIT_GRACE_S:g} s past the {time_limit:g} s "
+        "limit.  Every table and the\nper-run CSV read them at the limit: "
+        "incumbents, primal bound, status (the time\nlimit); their dual bound, "
+        "gap and P-D integral are unknown there.\n"
+    )
+    header = f"{'Config':<22} {'Seed':>4} {'Instance':<32} {'Returned@':>10}"
+    print(header)
+    print("-" * len(header))
+    for config, seed, inst, at in late:
+        print(f"{config:<22} {seed:>4} {inst:<32} {at:>9.1f}s")
+
+
 def read_instance_list(path: str) -> list[str]:
     """Read an instance-name list file into a de-duplicated, ordered list.
 
@@ -440,8 +487,9 @@ def aggregate_results(
     The key is `primal_at`, not `primal_bound` (#185): a killed run has no
     Solving report and `primal_bound` inf whatever it found, so it would sort
     last; `primal_at` reads it off its last incumbent at the limit, the value
-    `count_wins` compares.  For a run that finished it is `primal_bound`
-    exactly, so a tree without killed runs aggregates as it always did.
+    `count_wins` compares.  For a run that finished by the limit it is
+    `primal_bound` exactly, so a tree without killed or late runs aggregates
+    as it always did.
     """
     aggregated: dict[str, dict[str, SolveResult]] = {}
     for config in configs:
@@ -1540,8 +1588,10 @@ def count_wins(
     to any config. Returns {config: win_count}.
 
     Each run's bound is `SolveResult.primal_at(time_limit)`: the Solving
-    report's for a run that reached one, the last incumbent at the limit for
-    a killed run (#175), which would otherwise lose at inf.
+    report's for a run that reached one by the limit, the last incumbent at
+    the limit for a killed run (#175), which would otherwise lose at inf, and
+    for a run that returned late, which would otherwise win on a bound it
+    did not have at the limit.
 
     `synthetic` excludes non-competitor rows; see `count_first` for why a
     reporting row left in the field silently rewrites real configs' counts.
@@ -2279,8 +2329,9 @@ def write_runs_csv(
     """Write one row per (config, seed, instance) run to `path`; returns the row count.
 
     Every run, not the seed-collapsed rows the tables read.  `primal_bound` is
-    `primal_at(time_limit)`, so a killed run carries its last incumbent at the
-    limit rather than the parser's inf; `primal_integral` is under the formula
+    `primal_at(time_limit)`, so a killed or late run carries its last incumbent
+    at the limit rather than the parser's inf or its final bound;
+    `primal_integral` is under the formula
     in effect, `time` is `scored_time`.  A missing or non-finite value (no
     incumbent by the limit, no reference) is an empty cell, so the column
     stays numeric for a reader; booleans are 0/1.
@@ -2762,6 +2813,7 @@ def main() -> None:
     if not results:
         print("No results found", file=sys.stderr)
         sys.exit(1)
+    results = cut_late_runs(results, args.time_limit)
 
     active_configs = [c for c in config_names if c in results]
 
@@ -2876,6 +2928,9 @@ def main() -> None:
         return
 
     print_killed_runs(results, active_configs)
+    print_late_runs(
+        results, [c for c in active_configs if c not in synthetic], args.time_limit
+    )
 
     if args.ablation:
         # Per-component ablation: one row per config, plus optional attribution.

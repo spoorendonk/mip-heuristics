@@ -6,7 +6,7 @@ import itertools
 import math
 import re
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 @dataclass
@@ -641,17 +641,61 @@ class SolveResult:
                 break
         return last
 
+    def returned_late(self, time_limit: float) -> bool:
+        """The run returned more than `MIPFEAS_LIMIT_GRACE_S` past `time_limit`.
+
+        HiGHS checks its clock only between work units, so a run can return
+        minutes past its limit, with incumbents, a closed gap or a proof it
+        did not have at the limit.  A killed run without a report is never
+        late here: the parser leaves its solve time at 0, and its incumbents
+        are read at the limit already.
+        """
+        return self.solve_time > time_limit + MIPFEAS_LIMIT_GRACE_S
+
+    def at_limit(self, time_limit: float) -> SolveResult:
+        """This run as it stood at `time_limit`: itself, unless it returned late.
+
+        A late run (`returned_late`) is cut to a copy.  Its incumbents are
+        those `last_incumbent_at` reads, its primal bound is the last of them,
+        and its status is the time limit.  Its dual bound, gap and P-D
+        integral, which its log gives only as of its return, are unknown (the
+        parser's unset values).  Its solve time, nodes and LP iterations stay
+        as logged; `opt_proven` and `scored_time` already read a solve time
+        past the limit as the limit.
+        """
+        if not self.returned_late(time_limit):
+            return self
+        unset = SolveResult()
+        kept = [
+            inc
+            for inc in self.incumbents
+            if inc.time < time_limit + MIPFEAS_LIMIT_GRACE_S
+        ]
+        return replace(
+            self,
+            incumbents=kept,
+            primal_bound=kept[-1].objective if kept else unset.primal_bound,
+            status=TIME_LIMIT_STATUS,
+            dual_bound=unset.dual_bound,
+            gap=unset.gap,
+            pd_integral=unset.pd_integral,
+        )
+
     def primal_at(self, time_limit: float | None) -> float:
         """The primal bound this run reached by `time_limit`, for comparing runs.
 
-        A run with a Solving report is read off it: `primal_bound`, exactly,
-        even when a kill marker follows the report.  A killed run without one
-        has `primal_bound` inf however many incumbents it printed (#175); it is
-        read off its last incumbent at the limit instead — the value
-        `mipfeas_gap_at` scores.  With no `time_limit`, off its last incumbent
-        at all.  Inf when it has none.
+        A run with a Solving report by the limit is read off it:
+        `primal_bound`, exactly, even when a kill marker follows the report.
+        A killed run without one has `primal_bound` inf however many
+        incumbents it printed (#175), and a run that returned late
+        (`returned_late`) may have improved it after the limit; both are read
+        off the last incumbent at the limit instead, the value
+        `mipfeas_gap_at` scores.  With no `time_limit`, a killed run without a
+        report is read off its last incumbent at all.  Inf when it has none.
         """
-        if not (self.killed and self.status == KILLED_STATUS):
+        reportless = self.killed and self.status == KILLED_STATUS
+        late = time_limit is not None and self.returned_late(time_limit)
+        if not (reportless or late):
             return self.primal_bound
         if time_limit is None:
             return self.incumbents[-1].objective if self.incumbents else float("inf")
@@ -708,6 +752,10 @@ MIPFEAS_LIMIT_GRACE_S = 1.0
 # only by `parse_log`, and only then, so it is also how `primal_at` tells a
 # report-less run from one that carries both a report and a kill marker.
 KILLED_STATUS = "Killed (timeout)"
+
+# HiGHS's status for a run its time limit stopped, and the one `at_limit`
+# gives a run that returned late.
+TIME_LIMIT_STATUS = "Time limit reached"
 
 
 def mipfeas_penalty(objective: float, reference: float) -> float:

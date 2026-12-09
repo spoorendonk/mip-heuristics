@@ -24,6 +24,10 @@ the recorded results.
 
 **Killed runs are kept, not discarded.** HiGHS checks its clock between work units, so one long simplex solve at the root can pass `time_limit` without returning to look. `run_benchmark.py` keeps the partial stdout and appends a `TIMEOUT: process killed after Ns` marker, which `parse_highs_log.py` turns into `killed` and a `Killed (timeout)` status, and `analyze_results.py` lists under "Killed runs". Those logs still score correctly — T1st and the primal integral read the incumbent lines, never the Solving report the run never reached — and are deliberately *not* retried on resume, since rerunning reproduces the same hang. Only a kill before the binary printed anything becomes a `.log.err`, which is the shape that does get retried.
 
+**Late runs are read at the limit.** For the same reason a run that is not killed can still return minutes past `--time-limit`, with incumbents, a closed gap or a proof it did not have there. `analyze_results.py` cuts every run that returned more than `MIPFEAS_LIMIT_GRACE_S` past the limit to its state there (`SolveResult.at_limit`) before any table or the per-run CSV reads it, and lists it under "Late returns". Its incumbents are those by the limit and its grace, its primal bound is the last of them, and its status is the time limit. Its dual bound, gap and P-D integral are unknown. A run that returned within the grace scores as logged.
+
+**Per-solve traces.** A per-run CSV keeps scores only. `bench/write_traces.py <tree> --run <issue> --runs-csv <dir>/runs.csv` writes the same solves' incumbents and returns, uncut, to `<dir>/traces.csv`, replacing that run's rows and keeping any other run's.
+
 Patched binaries self-identify with a `mip-heuristics patch active` line right after the version banner (injected by `apply_patch.cmake`) — the version/githash banner alone is identical between patched and unpatched builds of the same tag (at equal clone depth; see the `GIT_SHALLOW` note in `dev/development.md`).
 
 `run_benchmark.py` leaves `log_dev_level=3` off behind `--dev-log`: level 3 and the headline timing are not the same run.
