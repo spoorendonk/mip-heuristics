@@ -1539,8 +1539,9 @@ def test_cli_reads_a_late_run_at_the_limit_in_every_output(tmp_path: Path):
     )
     assert res.returncode == 0, res.stderr
     lines = res.stdout.splitlines()
-    late_block = res.stdout.split("## Late returns (1)", 1)[1]
-    assert "late" in late_block and "140.0s" in late_block
+    late_block = res.stdout.split("## Late returns (1)", 1)[1].split("##", 1)[0]
+    late_rows = [ln.split() for ln in late_block.splitlines() if ln.startswith("late ")]
+    assert late_rows == [["late", "0", "i", "140.0s"]]
     win = next(ln for ln in lines if ln.startswith("#Win (best obj)"))
     assert win.split()[-2:] == ["0", "1"], win
     # Per-instance row: the status at the limit, and no P-D integral.

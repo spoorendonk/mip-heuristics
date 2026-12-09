@@ -8,8 +8,9 @@ trace, so an analysis the scores do not cover (another time limit, primal
 curves, the P-D integral, a reading at the limit) needs the logs.
 `traces.csv`, beside the per-run CSV, keeps them: one `incumbent` row per
 solution the log recorded, with the dual bound HiGHS printed beside it, then
-one `end` row with the solve time and final bounds, except for a run killed
-without a report.  Nothing is cut at the limit; the reader applies whatever
+one `end` row with the solve time and final bounds, for a run whose log
+reached its Solving report (not one killed before it, or cut short with no
+marker).  Nothing is cut at the limit; the reader applies whatever
 rule they need.  An empty `primal` or `dual` is one the log gives none for.
 
 The solves are the per-run CSV's rows, each read from
@@ -49,7 +50,9 @@ def trace_rows(key: dict[str, str], r: SolveResult) -> list[dict[str, str]]:
         }
         for inc in r.incumbents
     ]
-    if not (r.killed and r.status == KILLED_STATUS):
+    # The parser sets a status only from a Solving report, except for a run
+    # killed without one; without a report the solve time is the parser's 0.
+    if r.status and r.status != KILLED_STATUS:
         rows.append(
             key
             | {
@@ -89,10 +92,13 @@ def write_traces(results_dir: str, run: str, runs_csv: str, traces_csv: str) -> 
                     f"{traces_csv}: columns {reader.fieldnames}, not {TRACE_FIELDS}"
                 )
             kept = [row for row in reader if row["run"] != run]
-    with open(traces_csv, "w", newline="") as f:
+    # Other runs' rows are in the file: replace it whole, never truncate it.
+    partial = traces_csv + ".partial"
+    with open(partial, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=TRACE_FIELDS)
         w.writeheader()
         w.writerows(kept + new)
+    os.replace(partial, traces_csv)
     return len(new)
 
 

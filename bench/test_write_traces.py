@@ -94,6 +94,21 @@ def test_a_later_run_is_appended_and_a_rerun_replaces_its_own_rows(tmp_path: Pat
     assert [r["run"] for r in _read(out)] == ["500"] * 5 + ["463"] * 5
 
 
+def test_a_log_cut_short_without_a_marker_has_no_end_row(tmp_path: Path):
+    # A crash or a truncated copy: incumbents, no report, no kill marker.
+    runs = _tree(tmp_path)
+    log = tmp_path / "tree" / "vanilla" / "seed0" / "a.log"
+    log.write_text(_KILLED.split("TIMEOUT")[0])
+    out = tmp_path / "traces.csv"
+    write_traces(str(tmp_path / "tree"), "463", str(runs), str(out))
+    events = [
+        r["event"]
+        for r in _read(out)
+        if r["instance"] == "a" and r["config"] == "vanilla"
+    ]
+    assert events == ["incumbent"]
+
+
 def test_a_solve_without_a_log_is_an_error(tmp_path: Path):
     runs = _tree(tmp_path)
     (tmp_path / "tree" / "vanilla" / "seed0" / "b.log").unlink()
