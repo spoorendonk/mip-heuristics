@@ -5,6 +5,9 @@ caveat). `runs.csv` is the run's per-run rows, `analyze_results.py --csv`
 output copied unedited from the results tree; the README's and
 `docs/results.md`'s hard-25 table is generated from it
 (`analyze_results.py --check ... --write`, ctest `results_tables`).
+`traces.csv` is each solve's incumbents and end row from the raw logs,
+uncut at the limit (a solve killed with no incumbent has no rows), written
+by `bench/write_traces.py <tree> --run 463 --runs-csv bench/hard25/runs.csv`.
 
 - **Arms**: `all`, mip-heuristics main at 5a89b63 (HiGHS v1.16.1,
   PATCH_VERSION 84), which the pages report as release v0.1.13: v0.1.13

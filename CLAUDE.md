@@ -33,7 +33,7 @@ uv run --only-group docs sphinx-build -W -b html docs build/docs/html       # th
 .venv/bin/python bench/method_numbers.py --write                            # regenerate the Method page's numbers from runs
 ```
 
-Results live in `bench/headline/` (`runs.csv`, the release's per-run scores, and the paired tables) and `bench/hard25/` (`runs.csv`, the hard-25 run against HiGHS v1.16.1); `ctest --test-dir build -R 'results_tables|bench_smoke'` checks the README's tables against them and runs the harness on two instances. `dev/benchmarking.md` is the protocol. To use the solver rather than work on it, read `docs/quickref.md`.
+Results live in `bench/headline/` (`runs.csv`, the release's per-run scores, and the paired tables) and `bench/hard25/` (`runs.csv`, the hard-25 run against HiGHS v1.16.1, and `traces.csv`, its per-solve incumbent traces); `ctest --test-dir build -R 'results_tables|bench_smoke'` checks the README's tables against them and runs the harness on two instances. `dev/benchmarking.md` is the protocol. To use the solver rather than work on it, read `docs/quickref.md`.
 
 # CLAUDE.md
 
