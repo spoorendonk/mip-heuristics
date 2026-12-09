@@ -55,8 +55,9 @@ void start_long_lived(HighsMipSolver& mipsolver);
 // Pause the owner (every thread joined, `long_lived_slots_` cleared), drain
 // what its slots queued while it is still in this space, then book their
 // effort with `stopped_by=restart` and postsolve the pool for
-// `resume_long_lived` (#362).  The first line of `performRestart`, before it overwrites
-// the presolved model the slots read and before `numRestarts` moves.
+// `resume_long_lived` (#362).  The first line of `performRestart`, before
+// it overwrites the presolved model the slots read and before `numRestarts`
+// moves.
 void restart_long_lived(HighsMipSolver& mipsolver);
 
 // Resume a paused owner (#361): its slots start again over the new
@@ -69,8 +70,9 @@ void resume_long_lived(HighsMipSolver& mipsolver);
 
 // Stop the owner (every thread joined, `long_lived_slots_` cleared), drain
 // once more, so a solution pushed after the last poll point is still
-// installed, then book its slots' effort with `stopped_by=end` (or `deadline`).  The first line of
-// `cleanupSolve`, which every exit of `run` goes through after setup.
+// installed, then book its slots' effort with `stopped_by=end` (or
+// `deadline`).  The first line of `cleanupSolve`, which every exit of `run`
+// goes through after setup.
 // Rethrows the first exception a producer thread ended with.
 void stop_long_lived(HighsMipSolver& mipsolver);
 
