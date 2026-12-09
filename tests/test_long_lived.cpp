@@ -788,6 +788,15 @@ TEST_CASE("long-lived slots: none below the size floor", "[long-lived]") {
     CHECK(slots(1000) == 2);
     slots_at_any_size(h);
     CHECK(slots(0) == 2);
+    // Above the floor, still none without a heuristic a slot can run: FPR
+    // has no run-until-stopped entry point.  Scylla alone is one (#414),
+    // with the GPU race off so a CUDA build does not withhold it (#429).
+    select_heuristics(h, "fpr");
+    CHECK(slots(1000) == 0);
+    select_heuristics(h, "scylla");
+    enable_scylla(h, 0.05);
+    require_option(h, "mip_heuristic_fj_gpu", false);
+    CHECK(slots(1000) == 2);
 }
 
 // #467: what a sub-MIP's chain skip reads (`run_presolve`, copied by
