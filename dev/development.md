@@ -50,7 +50,7 @@ Nothing formats on save or at commit. `pre-commit` (wcp's) only **checks**: `cla
 
 **Use the venv's clang tools, not PATH.** The pinned 22.1.8 pair lives in `.venv/bin`, which is the exact path `cmake/Lint.cmake` searches; a different major version formats differently and fails the `clang_format` ctest gate. Both hooks put the main checkout's `.venv/bin` first on PATH for the same reason. `pyproject.toml`'s `[project]` is the Python package (below, *Python package*), but uv never builds it (`package = false`): `uv sync` installs the toolchain and the package's runtime dependency, it carries `requires-python`, so the committed `uv.lock` is the same on every interpreter, and the dev dependency group is the whole Python toolchain. mypy reads `[tool.mypy]`, which names `bench`, `cmake` and `python` and excludes the build trees, whose `_deps` hold HiGHS's and Catch2's own Python; the weekly GitHub run repeats the check.
 
-The hooks are wcp's, in `.githooks/` (see CLAUDE.md's Hooks Are Files In This Repository). `cmake -B build` also points `core.hooksPath` at them (option `MIP_HEURISTICS_INSTALL_GIT_HOOKS`, ON as the top-level project), leaving an existing `.githooks` value alone and warning rather than clobbering a hooksPath someone else set. `.claude/` is gitignored and not part of the published artifact; `wcp init` writes its permission rules and statusline. A new Claude Code hook must read its file path and command from the hook JSON **on stdin**, never `$CLAUDE_FILE_PATH` (unset by Claude Code — a hook reading it no-ops silently rather than failing). The clang-format and clang-tidy gates deliberately live outside the hooks, as ctest tests labelled `lint` (also run by the weekly GitHub check-up), so a fresh clone still runs them.
+The hooks are wcp's, in `.githooks/` (CLAUDE.md, Git, Hooks and the Review Receipt). `cmake -B build` also points `core.hooksPath` at them (option `MIP_HEURISTICS_INSTALL_GIT_HOOKS`, ON as the top-level project), leaving an existing `.githooks` value alone and warning rather than clobbering a hooksPath someone else set. `.claude/` is gitignored and not part of the published artifact; `wcp init` writes its permission rules and statusline. A new Claude Code hook must read its file path and command from the hook JSON **on stdin**, never `$CLAUDE_FILE_PATH` (unset by Claude Code — a hook reading it no-ops silently rather than failing). The clang-format and clang-tidy gates deliberately live outside the hooks, as ctest tests labelled `lint` (also run by the weekly GitHub check-up), so a fresh clone still runs them.
 
 **A push is a clean build and the full suite, in a fresh worktree** under `~/.cache/local-ci`, not in this checkout: it leaves `build/` alone, so pushing during a benchmark no longer deletes the binary under it, but it does load the machine for the length of a HiGHS build. On a shared machine take the lock and cap it: `xk lock -- git push ...`, with `git config hooks.localCiCpus 0-3` in the clone so `-j"$(nproc)"` follows the pin. xk runs on Linux only and refuses on macOS, where the push is the same line without `xk lock --`. ccache makes the second worktree's build cheap only because no compile command carries a worktree-specific path: the user-level `base_dir` rewrites path *arguments*, not `-D` values, so `INSTANCES_DIR` is defined only on `tests/test_paths.cpp` and read through `instances_dir()`. Keep new path-valued defines off target-wide compile definitions.
 
@@ -106,6 +106,19 @@ uv run --only-group docs sphinx-build -W -b html docs build/docs/html
 ```
 
 `-W` turns warnings into errors; the build is warning-free. `--only-group docs` installs the Sphinx packages into the venv without building anything.
+
+What each page holds (CLAUDE.md, Docs, has the writing rules and the regenerate commands):
+
+| Page | Holds |
+|---|---|
+| `README.md` | the landing page, ~150 lines: problem, method, the results table, usage, citing. The link card in `docs/conf.py` reads its figure's alt text. |
+| `docs/quickref.md` | Terminal (every command once), Python and C++ blocks, and bullets for the output lines and exit status only |
+| `docs/options.md` | a short intro and the patch's options as the solver writes them, one table per heuristic |
+| `docs/results.md` | setup, known issues, the tables, the reproduce commands; the hard-25 table leads here and in the README |
+| `docs/method.md` | short math and `{pcode}` pseudocode per heuristic, and the feature table; its run numbers sit between `<!-- num:NAME -->` markers |
+| `docs/cpp.md` | the CMake use and the core's API |
+
+The pseudocode is sphinxcontrib-pseudocode with MathJax 3 and pseudocode.js vendored in `docs/_static/`; `-W` misses a block that fails to typeset, so look at the page. `bench/ablation_fprlp/runs.csv`, behind the Method page's numbers, is written by `bench/analyze_ablation_c.py rows`.
 
 The gate keeps it warning-free: the ctest test `docs_build` (label `docs`) runs the same build, into the build directory's `docs/html`, when configure finds `doxygen` and the venv's Python has the `docs` group, and a push changing the README or a file under `docs/` runs the gate. Without either, configure warns and the test is not registered. On macOS `brew install doxygen` is enough; `uv sync` installs the `docs` group beside `dev`. A README link to a repository file that is not a page is an absolute GitHub URL, since the site has no copy of it; a relative one fails the build.
 

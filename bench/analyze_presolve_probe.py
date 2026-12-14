@@ -31,8 +31,8 @@ the report says so.
 
 **Informative means the chain produced the reported incumbent.**  Two
 signals are available and they do not agree, so the choice is explicit.
-`[Heur] found=1` says the solution pool accepted a chain offer — CLAUDE.md's
-"single definition of production".  A chain-sourced display row says that
+`[Heur] found=1` says the solution pool accepted a chain offer (`dev/options.md`,
+Observability).  A chain-sourced display row says that
 offer actually became the incumbent.  They diverge whenever the chain
 produced something that never beat what was already there: on
 `supportcase10` FJ reports `found=1` while the only display row is `u`,
