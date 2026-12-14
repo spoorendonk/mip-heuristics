@@ -42,7 +42,7 @@ ctest --test-dir build -R "execution-mode: flugpl objective"      # one test by 
 ```
 
 - On a shared machine, builds, the suite and pushes take the lock (`xk lock -- CMD`, Linux only); `git config hooks.localCiCpus 0-3` caps the push's jobs.
-- A push skips the local CI only when it changes nothing but Markdown that no test reads. CLAUDE.md, README.md, `dev/options.md` and everything under `docs/` count as code.
+- A push skips the local CI only when it changes nothing but `LICENSE`, `.gitignore` and Markdown that no test reads. CLAUDE.md, README.md, `dev/options.md` and everything under `docs/` count as code.
 - **Use the venv's clang tools, not PATH**: the pinned 22.1.8 pair is what the gates run, and another major formats differently.
 - The lint gates (`clang_format`, `clang_tidy`, label `lint`) are ctest tests over `src/` and `tests/`. Set `MIP_HEURISTICS_REQUIRE_LINT=ON`: the default failure mode is silent, a suite that passes having linted nothing. **Never work around a tidy finding by widening `cmake/clang_tidy_gate.py`'s filter.**
 - **A commit touching `src/gpu/`, a `.cu`/`.cuh` file or the CUDA CMake runs the GPU tree's suite before review** and says so in its body; pre-push is CPU-only. Commands: `dev/development.md`, GPU build.
@@ -135,11 +135,12 @@ Code is reviewed before it lands: commit, have one fresh reviewer read the commi
 
 ```sh
 sha=$(git rev-parse HEAD)
+branch=$(git symbolic-ref --short HEAD)
 git update-ref "refs/reviews/$sha" "$sha"
-xk lock -- git push --atomic origin "$sha:refs/heads/main" "refs/reviews/$sha"   # without `xk lock --` on macOS
+xk lock -- git push --atomic origin "$sha:refs/heads/$branch" "refs/reviews/$sha"   # without `xk lock --` on macOS
 ```
 
-A later commit needs its own receipt. Never push `HEAD` or a branch name, and commit nothing until the push returns: git resolves a name late, so a commit made meanwhile would land unreviewed.
+A later commit needs its own receipt. Never push `HEAD` or a branch name as the source, and commit nothing until the push returns: git resolves a name late, so a commit made meanwhile would land unreviewed.
 
 - `.githooks/` holds the hooks as plain shell that calls no wcp: `commit-msg` (format), `pre-commit` (checks clang-format, ruff and mypy, rewrites nothing), `pre-push` (linear history, receipt, local CI). **A fresh clone is not gated until `cmake -B build` or `wcp init` sets `core.hooksPath`.**
 - `pre-push` carries this project's own edit (the Markdown that counts as code): never replace it with wcp's copy whole (`wcp init --force`).
