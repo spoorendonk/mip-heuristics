@@ -213,8 +213,8 @@ struct FprConfig {
 
     // The row the propagation reads as a sorted prefix, or -1 (#415): an
     // upper-bounded row of the view, sorted as `PropEngine::set_sorted_row`
-    // asks.  Ignored under `kRepairSearch`, whose backtracks restore no
-    // activities.
+    // asks.  Ignored under `kRepairSearch`: `fpr_attempt_begin` passes -1
+    // there, and no test covers the sorted row inside its backtracks.
     HighsInt sorted_row = -1;
 
     // Optional per-worker scratch buffers.  When non-null, fpr_attempt reuses

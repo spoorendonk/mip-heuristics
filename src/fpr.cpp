@@ -252,11 +252,12 @@ void FprWorker::select_config_for_current_attempt() {
     // function of (worker identity, attempt count) — no shared queue, no
     // rng dependency, no per-attempt randomisation.
     //
-    // Why not the full 8 × 5 = 40-pair (strategy, mode) grid?  The
-    // state-restoration gaps an earlier draft of it exposed are closed:
-    // `RepairSearchNode` threads both `e_pq_mark` and `e_act_mark`
-    // through `repair_search`'s backtracks, so the curated list is no
-    // longer what keeps the rotation safe.  Multi-attempt
+    // Why not the full 8 × 5 = 40-pair (strategy, mode) grid?  The two
+    // state-restoration gaps an earlier draft of it exposed in
+    // `repair_search`, the domain PQ and the row activities, are closed:
+    // `RepairSearchNode` threads `e_pq_mark` and `e_act_mark` through its
+    // backtracks.  The other pairings of the grid were not audited.  The
+    // 8-config list is enough because multi-attempt
     // looping inside `run_attempt` still lets fast workers fill the slice
     // by cycling through the 8-config list, which the issue's #1
     // acceptance bullet (FPR CPU% on tbfp-network) cares about.
