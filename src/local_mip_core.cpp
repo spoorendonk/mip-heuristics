@@ -93,6 +93,9 @@ void WorkerCtx::apply_move(HighsInt j, double new_val) {
         }
         update_violated(i);
         if (dirty_lift) {
+            // Charged: on a long row this loop, not the column, is the step's
+            // work, and the deadline poll reads it (#473).
+            effort += ar_start[i + 1] - ar_start[i];
             for (HighsInt k = ar_start[i]; k < ar_start[i + 1]; ++k) {
                 lift.mark_dirty(ar_index[k]);
             }

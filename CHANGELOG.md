@@ -21,6 +21,12 @@ linked from each entry.
   solve really started long-lived slots, which a sub-MIP inherits from it,
   rather than whether the copied options ask for them: below the floor, or
   when no slot starts, a sub-MIP runs its presolve chain.
+- **LocalMIP's effort** (#473) now counts the lift-cache upkeep of a move in
+  feasible mode, one unit per entry of each row the moved column is in. A
+  default run's LocalMIP spends its `mip_heuristic_local_mip_effort` budget,
+  and reaches its `mip_heuristic_local_mip_patience`, in fewer steps on
+  models whose moved columns sit in long rows, and reads the clock sooner
+  there.
 
 ## v0.1.13 (2026-12-08)
 

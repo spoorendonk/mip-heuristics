@@ -1243,6 +1243,33 @@ TEST_CASE("LocalMIP: the lift phase applies a move the tabu list forbids (#149)"
     REQUIRE(ctx.is_tabu(lift.var_idx, lift.new_val - ctx.solution[lift.var_idx], step));
 }
 
+// A feasible-mode move marks the lift entries of every row its column is
+// in, and that upkeep is charged: one unit per row entry on top of the
+// column's own entries (#473).  On the two-variable model column 0 sits in
+// one row of two entries, so the move costs 1 + 2.
+TEST_CASE("LocalMIP: a feasible move charges its lift upkeep", "[heuristic][local_mip]") {
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    auto mipsolver = build_two_var_lift_mipsolver(highs, cb, /*with_bnb_worker=*/false);
+
+    CscMatrix csc;
+    const ProblemView problem = make_problem(*mipsolver, csc);
+    local_mip_detail::WorkerCtx ctx(problem);
+    ctx.solution[0] = 2.0;
+    ctx.solution[1] = 0.0;
+    ctx.rebuild_state();
+    REQUIRE(ctx.violated.empty());
+    ctx.was_infeasible = false;
+    ctx.lift.recompute_all(ctx);
+    REQUIRE_FALSE(ctx.lift.all_dirty);
+
+    const size_t before = ctx.effort;
+    ctx.apply_move(/*j=*/0, /*new_val=*/3.0);
+    CHECK(ctx.effort - before == size_t{3});
+}
+
 // ── LocalMIP: Definition 2's `obj(s) >= obj(s*)` precondition (#150) ──
 //
 // The breakthrough move is defined (paper Definition 2) only for a
