@@ -39,18 +39,21 @@ struct RepairSearchNode {
     bool is_lb;          // if !is_fix: true = tighten_lb, false = tighten_ub
     HighsInt e_vs_mark;  // E undo marks
     HighsInt e_sol_mark;
-    HighsInt e_pq_mark;  // E PQ mark (-1 if pq not initialized).  Required
-                         // when Phase 2 used a dynamic-var strategy that
-                         // ran `E.init_domain_pq()` — without restoring
-                         // pq state on backtrack the heap diverges from
-                         // vs_ and a subsequent pq_notify erases a var
-                         // not in the heap.  Discovered during the #77
-                         // wider-rotation draft on `(kStratDomsize,
-                         // kRepairSearch)`; the shipped curated rotation
-                         // does not pair dynamic-var with RepairSearch,
-                         // so this is a defensive guard for any future
-                         // caller that does.
-    HighsInt r_vs_mark;  // R undo marks
+    HighsInt e_pq_mark;   // E PQ mark (-1 if pq not initialized).  Required
+                          // when Phase 2 used a dynamic-var strategy that
+                          // ran `E.init_domain_pq()` — without restoring
+                          // pq state on backtrack the heap diverges from
+                          // vs_ and a subsequent pq_notify erases a var
+                          // not in the heap.  Discovered during the #77
+                          // wider-rotation draft on `(kStratDomsize,
+                          // kRepairSearch)`; the shipped curated rotation
+                          // does not pair dynamic-var with RepairSearch,
+                          // so this is a defensive guard for any future
+                          // caller that does.
+    HighsInt e_act_mark;  // E activity mark (-1 if activities not initialized):
+                          // `fpr_attempt_begin` arms them for any repairing
+                          // mode, so every backtrack must restore them too.
+    HighsInt r_vs_mark;   // R undo marks
     HighsInt r_sol_mark;
     HighsInt sol_undo_mark;  // solution undo mark
     HighsInt lhs_undo_mark;  // lhs_cache undo mark
