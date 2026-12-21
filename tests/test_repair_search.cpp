@@ -500,6 +500,51 @@ StallRun run_stall_model(const StallModel& m, const CscMatrix& csc, HighsInt pro
 
 }  // namespace
 
+// Activities armed before the search, as `fpr_attempt_begin` arms them for
+// any repairing mode, must still describe E's domain after it: every
+// backtrack restores them along with `vs_`.  Threshold 1 makes the search
+// backtrack and jump often.
+TEST_CASE("RepairSearch: backtracks keep E's row activities in step with its domain",
+          "[repair-search][backtrack-best-open]") {
+    const StallModel m;
+    CscMatrix csc =
+        build_csc(StallModel::ncol, StallModel::nrow, m.ar_start, m.ar_index, m.ar_value);
+    // NOLINTNEXTLINE(readability-identifier-naming)
+    PropEngine E(StallModel::ncol, StallModel::nrow, m.ar_start.data(), m.ar_index.data(),
+                 m.ar_value.data(), csc, m.col_lb.data(), m.col_ub.data(), m.row_lo.data(),
+                 m.row_hi.data(), m.integrality.data(), 1e-6);
+    E.init_activities();
+    std::vector<double> solution(StallModel::ncol, 0.0);
+    std::vector<double> lhs_cache(StallModel::nrow, 0.0);
+    FprScratch scratch;
+    Rng rng(42);
+    Deadline deadline;  // never expires
+    size_t effort_out = 0;
+    RepairSearchStats stats;
+    static_cast<void>(repair_search(E, solution, lhs_cache, m.col_lb.data(), m.col_ub.data(),
+                                    m.row_lo.data(), m.row_hi.data(), /*repair_iterations=*/50,
+                                    /*repair_noise=*/0.75, /*repair_track_best=*/true, rng,
+                                    effort_out, scratch, deadline, &stats,
+                                    /*progress_threshold=*/1));
+    REQUIRE(stats.best_open_jumps > size_t{0});
+
+    for (HighsInt i = 0; i < StallModel::nrow; ++i) {
+        double lo = 0.0;
+        double hi = 0.0;
+        for (HighsInt k = m.ar_start[i]; k < m.ar_start[i + 1]; ++k) {
+            // A fixed column contributes its value, as `PropEngine` counts it.
+            const VarState& v = E.var(m.ar_index[k]);
+            const double a = m.ar_value[k];
+            const double vlo = v.fixed ? v.val : v.lb;
+            const double vhi = v.fixed ? v.val : v.ub;
+            lo += a > 0 ? a * vlo : a * vhi;
+            hi += a > 0 ? a * vhi : a * vlo;
+        }
+        CHECK(E.row_min_activity(i) == Catch::Approx(lo));
+        CHECK(E.row_max_activity(i) == Catch::Approx(hi));
+    }
+}
+
 TEST_CASE("RepairSearch: the progress threshold decides the search",
           "[repair-search][progress][libstdcxx-stream]") {
     constexpr unsigned kSeed = 52;
@@ -594,7 +639,7 @@ TEST_CASE("RepairSearch: the progress threshold decides the search",
 
 namespace {
 
-// A node carrying the same value in all seven undo marks, which is the
+// A node carrying the same value in all eight undo marks, which is the
 // shape the invariant is about; `var` is the label the cases identify it
 // by and plays no part in the drop rule.
 RepairSearchNode marked_node(HighsInt label, HighsInt mark, double violation) {
@@ -605,6 +650,7 @@ RepairSearchNode marked_node(HighsInt label, HighsInt mark, double violation) {
                             /*e_vs_mark=*/mark,
                             /*e_sol_mark=*/mark,
                             /*e_pq_mark=*/mark,
+                            /*e_act_mark=*/mark,
                             /*r_vs_mark=*/mark,
                             /*r_sol_mark=*/mark,
                             /*sol_undo_mark=*/mark,
@@ -612,11 +658,11 @@ RepairSearchNode marked_node(HighsInt label, HighsInt mark, double violation) {
                             /*violation=*/violation};
 }
 
-// The seven marks, as assignable references, in the order
+// The eight marks, as assignable references, in the order
 // `RepairSearchNode` declares them.  Used to raise exactly one of them.
 std::vector<HighsInt*> marks_of(RepairSearchNode& n) {
-    return {&n.e_vs_mark,  &n.e_sol_mark,    &n.e_pq_mark,    &n.r_vs_mark,
-            &n.r_sol_mark, &n.sol_undo_mark, &n.lhs_undo_mark};
+    return {&n.e_vs_mark, &n.e_sol_mark, &n.e_pq_mark,     &n.e_act_mark,
+            &n.r_vs_mark, &n.r_sol_mark, &n.sol_undo_mark, &n.lhs_undo_mark};
 }
 
 }  // namespace
@@ -669,7 +715,7 @@ TEST_CASE("BacktrackBestOpen: the alt/pref pair at the best node's own marks sur
 
 TEST_CASE("BacktrackBestOpen: any one deeper mark is enough to drop a node",
           "[repair-search][backtrack-best-open]") {
-    // The drop rule is a *componentwise* comparison over all seven marks,
+    // The drop rule is a *componentwise* comparison over all eight marks,
     // and the two cases above cannot see that: there every mark moves
     // together, so an implementation testing only `e_vs_mark` -- or only
     // `sol_undo_mark`, the one `backtrack_sol_lhs` reads -- passes both.
