@@ -292,7 +292,7 @@ $$
 
 ### `fpr_lp` at dive time
 
-- FPR with the paper's LP-based strategies, at the end of B&B's dive heuristics after RENS/RINS, inside their LP-iteration envelope. Worker $w$ runs arm $w \bmod 10$, each bound to a reference point: the analytic center, a zero-objective vertex or the dive's LP point.
+- FPR with the paper's LP-based strategies, at the end of B&B's dive heuristics after RENS/RINS, inside their LP-iteration envelope. Worker $w$ runs arm $w \bmod 10$, each bound to a reference point: the analytic center (HiGHS's own root one when it is centred), a zero-objective vertex or the dive's LP point.
 - A call is sized from the envelope's headroom and charges its LP iterations and effort back to it, with $\sigma$ the option, $e$ = `mip_heuristic_effort`, $T$ and $T_h$ the total and heuristic LP iterations:
 
 $$

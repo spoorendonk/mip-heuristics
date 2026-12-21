@@ -300,6 +300,16 @@ TEST_CASE("fpr_lp: select_ref returns the pointer its LpRefClass names", "[fpr_l
     CHECK(fpr_lp::select_ref(fpr_lp::LpRefClass::kFullObjLp, ac, zv, lp) == lp);
 }
 
+// HiGHS's root analytic center replaces fpr_lp's own zero-obj IPM solve
+// only when it is centred and has the model's width.
+TEST_CASE("fpr_lp: HiGHS's analytic center is reused only when centred and sized",
+          "[fpr_lp][mode-matrix]") {
+    CHECK(fpr_lp::stock_analytic_center_usable(true, 7, 7));
+    CHECK_FALSE(fpr_lp::stock_analytic_center_usable(false, 7, 7));
+    CHECK_FALSE(fpr_lp::stock_analytic_center_usable(true, 0, 7));
+    CHECK_FALSE(fpr_lp::stock_analytic_center_usable(true, 6, 7));
+}
+
 // ── Observability: fpr_lp reports its spend (#94) ──
 //
 // Before #94 `fpr_lp` charged the shared RENS/RINS envelope and booked

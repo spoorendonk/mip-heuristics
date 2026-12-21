@@ -115,6 +115,10 @@ const double* select_ref(LpRefClass ref_class, const double* ac, const double* z
     return nullptr;
 }
 
+bool stock_analytic_center_usable(bool centred, std::size_t size, std::size_t ncol) {
+    return centred && size == ncol;
+}
+
 // See the declaration in fpr_lp.h for the semantics.  A free function and
 // not four lines inlined into `run` for the reason `select_ref` above is
 // one: the arithmetic is the whole of what `mip_heuristic_fpr_lp_effort`
@@ -302,9 +306,19 @@ SetupResult build_setup(HighsMipSolver& mipsolver, size_t max_effort, const Dead
     // solve is itself bounded — it gets what is left of the deadline,
     // capped at 30 s — so the poll after it is not what stops the solve;
     // it is what stops the *setup* from carrying on with a reference the
-    // clock denied it.
-    s.analytic_center =
-        compute_analytic_center(mipsolver, /*use_objective=*/false, deadline, out.lp_iterations);
+    // clock denied it.  HiGHS's own root analytic center, when centred,
+    // is the better reference and costs nothing more: reuse it, and solve
+    // our own only when it is missing (`stock_analytic_center_usable`).
+    // The flag first: the vector is HiGHS's to write until its task syncs.
+    if (mipdata->analyticCenterComputed &&
+        stock_analytic_center_usable(mipdata->analyticCenterStatus == HighsModelStatus::kOptimal,
+                                     mipdata->analyticCenter.size(),
+                                     static_cast<std::size_t>(ncol))) {
+        s.analytic_center = mipdata->analyticCenter;
+    } else {
+        s.analytic_center = compute_analytic_center(mipsolver, /*use_objective=*/false, deadline,
+                                                    out.lp_iterations);
+    }
     const double* ac_ptr = s.analytic_center.empty() ? lp_ptr : s.analytic_center.data();
 
     if (deadline.expired()) {
