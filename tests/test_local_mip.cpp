@@ -20,6 +20,7 @@
 #include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -1036,22 +1037,25 @@ namespace {
 // exactly-known lift interval and an exactly-known objective
 // coefficient, which no bundled instance guarantees.
 //
-// `with_bnb_worker` is the one axis the three callers differ on, and it
-// is a real requirement rather than a tidiness knob: a case that runs a
-// worker and *offers* a solution reaches `addIncumbent`, which reads
-// `mipdata_->workers[0]`.  A case that only drives `WorkerCtx` directly
-// never gets there and leaves the vector empty.
+// `with_bnb_worker` is a real requirement rather than a tidiness knob: a
+// case that runs a worker and *offers* a solution reaches `addIncumbent`,
+// which reads `mipdata_->workers[0]`.  A case that only drives `WorkerCtx`
+// directly never gets there and leaves the vector empty.
+// `with_free_col` adds a zero-cost integer x2 in {0, ..., 3} to the row,
+// for the #473 case.
 std::unique_ptr<HighsMipSolver> build_two_var_lift_mipsolver(Highs& highs, HighsCallback& cb,
-                                                             bool with_bnb_worker) {
-    highs.addVar(0.0, 3.0);
-    highs.addVar(0.0, 3.0);
-    highs.changeColIntegrality(0, HighsVarType::kInteger);
-    highs.changeColIntegrality(1, HighsVarType::kInteger);
+                                                             bool with_bnb_worker,
+                                                             bool with_free_col = false) {
+    const HighsInt ncol = with_free_col ? 3 : 2;
+    for (HighsInt j = 0; j < ncol; ++j) {
+        highs.addVar(0.0, 3.0);
+        highs.changeColIntegrality(j, HighsVarType::kInteger);
+    }
     highs.changeColCost(0, 1.0);
     highs.changeColCost(1, 2.0);
-    const auto idx = std::to_array<HighsInt>({0, 1});
-    const auto val = std::to_array<double>({1.0, 1.0});
-    highs.addRow(2.0, kHighsInf, 2, idx.data(), val.data());
+    const auto idx = std::to_array<HighsInt>({0, 1, 2});
+    const auto val = std::to_array<double>({1.0, 1.0, 1.0});
+    highs.addRow(2.0, kHighsInf, ncol, idx.data(), val.data());
 
     // `Highs::addRow` leaves the matrix row-wise. Left that way, offering
     // a solution later segfaults: `addIncumbent` ->
@@ -1301,4 +1305,45 @@ TEST_CASE("LocalMIP: breakthrough delta obeys Definition 2's obj(s) >= obj(s*) (
     // `append_candidate` drops the zero delta.
     REQUIRE(local_mip_detail::compute_breakthrough_delta(ctx, /*j=*/0, /*cur_obj=*/3.0,
                                                          /*best_obj=*/5.0) == 0.0);
+}
+
+// ── LocalMIP: `apply_move` charges the lift dirty-marking (#473) ─────
+//
+// In feasible mode, `apply_move` marks the lift of every costed column
+// sharing a row with the moved one.  That loop used to be uncharged, so
+// a dense row cost `nnz` per step that the deadline poll never saw.  It
+// now visits and charges only the costed entries: the moved column's
+// degree (1) plus the row's costed entries (x0, x1), with or without the
+// zero-cost x2 in the row.  The pre-fix code charges 1; charging the
+// whole row would give 4 with x2.
+TEST_CASE("LocalMIP: apply_move charges the lift dirty-marking (#473)", "[heuristic][local_mip]") {
+    const bool with_free_col = GENERATE(false, true);
+    highs::parallel::initialize_scheduler();
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback cb(&highs);
+    auto mipsolver =
+        build_two_var_lift_mipsolver(highs, cb, /*with_bnb_worker=*/false, with_free_col);
+
+    CscMatrix csc;
+    const ProblemView problem = make_problem(*mipsolver, csc);
+    local_mip_detail::WorkerCtx ctx(problem);
+    REQUIRE(ctx.ncol == (with_free_col ? 3 : 2));
+    // Every entry costed: no copy, `ar_*` serve.
+    REQUIRE(ctx.costed_ar_start.empty() == !with_free_col);
+
+    // As `LocalMipWorker` sets it: zero-cost columns stay dirty for good.
+    const std::vector<HighsInt> costed_vars = {0, 1};
+    ctx.lift.costed_vars = &costed_vars;
+    ctx.solution[0] = 2.0;
+    ctx.solution[1] = 0.0;
+    ctx.rebuild_state();
+    REQUIRE(ctx.violated.empty());
+    ctx.was_infeasible = false;
+    ctx.lift.recompute_all(ctx);
+
+    ctx.effort = 0;
+    ctx.apply_move(/*j=*/0, /*new_val=*/3.0);
+    REQUIRE(ctx.effort == 3);
+    REQUIRE(ctx.lift.dirty_list == std::vector<HighsInt>{0, 1});
 }

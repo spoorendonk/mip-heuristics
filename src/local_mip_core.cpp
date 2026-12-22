@@ -42,6 +42,26 @@ WorkerCtx::WorkerCtx(const ProblemView& problem)
       tabu_dec_until(ncol, 0) {
     batch.reserve(kBmsBudget);
     sampled.reserve(static_cast<size_t>(kBmsConstraints) * 3);
+    size_t costed_nnz = 0;
+    for (HighsInt j = 0; j < ncol; ++j) {
+        if (std::abs(col_cost[j]) >= kEpsZero) {
+            costed_nnz += csc.col_start[j + 1] - csc.col_start[j];
+        }
+    }
+    if (costed_nnz == ar_index.size()) {
+        return;
+    }
+    costed_ar_start.reserve(nrow + 1);
+    costed_ar_index.reserve(costed_nnz);
+    for (HighsInt i = 0; i < nrow; ++i) {
+        costed_ar_start.push_back(static_cast<HighsInt>(costed_ar_index.size()));
+        for (HighsInt k = ar_start[i]; k < ar_start[i + 1]; ++k) {
+            if (std::abs(col_cost[ar_index[k]]) >= kEpsZero) {
+                costed_ar_index.push_back(ar_index[k]);
+            }
+        }
+    }
+    costed_ar_start.push_back(static_cast<HighsInt>(costed_ar_index.size()));
 }
 
 void WorkerCtx::update_violated(HighsInt i) {
@@ -82,6 +102,9 @@ void WorkerCtx::apply_move(HighsInt j, double new_val) {
     if (dirty_lift) {
         lift.mark_dirty(j);
     }
+    const bool all_costed = costed_ar_start.empty();
+    const std::vector<HighsInt>& lift_start = all_costed ? ar_start : costed_ar_start;
+    const std::vector<HighsInt>& lift_index = all_costed ? ar_index : costed_ar_index;
     for (HighsInt p = csc.col_start[j]; p < csc.col_start[j + 1]; ++p) {
         HighsInt i = csc.col_row[p];
         if (track_violation) {
@@ -93,8 +116,11 @@ void WorkerCtx::apply_move(HighsInt j, double new_val) {
         }
         update_violated(i);
         if (dirty_lift) {
-            for (HighsInt k = ar_start[i]; k < ar_start[i + 1]; ++k) {
-                lift.mark_dirty(ar_index[k]);
+            // Charged: a dense row would otherwise cost `nnz` per step
+            // while the deadline poll counts nothing (#473).
+            effort += lift_start[i + 1] - lift_start[i];
+            for (HighsInt k = lift_start[i]; k < lift_start[i + 1]; ++k) {
+                lift.mark_dirty(lift_index[k]);
             }
         }
     }

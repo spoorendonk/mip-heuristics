@@ -21,6 +21,11 @@ linked from each entry.
   solve really started long-lived slots, which a sub-MIP inherits from it,
   rather than whether the copied options ask for them: below the floor, or
   when no slot starts, a sub-MIP runs its presolve chain.
+- **LocalMIP's lift dirty-marking** (#473) visits only the costed columns of
+  the moved column's rows, and charges them to
+  `mip_heuristic_local_mip_effort`; it used to visit every column and charge
+  none. A default run's LocalMIP now spends its effort sooner on models with
+  long rows and costed columns, and reads the clock in time on a dense row.
 
 ## v0.1.13 (2026-12-08)
 

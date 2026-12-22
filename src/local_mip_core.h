@@ -80,6 +80,12 @@ struct WorkerCtx {
     // peer's accepted solution propagates it while this worker runs
     // (issue #99).
     const uint8_t* binary;
+    // The row-wise entries whose column has a cost, as a CSR beside `ar_*`:
+    // the only columns whose lift `apply_move` must mark dirty, as
+    // `LiftCache::recompute_one` scores every other column 0 (#473). Left
+    // empty when every entry has a cost, and `ar_*` serve instead.
+    std::vector<HighsInt> costed_ar_start;
+    std::vector<HighsInt> costed_ar_index;
 
     // Mutable state
     std::vector<double> solution;
