@@ -252,24 +252,16 @@ void FprWorker::select_config_for_current_attempt() {
     // function of (worker identity, attempt count) — no shared queue, no
     // rng dependency, no per-attempt randomisation.
     //
-    // Why not the full 8 × 5 = 40-pair (strategy, mode) grid?  An earlier
-    // draft widened to it once `e_pq_mark` threading was in place, but
-    // the `(kStratDomsize, kRepairSearch)` pairing exposed a second
-    // latent state-restoration gap in `repair_search`'s secondary
-    // backtrack: `act_mark` is not threaded through `RepairSearchNode`
-    // analogously to `e_pq_mark`, so when `init_activities()` ran in
-    // Phase 2 (any `kLoosedyn` value strategy) the activity vectors and
-    // `vs_` diverge across the secondary backtrack.  `kStratDomsize` is
-    // the only entry that simultaneously uses `init_domain_pq` AND a
-    // `kLoosedyn` val strategy AND was widened to a `kRepairSearch`
-    // mode the curated list never exercised — so it is the smallest
-    // reproducer.  Fix is the same shape as `e_pq_mark` (extend
-    // `RepairSearchNode` with `e_act_mark` and pass it to
-    // `E.backtrack_to`); kept out of this change to bound scope.  Until
-    // then the curated list keeps the rotation safe.  Multi-attempt
-    // looping inside `run_attempt` still lets fast workers fill the slice
-    // by cycling through the 8-config list, which the issue's #1
-    // acceptance bullet (FPR CPU% on tbfp-network) cares about.
+    // Why not the full 8 × 5 = 40-pair (strategy, mode) grid?  The
+    // curated list is the paper's, and nothing has measured the wider
+    // grid.  `repair_search` restores both E's domain PQ (`e_pq_mark`)
+    // and its row activities (`e_act_mark`, #474) on every backtrack, so
+    // no pairing is unsafe; the activities are armed under every
+    // repairing mode, so the curated `{2, kRepairSearch}` already enters
+    // the search with them live.  Multi-attempt looping inside
+    // `run_attempt` still lets fast workers fill the slice by cycling
+    // through the 8-config list, which the issue's #1 acceptance bullet
+    // (FPR CPU% on tbfp-network) cares about.
     const int idx =
         (((worker_idx_ + attempt_idx_) % kNumInitialFprConfigs) + kNumInitialFprConfigs) %
         kNumInitialFprConfigs;

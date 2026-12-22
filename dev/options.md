@@ -4474,7 +4474,7 @@ anything.
   so the marks along `Q` must stay non-decreasing front-to-back for a
   pop to unwind downward. `backtrack_best_open` therefore drops every
   open node whose marks are strictly deeper than the promoted node's in
-  any of the seven components, keeping only the ones whose marks *equal*
+  any of the eight components, keeping only the ones whose marks *equal*
   it — the alt/pref pair pushed beside it at the same parent state.
   That is the price Sect. 5.1 names for the jump, "at the cost of giving
   up on completeness"; the plain permutation it replaces cost no

@@ -264,17 +264,18 @@ size_t backtrack_best_open(std::vector<RepairSearchNode>& Q) {
     const RepairSearchNode ref = Q[p];
 
     // A node is *deeper* than the promoted node B (`ref`) iff any one of
-    // its seven undo marks exceeds B's.  Its state was recorded on a
+    // its eight undo marks exceeds B's.  Its state was recorded on a
     // trail that a backtrack to B's marks unwinds away, so after the jump
     // its marks name a prefix that no longer exists: popping it either
     // grows a stack through `resize` or replays an unrelated one.
-    // `e_pq_mark` is -1 on every node when E has no domain PQ, so it
-    // never discriminates in that case.
+    // `e_pq_mark` is -1 on every node when E has no domain PQ, and
+    // `e_act_mark` when E has no activities, so neither discriminates in
+    // that case.
     auto deeper_than_best = [&ref](const RepairSearchNode& n) {
         return n.e_vs_mark > ref.e_vs_mark || n.e_sol_mark > ref.e_sol_mark ||
-               n.e_pq_mark > ref.e_pq_mark || n.r_vs_mark > ref.r_vs_mark ||
-               n.r_sol_mark > ref.r_sol_mark || n.sol_undo_mark > ref.sol_undo_mark ||
-               n.lhs_undo_mark > ref.lhs_undo_mark;
+               n.e_pq_mark > ref.e_pq_mark || n.e_act_mark > ref.e_act_mark ||
+               n.r_vs_mark > ref.r_vs_mark || n.r_sol_mark > ref.r_sol_mark ||
+               n.sol_undo_mark > ref.sol_undo_mark || n.lhs_undo_mark > ref.lhs_undo_mark;
     };
 
     // The scan covers the **whole** of Q, not the suffix after `p`, and
@@ -556,8 +557,9 @@ bool repair_search(PropEngine& E, std::vector<double>& solution, std::vector<dou
     auto& Q = scratch.repair_dfs_stack;
     Q.clear();
     const HighsInt root_e_pq = E.pq_initialized() ? E.pq_mark() : -1;
-    Q.push_back({-1, 0.0, true, false, E.vs_mark(), E.sol_mark(), root_e_pq, R.vs_mark(),
-                 R.sol_mark(), 0, 0, total_viol});
+    const HighsInt root_e_act = E.activities_initialized() ? E.act_mark() : -1;
+    Q.push_back({-1, 0.0, true, false, E.vs_mark(), E.sol_mark(), root_e_pq, root_e_act,
+                 R.vs_mark(), R.sol_mark(), 0, 0, total_viol});
 
     HighsInt nodes_visited = 0;
 
@@ -582,17 +584,18 @@ bool repair_search(PropEngine& E, std::vector<double>& solution, std::vector<dou
 
         // The mark-ordering invariant, observed rather than asserted
         // (issue #158): a node may only ever restore *downward*, so
-        // every one of its seven marks must sit at or below the
+        // every one of its eight marks must sit at or below the
         // corresponding live stack.  A node that fails this restores to
         // a state the trail no longer holds, and both backtracks answer
         // an over-large target with a `resize` that grows the stack into
         // value-initialized entries -- see `RepairSearchStats::
         // mark_overshoots`.  Checked in Release too, because that is
-        // where the tests run; the cost is seven integer compares
+        // where the tests run; the cost is eight integer compares
         // against a node worth two propagation fixpoints.
         if (node.e_vs_mark > E.vs_mark() || node.e_sol_mark > E.sol_mark() ||
-            (E.pq_initialized() && node.e_pq_mark > E.pq_mark()) || node.r_vs_mark > R.vs_mark() ||
-            node.r_sol_mark > R.sol_mark() ||
+            (E.pq_initialized() && node.e_pq_mark > E.pq_mark()) ||
+            (E.activities_initialized() && node.e_act_mark > E.act_mark()) ||
+            node.r_vs_mark > R.vs_mark() || node.r_sol_mark > R.sol_mark() ||
             std::cmp_greater(node.sol_undo_mark, sol_undo.size()) ||
             std::cmp_greater(node.lhs_undo_mark, lhs_undo.size())) {
             ++st.mark_overshoots;
@@ -605,9 +608,12 @@ bool repair_search(PropEngine& E, std::vector<double>& solution, std::vector<dou
         // `pq_notify` triggered by the new branch's E.fix/tighten then
         // erases a var that's no longer in the heap.  R has no PQ active
         // (repair_search never calls init_domain_pq on R), so the default
-        // -1 there is harmless.
+        // -1 there is harmless.  `node.e_act_mark` likewise: Phase 2
+        // arms E's activities under every repairing mode, and
+        // `sync_changes` updates them on each fix/tighten, so they must
+        // unwind with `vs_` (#474).  R never arms them.
         backtrack_sol_lhs(node.sol_undo_mark, node.lhs_undo_mark);
-        E.backtrack_to(node.e_vs_mark, node.e_sol_mark, /*act_mark=*/-1, node.e_pq_mark);
+        E.backtrack_to(node.e_vs_mark, node.e_sol_mark, node.e_act_mark, node.e_pq_mark);
         R.backtrack_to(node.r_vs_mark, node.r_sol_mark);
         total_viol = node.violation;
         rebuild_violated();
@@ -692,11 +698,13 @@ bool repair_search(PropEngine& E, std::vector<double>& solution, std::vector<dou
 
         // Push alternative first (explored second), then preferred (explored first)
         const HighsInt cur_e_pq = E.pq_initialized() ? E.pq_mark() : -1;
+        const HighsInt cur_e_act = E.activities_initialized() ? E.act_mark() : -1;
         Q.push_back({alternative.var, alternative.val, alternative.is_fix, alternative.is_lb,
-                     cur_e_vs, cur_e_sol, cur_e_pq, cur_r_vs, cur_r_sol, cur_sol, cur_lhs,
-                     total_viol});
+                     cur_e_vs, cur_e_sol, cur_e_pq, cur_e_act, cur_r_vs, cur_r_sol, cur_sol,
+                     cur_lhs, total_viol});
         Q.push_back({preferred.var, preferred.val, preferred.is_fix, preferred.is_lb, cur_e_vs,
-                     cur_e_sol, cur_e_pq, cur_r_vs, cur_r_sol, cur_sol, cur_lhs, total_viol});
+                     cur_e_sol, cur_e_pq, cur_e_act, cur_r_vs, cur_r_sol, cur_sol, cur_lhs,
+                     total_viol});
 
         // Check progress -- jump to the best open node if stuck (paper
         // Fig. 5 lines 18-19, Sect. 5.1: "if we detect that we are not
@@ -753,8 +761,8 @@ bool repair_search(PropEngine& E, std::vector<double>& solution, std::vector<dou
     // best state *visited* instead -- the (solution, lhs_cache) snapshot
     // line 17's improvement test took -- and that is a **choice, not a
     // necessity**: every `RepairSearchNode` carries a complete set of
-    // restore marks (`e_vs_mark`, `e_sol_mark`, `e_pq_mark`, `r_vs_mark`,
-    // `r_sol_mark`, `sol_undo_mark`, `lhs_undo_mark`), which is exactly
+    // restore marks (`e_vs_mark`, `e_sol_mark`, `e_pq_mark`, `e_act_mark`,
+    // `r_vs_mark`, `r_sol_mark`, `sol_undo_mark`, `lhs_undo_mark`), which is exactly
     // what the head of the loop above replays on every iteration, so line
     // 27 is implementable here verbatim.
     //

@@ -594,7 +594,7 @@ TEST_CASE("RepairSearch: the progress threshold decides the search",
 
 namespace {
 
-// A node carrying the same value in all seven undo marks, which is the
+// A node carrying the same value in all eight undo marks, which is the
 // shape the invariant is about; `var` is the label the cases identify it
 // by and plays no part in the drop rule.
 RepairSearchNode marked_node(HighsInt label, HighsInt mark, double violation) {
@@ -605,6 +605,7 @@ RepairSearchNode marked_node(HighsInt label, HighsInt mark, double violation) {
                             /*e_vs_mark=*/mark,
                             /*e_sol_mark=*/mark,
                             /*e_pq_mark=*/mark,
+                            /*e_act_mark=*/mark,
                             /*r_vs_mark=*/mark,
                             /*r_sol_mark=*/mark,
                             /*sol_undo_mark=*/mark,
@@ -612,11 +613,11 @@ RepairSearchNode marked_node(HighsInt label, HighsInt mark, double violation) {
                             /*violation=*/violation};
 }
 
-// The seven marks, as assignable references, in the order
+// The eight marks, as assignable references, in the order
 // `RepairSearchNode` declares them.  Used to raise exactly one of them.
 std::vector<HighsInt*> marks_of(RepairSearchNode& n) {
-    return {&n.e_vs_mark,  &n.e_sol_mark,    &n.e_pq_mark,    &n.r_vs_mark,
-            &n.r_sol_mark, &n.sol_undo_mark, &n.lhs_undo_mark};
+    return {&n.e_vs_mark, &n.e_sol_mark, &n.e_pq_mark,     &n.e_act_mark,
+            &n.r_vs_mark, &n.r_sol_mark, &n.sol_undo_mark, &n.lhs_undo_mark};
 }
 
 }  // namespace
@@ -669,7 +670,7 @@ TEST_CASE("BacktrackBestOpen: the alt/pref pair at the best node's own marks sur
 
 TEST_CASE("BacktrackBestOpen: any one deeper mark is enough to drop a node",
           "[repair-search][backtrack-best-open]") {
-    // The drop rule is a *componentwise* comparison over all seven marks,
+    // The drop rule is a *componentwise* comparison over all eight marks,
     // and the two cases above cannot see that: there every mark moves
     // together, so an implementation testing only `e_vs_mark` -- or only
     // `sol_undo_mark`, the one `backtrack_sol_lhs` reads -- passes both.
@@ -768,6 +769,58 @@ TEST_CASE("RepairSearch: a jump abandons its subtree instead of corrupting the t
     CHECK(run.stats.best_open_jumps > size_t{0});
     CHECK(run.stats.nodes_abandoned_by_jump > size_t{0});
     CHECK(run.stats.mark_overshoots == size_t{0});
+}
+
+TEST_CASE("RepairSearch: a backtrack unwinds E's row activities with its domain",
+          "[repair-search][activities]") {
+    // Phase 2 arms E's activities under every repairing mode, and
+    // `sync_changes` updates them on each fix/tighten, so a node backtrack
+    // that restores `vs_` and not the activities leaves them describing a
+    // domain the search has left (#474).  Nothing in the search reads them
+    // today, so only a direct comparison sees it: after a search that
+    // unwound abandoned subtrees, every row's maintained [min, max] must
+    // equal the one E's final domain gives, summed here from `E.var(j)`
+    // rather than by the engine's own `init_activities`.
+    const StallModel m;
+    CscMatrix csc =
+        build_csc(StallModel::ncol, StallModel::nrow, m.ar_start, m.ar_index, m.ar_value);
+    // NOLINTNEXTLINE(readability-identifier-naming)
+    PropEngine E(StallModel::ncol, StallModel::nrow, m.ar_start.data(), m.ar_index.data(),
+                 m.ar_value.data(), csc, m.col_lb.data(), m.col_ub.data(), m.row_lo.data(),
+                 m.row_hi.data(), m.integrality.data(), /*feastol=*/1e-6);
+    E.init_activities();
+    std::vector<double> solution(StallModel::ncol, 0.0);
+    std::vector<double> lhs_cache(StallModel::nrow, 0.0);
+    FprScratch scratch;
+    Rng rng(42);
+    Deadline deadline;  // never expires
+    size_t effort_out = 0;
+    RepairSearchStats stats;
+    static_cast<void>(repair_search(E, solution, lhs_cache, m.col_lb.data(), m.col_ub.data(),
+                                    m.row_lo.data(), m.row_hi.data(), /*repair_iterations=*/50,
+                                    /*repair_noise=*/0.75, /*repair_track_best=*/true, rng,
+                                    effort_out, scratch, deadline, &stats,
+                                    /*progress_threshold=*/1));
+
+    // The search must actually have unwound something for the check to bite.
+    REQUIRE(stats.nodes_abandoned_by_jump > size_t{0});
+    CHECK(stats.mark_overshoots == size_t{0});
+    REQUIRE(E.activities_initialized());
+    for (HighsInt i = 0; i < StallModel::nrow; ++i) {
+        double lo = 0.0;
+        double hi = 0.0;
+        for (HighsInt k = m.ar_start[i]; k < m.ar_start[i + 1]; ++k) {
+            const VarState& v = E.var(m.ar_index[k]);
+            const double a = m.ar_value[k];
+            const double x_lo = v.fixed ? v.val : (a > 0 ? v.lb : v.ub);
+            const double x_hi = v.fixed ? v.val : (a > 0 ? v.ub : v.lb);
+            lo += a * x_lo;
+            hi += a * x_hi;
+        }
+        INFO("row " << i);
+        CHECK(E.row_min_activity(i) == Catch::Approx(lo));
+        CHECK(E.row_max_activity(i) == Catch::Approx(hi));
+    }
 }
 
 // ===================================================================
