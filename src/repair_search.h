@@ -80,9 +80,15 @@ struct RepairSearchStats {
     // `fpr_attempt_finish` re-checks every row before anything is
     // emitted.  This is the *Release-mode* observable of the ordering
     // invariant: the tests build with `-DNDEBUG`, so an assert could
-    // not be it.  Seven integer compares per node, against a node that
+    // not be it.  Eight integer compares per node, against a node that
     // costs two propagation fixpoints.
     size_t mark_overshoots = 0;
+    // Nodes whose restore unwound E's row-activity trail (issue #474):
+    // E's activities were armed and the node's `e_act_mark` sat below
+    // the live mark.  What lets a test of that restore know it had
+    // something to restore, whatever trajectory the standard library's
+    // distributions draw.
+    size_t activity_unwinds = 0;
     // Nodes whose *bound* branch -- the non-binary half of
     // `MoveToDisjunction` -- actually moved the incumbent point (issue
     // #131).  Before #131 this was zero on every model: the disjunction

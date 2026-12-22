@@ -785,15 +785,16 @@ TEST_CASE("RepairSearch: a backtrack unwinds E's row activities with its domain"
     //
     // Twenty seeds rather than one: the trajectory depends on
     // `std::uniform_int_distribution`, which libstdc++ and libc++ draw
-    // differently, so no single seed is guaranteed to unwind a sync on
-    // both.  The consistency check holds on every trajectory; the guard
-    // only asks that the seeds between them jumped.  With the backtrack
-    // passing no activity mark, this fails on libc++ (rows 2, 4, 5 and 6
-    // at seed 42 alone).
+    // differently, so no single seed is guaranteed to unwind an activity
+    // change on both.  The consistency check holds on every trajectory,
+    // and the guard reads `activity_unwinds`, so it asks for the event
+    // the check needs rather than a proxy.  With the backtrack passing no
+    // activity mark, this fails on libc++ (rows 2, 4, 5 and 6 at seed 42
+    // alone).
     const StallModel m;
     CscMatrix csc =
         build_csc(StallModel::ncol, StallModel::nrow, m.ar_start, m.ar_index, m.ar_value);
-    size_t abandoned = 0;
+    size_t unwinds = 0;
     for (unsigned seed = 42; seed < 62; ++seed) {
         INFO("seed " << seed);
         // NOLINTNEXTLINE(readability-identifier-naming)
@@ -813,7 +814,7 @@ TEST_CASE("RepairSearch: a backtrack unwinds E's row activities with its domain"
                                         /*repair_noise=*/0.75, /*repair_track_best=*/true, rng,
                                         effort_out, scratch, deadline, &stats,
                                         /*progress_threshold=*/1));
-        abandoned += stats.nodes_abandoned_by_jump;
+        unwinds += stats.activity_unwinds;
         CHECK(stats.mark_overshoots == size_t{0});
         REQUIRE(E.activities_initialized());
         for (HighsInt i = 0; i < StallModel::nrow; ++i) {
@@ -832,8 +833,9 @@ TEST_CASE("RepairSearch: a backtrack unwinds E's row activities with its domain"
             CHECK(E.row_max_activity(i) == Catch::Approx(hi));
         }
     }
-    // The searches must actually have unwound something for the check to bite.
-    CHECK(abandoned > size_t{0});
+    // Some restore must actually have unwound an activity change for the
+    // check to bite.
+    CHECK(unwinds > size_t{0});
 }
 
 // ===================================================================

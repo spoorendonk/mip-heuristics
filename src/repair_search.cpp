@@ -354,7 +354,7 @@ bool apply_branch_to_r(PropEngine& R, const RepairSearchNode& node) {
 
 }  // namespace
 
-// Cognitive complexity 68 (threshold 25).  Kept whole: RepairSearch from Fig. 5 in full, including
+// Cognitive complexity 82 (threshold 25).  Kept whole: RepairSearch from Fig. 5 in full, including
 // the secondary backtracks and the e_pq_mark / e_act_mark threading that keeps E's domain PQ and
 // row activities consistent.
 // Decomposing it would move work across a worker's inner loop, and the
@@ -614,6 +614,9 @@ bool repair_search(PropEngine& E, std::vector<double>& solution, std::vector<dou
         // curated `kStratLocks` RepairSearch config among them), and
         // `sync_changes` updates them on each fix/tighten, so they must
         // unwind with `vs_` (#474).  R never arms them.
+        if (node.e_act_mark >= 0 && node.e_act_mark < E.act_mark()) {
+            ++st.activity_unwinds;
+        }
         backtrack_sol_lhs(node.sol_undo_mark, node.lhs_undo_mark);
         E.backtrack_to(node.e_vs_mark, node.e_sol_mark, node.e_act_mark, node.e_pq_mark);
         R.backtrack_to(node.r_vs_mark, node.r_sol_mark);
