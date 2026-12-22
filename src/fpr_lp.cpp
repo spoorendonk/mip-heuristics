@@ -168,6 +168,7 @@ namespace {
 std::atomic<size_t> g_dispatch_count{0};
 std::atomic<size_t> g_fj_lane_builds{0};
 std::atomic<size_t> g_reused_analytic_centers{0};
+std::atomic<size_t> g_centred_own_analytic_centers{0};
 
 // An arm binds a NamedConfig to the LP reference pointer it requires.
 struct LpArm {
@@ -305,12 +306,13 @@ SetupResult build_setup(HighsMipSolver& mipsolver, size_t max_effort, const Dead
     // it is what stops the *setup* from carrying on with a reference the
     // clock denied it.
     //
-    // HiGHS's own root analytic center, when usable, is the better
-    // reference and costs nothing more, so it replaces our solve.
-    // `startAnalyticCenterComputation` solves the same zero-objective LP
-    // over the same presolved model, with IPM, centring on and crossover
-    // off, and reports `kOptimal` only when centring succeeded; our solve
-    // runs without centring, so its point is merely interior.  The flag
+    // HiGHS's own root analytic center, when usable, costs nothing more,
+    // so it replaces our solve.  `startAnalyticCenterComputation` solves
+    // the same zero-objective LP over the same presolved model, with IPX,
+    // centring on and crossover off, and reports `kOptimal` only when
+    // centring succeeded; our solve runs the same way, so when HiGHS's is
+    // missing (`mip_find_analytic_centre` off) or uncentred, ours is still
+    // a centred point whenever centring succeeds here.  The flag
     // is read first: until `finishAnalyticCenterComputation` syncs the
     // task and sets it, the vector is the task's to write.  A restart
     // after an incumbent keeps the flag but clears the status and the
@@ -321,8 +323,12 @@ SetupResult build_setup(HighsMipSolver& mipsolver, size_t max_effort, const Dead
         s.analytic_center = mipdata->analyticCenter;
         g_reused_analytic_centers.fetch_add(1, std::memory_order_relaxed);
     } else {
-        s.analytic_center = compute_analytic_center(mipsolver, /*use_objective=*/false, deadline,
-                                                    out.lp_iterations);
+        bool centred = false;
+        s.analytic_center =
+            compute_analytic_center(mipsolver, deadline, out.lp_iterations, centred);
+        if (centred) {
+            g_centred_own_analytic_centers.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     const double* ac_ptr = s.analytic_center.empty() ? lp_ptr : s.analytic_center.data();
 
@@ -825,13 +831,15 @@ SetupProbe probe_setup(HighsMipSolver& mipsolver, size_t max_effort) {
 DispatchCounts dispatch_counts() {
     return {g_dispatch_count.load(std::memory_order_relaxed),
             g_fj_lane_builds.load(std::memory_order_relaxed),
-            g_reused_analytic_centers.load(std::memory_order_relaxed)};
+            g_reused_analytic_centers.load(std::memory_order_relaxed),
+            g_centred_own_analytic_centers.load(std::memory_order_relaxed)};
 }
 
 void reset_dispatch_counts() {
     g_dispatch_count.store(0, std::memory_order_relaxed);
     g_fj_lane_builds.store(0, std::memory_order_relaxed);
     g_reused_analytic_centers.store(0, std::memory_order_relaxed);
+    g_centred_own_analytic_centers.store(0, std::memory_order_relaxed);
 }
 
 std::vector<LpArmInfo> lp_arm_table() {

@@ -301,12 +301,13 @@ TEST_CASE("fpr_lp: select_ref returns the pointer its LpRefClass names", "[fpr_l
 }
 
 // HiGHS's root analytic center replaces the dive setup's own zero-obj IPM
-// solve when HiGHS computed one, and the setup solves its own when it did
-// not.  Asserted through a real solve rather than on the condition alone:
-// what can break is the wiring in `build_setup`, which only a solved root
-// reaches (`probe_setup` stops at the LP-status check on a bare solver).
-// flugpl's root analytic center is centred.
-TEST_CASE("fpr_lp: the dive setup reuses HiGHS's analytic center only when there is one",
+// solve when HiGHS computed one, and the setup solves its own, centred,
+// when it did not.  Asserted through a real solve rather than on the
+// condition alone: what can break is the wiring in `build_setup`, which
+// only a solved root reaches (`probe_setup` stops at the LP-status check on
+// a bare solver).  flugpl's analytic center centres, so a solve of our own
+// that is not counted centred did not ask for centring.
+TEST_CASE("fpr_lp: the dive setup reuses HiGHS's analytic center or centres its own",
           "[fpr_lp][mode-matrix]") {
     const auto solve_flugpl = [](bool find_analytic_centre) {
         fpr_lp::reset_dispatch_counts();
@@ -323,10 +324,12 @@ TEST_CASE("fpr_lp: the dive setup reuses HiGHS's analytic center only when there
     const auto with_centre = solve_flugpl(true);
     REQUIRE(with_centre.dispatches >= 1);
     CHECK(with_centre.reused_analytic_centers >= 1);
+    CHECK(with_centre.centred_own_analytic_centers == 0);
 
     const auto without_centre = solve_flugpl(false);
     REQUIRE(without_centre.dispatches >= 1);
     CHECK(without_centre.reused_analytic_centers == 0);
+    CHECK(without_centre.centred_own_analytic_centers >= 1);
 }
 
 // ── Observability: fpr_lp reports its spend (#94) ──

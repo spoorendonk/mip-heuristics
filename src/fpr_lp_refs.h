@@ -31,12 +31,15 @@ struct Deadline;
 // it did, an expiry here was silently absorbed by the `lp_ptr` fallback and
 // the setup went on to build all ten variable orders.
 
-// Solve the LP relaxation without objective using barrier (no crossover)
-// to obtain the analytic center. Returns col_value vector.  Adds the LP
-// iterations spent (simplex + IPM + crossover) to `lp_iterations` so the
-// caller can charge them against the shared B&B heuristic budget.
-std::vector<double> compute_analytic_center(const HighsMipSolver& mipsolver, bool use_objective,
-                                            const Deadline& deadline, int64_t& lp_iterations);
+// Solve the LP relaxation without objective using IPX with centring (no
+// crossover, no presolve) to obtain the analytic center, as HiGHS's root
+// one is computed. Returns col_value vector, and sets `centred` when
+// centring succeeded.  Adds the LP iterations spent (simplex + IPM +
+// crossover) to `lp_iterations` so the caller can charge them against the
+// shared B&B heuristic budget.
+std::vector<double> compute_analytic_center(const HighsMipSolver& mipsolver,
+                                            const Deadline& deadline, int64_t& lp_iterations,
+                                            bool& centred);
 
 // Solve the LP relaxation without objective using simplex to obtain a vertex.
 // Adds the LP iterations spent to `lp_iterations` as above.

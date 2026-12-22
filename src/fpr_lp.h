@@ -47,6 +47,8 @@ struct DispatchCounts {
     // Setups that took HiGHS's root analytic center rather than solving
     // their own zero-objective IPM LP.
     size_t reused_analytic_centers = 0;
+    // Setups that solved their own and whose centring succeeded.
+    size_t centred_own_analytic_centers = 0;
 };
 DispatchCounts dispatch_counts();
 void reset_dispatch_counts();

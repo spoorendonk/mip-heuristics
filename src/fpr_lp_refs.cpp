@@ -47,17 +47,19 @@ void set_option_or_die(Highs& highs, const char* name, T value) {
     }
 }
 
-// Solve an LP relaxation of the presolved MIP model.
-// use_ipm: barrier solver (analytic center); otherwise simplex (vertex).
-// run_crossover: false disables crossover (for analytic center).
-// use_objective: true uses model cost; false uses zero objective.
+// Solve the zero-objective LP relaxation of the presolved MIP model.
+// analytic_center: IPX with centring, as HiGHS's own root analytic center
+// (`HighsMipSolverData::startAnalyticCenterComputation`) runs it; `centred`
+// is set when centring succeeded.  Otherwise HiGHS's default LP solver
+// (simplex, a vertex).
 // lp_iterations: incremented by the LP iterations this solve consumed
 // (simplex + IPM + crossover counts summed — a deliberate simple proxy;
 // an IPM iteration costs more than a simplex one, but the counts are
 // small and only feed the shared B&B heuristic-budget accounting).
-std::vector<double> solve_lp_relaxation(const HighsMipSolver& mipsolver, bool use_ipm,
-                                        bool run_crossover, bool use_objective,
-                                        const Deadline& deadline, int64_t& lp_iterations) {
+std::vector<double> solve_lp_relaxation(const HighsMipSolver& mipsolver, bool analytic_center,
+                                        const Deadline& deadline, int64_t& lp_iterations,
+                                        bool& centred) {
+    centred = false;
     // Respect the outer MIP time limit: never exceed what remains, cap at 30s.
     // Once the deadline has passed there is nothing to hand a sub-solver, and
     // 0.0 is not a way to say so: HiGHS's LP presolve guards its own timeout
@@ -99,23 +101,21 @@ std::vector<double> solve_lp_relaxation(const HighsMipSolver& mipsolver, bool us
     lp.a_matrix_.start_ = mipdata.ARstart_;
     lp.a_matrix_.index_ = mipdata.ARindex_;
     lp.a_matrix_.value_ = mipdata.ARvalue_;
-
-    if (use_objective) {
-        lp.col_cost_ = model->col_cost_;
-        lp.sense_ = model->sense_;
-        lp.offset_ = model->offset_;
-    } else {
-        lp.col_cost_.assign(ncol, 0.0);
-    }
+    lp.col_cost_.assign(ncol, 0.0);
 
     Highs highs;
     set_option_or_die(highs, "output_flag", false);
     set_option_or_die(highs, "time_limit", std::min(30.0, remaining));
-    if (use_ipm) {
-        set_option_or_die(highs, "solver", "ipm");
-    }
-    if (!run_crossover) {
+    if (analytic_center) {
+        // HiGHS's own settings, except its 200-iteration cap: this solve
+        // is bounded by the clock above.  Centring is what makes the point
+        // the analytic center rather than merely interior, and presolve
+        // stays off because postsolve can put integer columns back on
+        // their bounds, which is no center at all (HiGHS's comment there).
+        set_option_or_die(highs, "solver", "ipx");
         set_option_or_die(highs, "run_crossover", "off");
+        set_option_or_die(highs, "run_centring", true);
+        set_option_or_die(highs, "presolve", "off");
     }
 
     highs.passModel(std::move(lp));
@@ -125,6 +125,7 @@ std::vector<double> solve_lp_relaxation(const HighsMipSolver& mipsolver, bool us
     lp_iterations += static_cast<int64_t>(info.simplex_iteration_count) +
                      static_cast<int64_t>(info.ipm_iteration_count) +
                      static_cast<int64_t>(info.crossover_iteration_count);
+    centred = info.centring_status == kCentringStatusSuccess;
 
     const auto& sol = highs.getSolution();
     if (std::cmp_equal(sol.col_value.size(), ncol)) {
@@ -135,15 +136,16 @@ std::vector<double> solve_lp_relaxation(const HighsMipSolver& mipsolver, bool us
 
 }  // namespace
 
-std::vector<double> compute_analytic_center(const HighsMipSolver& mipsolver, bool use_objective,
-                                            const Deadline& deadline, int64_t& lp_iterations) {
-    return solve_lp_relaxation(mipsolver, /*use_ipm=*/true,
-                               /*run_crossover=*/false, use_objective, deadline, lp_iterations);
+std::vector<double> compute_analytic_center(const HighsMipSolver& mipsolver,
+                                            const Deadline& deadline, int64_t& lp_iterations,
+                                            bool& centred) {
+    return solve_lp_relaxation(mipsolver, /*analytic_center=*/true, deadline, lp_iterations,
+                               centred);
 }
 
 std::vector<double> compute_zero_obj_vertex(const HighsMipSolver& mipsolver,
                                             const Deadline& deadline, int64_t& lp_iterations) {
-    return solve_lp_relaxation(mipsolver, /*use_ipm=*/false,
-                               /*run_crossover=*/true, /*use_objective=*/false, deadline,
-                               lp_iterations);
+    bool centred = false;
+    return solve_lp_relaxation(mipsolver, /*analytic_center=*/false, deadline, lp_iterations,
+                               centred);
 }
