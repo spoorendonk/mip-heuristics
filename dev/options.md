@@ -2347,7 +2347,8 @@ carries the same coverage gap #117's setup bail-outs do.
   recorded before the fix. Nothing in the presolve chain is truncated —
   Scylla is last in `kChain`.
 - **One reference LP solve**, `fpr_lp` only (#118). Its setup solves an
-  analytic-center LP and a zero-objective vertex LP before the arms, and
+  analytic-center LP (unless HiGHS's own root analytic center is centred,
+  #472) and a zero-objective vertex LP before the arms, and
   each is handed `min(30 s, Deadline::remaining())` — so unlike the
   variable orders beside them these were *already* bounded by the
   deadline, and remain the floor only at their own granularity, which is

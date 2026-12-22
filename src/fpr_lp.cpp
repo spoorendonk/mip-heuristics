@@ -115,10 +115,6 @@ const double* select_ref(LpRefClass ref_class, const double* ac, const double* z
     return nullptr;
 }
 
-bool stock_analytic_center_usable(bool centred, std::size_t size, std::size_t ncol) {
-    return centred && size == ncol;
-}
-
 // See the declaration in fpr_lp.h for the semantics.  A free function and
 // not four lines inlined into `run` for the reason `select_ref` above is
 // one: the arithmetic is the whole of what `mip_heuristic_fpr_lp_effort`
@@ -171,6 +167,7 @@ namespace {
 // synchronization).
 std::atomic<size_t> g_dispatch_count{0};
 std::atomic<size_t> g_fj_lane_builds{0};
+std::atomic<size_t> g_reused_analytic_centers{0};
 
 // An arm binds a NamedConfig to the LP reference pointer it requires.
 struct LpArm {
@@ -306,15 +303,23 @@ SetupResult build_setup(HighsMipSolver& mipsolver, size_t max_effort, const Dead
     // solve is itself bounded — it gets what is left of the deadline,
     // capped at 30 s — so the poll after it is not what stops the solve;
     // it is what stops the *setup* from carrying on with a reference the
-    // clock denied it.  HiGHS's own root analytic center, when centred,
-    // is the better reference and costs nothing more: reuse it, and solve
-    // our own only when it is missing (`stock_analytic_center_usable`).
-    // The flag first: the vector is HiGHS's to write until its task syncs.
+    // clock denied it.
+    //
+    // HiGHS's own root analytic center, when usable, is the better
+    // reference and costs nothing more, so it replaces our solve.
+    // `startAnalyticCenterComputation` solves the same zero-objective LP
+    // over the same presolved model, with IPM, centring on and crossover
+    // off, and reports `kOptimal` only when centring succeeded; our solve
+    // runs without centring, so its point is merely interior.  The flag
+    // is read first: until `finishAnalyticCenterComputation` syncs the
+    // task and sets it, the vector is the task's to write.  A restart
+    // after an incumbent keeps the flag but clears the status and the
+    // vector, and the width check refuses any other mismatch.
     if (mipdata->analyticCenterComputed &&
-        stock_analytic_center_usable(mipdata->analyticCenterStatus == HighsModelStatus::kOptimal,
-                                     mipdata->analyticCenter.size(),
-                                     static_cast<std::size_t>(ncol))) {
+        mipdata->analyticCenterStatus == HighsModelStatus::kOptimal &&
+        std::cmp_equal(mipdata->analyticCenter.size(), ncol)) {
         s.analytic_center = mipdata->analyticCenter;
+        g_reused_analytic_centers.fetch_add(1, std::memory_order_relaxed);
     } else {
         s.analytic_center = compute_analytic_center(mipsolver, /*use_objective=*/false, deadline,
                                                     out.lp_iterations);
@@ -819,12 +824,14 @@ SetupProbe probe_setup(HighsMipSolver& mipsolver, size_t max_effort) {
 
 DispatchCounts dispatch_counts() {
     return {g_dispatch_count.load(std::memory_order_relaxed),
-            g_fj_lane_builds.load(std::memory_order_relaxed)};
+            g_fj_lane_builds.load(std::memory_order_relaxed),
+            g_reused_analytic_centers.load(std::memory_order_relaxed)};
 }
 
 void reset_dispatch_counts() {
     g_dispatch_count.store(0, std::memory_order_relaxed);
     g_fj_lane_builds.store(0, std::memory_order_relaxed);
+    g_reused_analytic_centers.store(0, std::memory_order_relaxed);
 }
 
 std::vector<LpArmInfo> lp_arm_table() {

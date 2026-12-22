@@ -300,14 +300,33 @@ TEST_CASE("fpr_lp: select_ref returns the pointer its LpRefClass names", "[fpr_l
     CHECK(fpr_lp::select_ref(fpr_lp::LpRefClass::kFullObjLp, ac, zv, lp) == lp);
 }
 
-// HiGHS's root analytic center replaces fpr_lp's own zero-obj IPM solve
-// only when it is centred and has the model's width.
-TEST_CASE("fpr_lp: HiGHS's analytic center is reused only when centred and sized",
+// HiGHS's root analytic center replaces the dive setup's own zero-obj IPM
+// solve when HiGHS computed one, and the setup solves its own when it did
+// not.  Asserted through a real solve rather than on the condition alone:
+// what can break is the wiring in `build_setup`, which only a solved root
+// reaches (`probe_setup` stops at the LP-status check on a bare solver).
+// flugpl's root analytic center is centred.
+TEST_CASE("fpr_lp: the dive setup reuses HiGHS's analytic center only when there is one",
           "[fpr_lp][mode-matrix]") {
-    CHECK(fpr_lp::stock_analytic_center_usable(true, 7, 7));
-    CHECK_FALSE(fpr_lp::stock_analytic_center_usable(false, 7, 7));
-    CHECK_FALSE(fpr_lp::stock_analytic_center_usable(true, 0, 7));
-    CHECK_FALSE(fpr_lp::stock_analytic_center_usable(true, 6, 7));
+    const auto solve_flugpl = [](bool find_analytic_centre) {
+        fpr_lp::reset_dispatch_counts();
+        Highs h;
+        h.setOptionValue("output_flag", false);
+        select_heuristics(h, "fpr_lp");
+        reach_fpr_lp_dive(h);
+        require_option(h, "mip_find_analytic_centre", find_analytic_centre);
+        REQUIRE(h.readModel(instances_dir() + "/flugpl.mps") == HighsStatus::kOk);
+        REQUIRE(h.run() == HighsStatus::kOk);
+        return fpr_lp::dispatch_counts();
+    };
+
+    const auto with_centre = solve_flugpl(true);
+    REQUIRE(with_centre.dispatches >= 1);
+    CHECK(with_centre.reused_analytic_centers >= 1);
+
+    const auto without_centre = solve_flugpl(false);
+    REQUIRE(without_centre.dispatches >= 1);
+    CHECK(without_centre.reused_analytic_centers == 0);
 }
 
 // ── Observability: fpr_lp reports its spend (#94) ──

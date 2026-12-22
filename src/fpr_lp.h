@@ -44,6 +44,9 @@ struct DispatchCounts {
     // FJ searches the LP persona's lane started (#217,
     // `mip_heuristic_fj_lp_persona`), resets of its worker included (#323).
     size_t fj_lane_builds = 0;
+    // Setups that took HiGHS's root analytic center rather than solving
+    // their own zero-objective IPM LP.
+    size_t reused_analytic_centers = 0;
 };
 DispatchCounts dispatch_counts();
 void reset_dispatch_counts();

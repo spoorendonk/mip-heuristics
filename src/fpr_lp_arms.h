@@ -20,7 +20,6 @@
 
 #include "fpr_strategies.h"
 
-#include <cstddef>
 #include <vector>
 
 namespace fpr_lp {
@@ -80,15 +79,5 @@ std::vector<LpArmInfo> lp_arm_table();
 // enumerators that already exist, extended to one added later.
 const double* select_ref(LpRefClass ref_class, const double* ac, const double* zv,
                          const double* lp);
-
-// Whether HiGHS's own root analytic center can stand in for the zero-obj
-// IPM solve `build_setup` would otherwise run. HiGHS computes it in
-// `HighsMipSolverData::startAnalyticCenterComputation` (zero objective,
-// IPM, centring on, crossover off) and reports an optimal status only when
-// centring succeeded, so `centred` is that status being optimal; the size
-// check refuses a point for a model of another width. Call it only once
-// HiGHS's `analyticCenterComputed` is set: until then its task may still be
-// writing the vector. A pure function so a test can pin every case.
-bool stock_analytic_center_usable(bool centred, std::size_t size, std::size_t ncol);
 
 }  // namespace fpr_lp
