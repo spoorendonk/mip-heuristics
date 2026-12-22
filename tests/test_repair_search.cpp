@@ -773,54 +773,67 @@ TEST_CASE("RepairSearch: a jump abandons its subtree instead of corrupting the t
 
 TEST_CASE("RepairSearch: a backtrack unwinds E's row activities with its domain",
           "[repair-search][activities]") {
-    // Phase 2 arms E's activities under every repairing mode, and
-    // `sync_changes` updates them on each fix/tighten, so a node backtrack
-    // that restores `vs_` and not the activities leaves them describing a
-    // domain the search has left (#474).  Nothing in the search reads them
-    // today, so only a direct comparison sees it: after a search that
-    // unwound abandoned subtrees, every row's maintained [min, max] must
-    // equal the one E's final domain gives, summed here from `E.var(j)`
-    // rather than by the engine's own `init_activities`.
+    // Phase 2 arms E's activities under a `kLoosedyn` value strategy (the
+    // curated `{kStratLocks, kRepairSearch}` config), and `sync_changes`
+    // updates them on each fix/tighten, so a node backtrack that restores
+    // `vs_` and not the activities leaves them describing a domain the
+    // search has left (#474).  Nothing in the search reads them today, so
+    // only a direct comparison sees it: after a search that unwound
+    // abandoned subtrees, every row's maintained [min, max] must equal the
+    // one E's final domain gives, summed here from `E.var(j)` rather than
+    // by the engine's own `init_activities`.
+    //
+    // Twenty seeds rather than one: the trajectory depends on
+    // `std::uniform_int_distribution`, which libstdc++ and libc++ draw
+    // differently, so no single seed is guaranteed to unwind a sync on
+    // both.  The consistency check holds on every trajectory; the guard
+    // only asks that the seeds between them jumped.  With the backtrack
+    // passing no activity mark, this fails on libc++ (rows 2, 4, 5 and 6
+    // at seed 42 alone).
     const StallModel m;
     CscMatrix csc =
         build_csc(StallModel::ncol, StallModel::nrow, m.ar_start, m.ar_index, m.ar_value);
-    // NOLINTNEXTLINE(readability-identifier-naming)
-    PropEngine E(StallModel::ncol, StallModel::nrow, m.ar_start.data(), m.ar_index.data(),
-                 m.ar_value.data(), csc, m.col_lb.data(), m.col_ub.data(), m.row_lo.data(),
-                 m.row_hi.data(), m.integrality.data(), /*feastol=*/1e-6);
-    E.init_activities();
-    std::vector<double> solution(StallModel::ncol, 0.0);
-    std::vector<double> lhs_cache(StallModel::nrow, 0.0);
-    FprScratch scratch;
-    Rng rng(42);
-    Deadline deadline;  // never expires
-    size_t effort_out = 0;
-    RepairSearchStats stats;
-    static_cast<void>(repair_search(E, solution, lhs_cache, m.col_lb.data(), m.col_ub.data(),
-                                    m.row_lo.data(), m.row_hi.data(), /*repair_iterations=*/50,
-                                    /*repair_noise=*/0.75, /*repair_track_best=*/true, rng,
-                                    effort_out, scratch, deadline, &stats,
-                                    /*progress_threshold=*/1));
-
-    // The search must actually have unwound something for the check to bite.
-    REQUIRE(stats.nodes_abandoned_by_jump > size_t{0});
-    CHECK(stats.mark_overshoots == size_t{0});
-    REQUIRE(E.activities_initialized());
-    for (HighsInt i = 0; i < StallModel::nrow; ++i) {
-        double lo = 0.0;
-        double hi = 0.0;
-        for (HighsInt k = m.ar_start[i]; k < m.ar_start[i + 1]; ++k) {
-            const VarState& v = E.var(m.ar_index[k]);
-            const double a = m.ar_value[k];
-            const double x_lo = v.fixed ? v.val : (a > 0 ? v.lb : v.ub);
-            const double x_hi = v.fixed ? v.val : (a > 0 ? v.ub : v.lb);
-            lo += a * x_lo;
-            hi += a * x_hi;
+    size_t abandoned = 0;
+    for (unsigned seed = 42; seed < 62; ++seed) {
+        INFO("seed " << seed);
+        // NOLINTNEXTLINE(readability-identifier-naming)
+        PropEngine E(StallModel::ncol, StallModel::nrow, m.ar_start.data(), m.ar_index.data(),
+                     m.ar_value.data(), csc, m.col_lb.data(), m.col_ub.data(), m.row_lo.data(),
+                     m.row_hi.data(), m.integrality.data(), /*feastol=*/1e-6);
+        E.init_activities();
+        std::vector<double> solution(StallModel::ncol, 0.0);
+        std::vector<double> lhs_cache(StallModel::nrow, 0.0);
+        FprScratch scratch;
+        Rng rng(seed);
+        Deadline deadline;  // never expires
+        size_t effort_out = 0;
+        RepairSearchStats stats;
+        static_cast<void>(repair_search(E, solution, lhs_cache, m.col_lb.data(), m.col_ub.data(),
+                                        m.row_lo.data(), m.row_hi.data(), /*repair_iterations=*/50,
+                                        /*repair_noise=*/0.75, /*repair_track_best=*/true, rng,
+                                        effort_out, scratch, deadline, &stats,
+                                        /*progress_threshold=*/1));
+        abandoned += stats.nodes_abandoned_by_jump;
+        CHECK(stats.mark_overshoots == size_t{0});
+        REQUIRE(E.activities_initialized());
+        for (HighsInt i = 0; i < StallModel::nrow; ++i) {
+            double lo = 0.0;
+            double hi = 0.0;
+            for (HighsInt k = m.ar_start[i]; k < m.ar_start[i + 1]; ++k) {
+                const VarState& v = E.var(m.ar_index[k]);
+                const double a = m.ar_value[k];
+                const double lb = v.fixed ? v.val : v.lb;
+                const double ub = v.fixed ? v.val : v.ub;
+                lo += a * (a > 0 ? lb : ub);
+                hi += a * (a > 0 ? ub : lb);
+            }
+            INFO("row " << i);
+            CHECK(E.row_min_activity(i) == Catch::Approx(lo));
+            CHECK(E.row_max_activity(i) == Catch::Approx(hi));
         }
-        INFO("row " << i);
-        CHECK(E.row_min_activity(i) == Catch::Approx(lo));
-        CHECK(E.row_max_activity(i) == Catch::Approx(hi));
     }
+    // The searches must actually have unwound something for the check to bite.
+    CHECK(abandoned > size_t{0});
 }
 
 // ===================================================================

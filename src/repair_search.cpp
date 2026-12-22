@@ -355,7 +355,8 @@ bool apply_branch_to_r(PropEngine& R, const RepairSearchNode& node) {
 }  // namespace
 
 // Cognitive complexity 68 (threshold 25).  Kept whole: RepairSearch from Fig. 5 in full, including
-// the secondary backtracks and the e_pq_mark threading that keeps E's domain PQ consistent.
+// the secondary backtracks and the e_pq_mark / e_act_mark threading that keeps E's domain PQ and
+// row activities consistent.
 // Decomposing it would move work across a worker's inner loop, and the
 // closeout takes no unmeasured performance risk; the standards also rank
 // fidelity to the reference algorithm above mechanical extraction.
@@ -609,7 +610,8 @@ bool repair_search(PropEngine& E, std::vector<double>& solution, std::vector<dou
         // erases a var that's no longer in the heap.  R has no PQ active
         // (repair_search never calls init_domain_pq on R), so the default
         // -1 there is harmless.  `node.e_act_mark` likewise: Phase 2
-        // arms E's activities under every repairing mode, and
+        // arms E's activities under a `kLoosedyn` value strategy (the
+        // curated `kStratLocks` RepairSearch config among them), and
         // `sync_changes` updates them on each fix/tighten, so they must
         // unwind with `vs_` (#474).  R never arms them.
         backtrack_sol_lhs(node.sol_undo_mark, node.lhs_undo_mark);

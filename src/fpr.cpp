@@ -256,9 +256,9 @@ void FprWorker::select_config_for_current_attempt() {
     // curated list is the paper's, and nothing has measured the wider
     // grid.  `repair_search` restores both E's domain PQ (`e_pq_mark`)
     // and its row activities (`e_act_mark`, #474) on every backtrack, so
-    // no pairing is unsafe; the activities are armed under every
-    // repairing mode, so the curated `{2, kRepairSearch}` already enters
-    // the search with them live.  Multi-attempt looping inside
+    // no pairing is unsafe.  The activities are armed under any
+    // `kLoosedyn` value strategy, so the curated `{2, kRepairSearch}`
+    // (`kStratLocks`) already enters the search with them live.  Multi-attempt looping inside
     // `run_attempt` still lets fast workers fill the slice by cycling
     // through the 8-config list, which the issue's #1 acceptance bullet
     // (FPR CPU% on tbfp-network) cares about.

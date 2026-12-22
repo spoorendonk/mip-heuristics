@@ -51,12 +51,14 @@ struct RepairSearchNode {
                           // so this is a defensive guard for any future
                           // caller that does.
     HighsInt e_act_mark;  // E activity mark (-1 if activities not
-                          // initialized).  Phase 2 arms them under every
-                          // repairing mode (`fpr_attempt_begin`), so each
-                          // `sync_changes` fix/tighten pushes onto E's
-                          // activity trail; without this target a backtrack
-                          // restores `vs_` but leaves the activities
-                          // describing a domain the search left (#474).
+                          // initialized).  Phase 2 arms them under a
+                          // `kLoosedyn` value strategy (`fpr_attempt_begin`),
+                          // which the curated `{kStratLocks, kRepairSearch}`
+                          // config uses, so each `sync_changes` fix/tighten
+                          // pushes onto E's activity trail; without this
+                          // target a backtrack restores `vs_` but leaves the
+                          // activities describing a domain the search left
+                          // (#474).
     HighsInt r_vs_mark;   // R undo marks
     HighsInt r_sol_mark;
     HighsInt sol_undo_mark;  // solution undo mark
