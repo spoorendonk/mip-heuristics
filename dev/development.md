@@ -19,13 +19,15 @@ Setup: install `clangd-lsp@claude-plugins-official` plus `clangd` (`apt install 
 
 - `set(CMAKE_EXPORT_COMPILE_COMMANDS ON)` for clang-tidy.
 - Use FetchContent for dependencies.
-- A single root `CMakeLists.txt`; per-directory files would only add indirection.
+- A single root `CMakeLists.txt`, with modules in `cmake/`; per-directory files would only add indirection.
+- `-Werror=unused-result` and `-Werror=switch` go on every library and test target of ours and stay off HiGHS's.
+- Keep path-valued defines off target-wide compile definitions, or ccache misses across worktrees (*Development Workflow*, below).
 - **Consumable as a subproject.** `highs` and `mip_heuristics_core` are the consumer-facing targets, and a parent's `FetchContent` / `add_subdirectory` gets no tests, lint gates or hooks of ours: tests, Catch2, the bench and docs checks and the lint gates sit behind `MIP_HEURISTICS_BUILD_TESTS` (default `PROJECT_IS_TOP_LEVEL`, via an early `return()` in the root file), hook installation defaults the same way, and `MIP_HEURISTICS_INSTRUMENT` follows `MIP_HEURISTICS_BUILD_TESTS`. HiGHS's own extra targets (`highs-bin`, `highs_extras`, CPack, install rules) still come along — they are upstream's. Consumer-facing targets go **above** that `return()`; anything development-only goes below it. Set HiGHS's switches (`BUILD_TESTING`, `BUILD_SHARED_LIBS`, …) as normal variables, never `CACHE FORCE`, which would overwrite the parent's. A parent's own HiGHS patches go through `MIP_HEURISTICS_EXTRA_HIGHS_PATCHES` (scripts run after ours in the same `PATCH_COMMAND`, each hashed into it, in `cmake/FetchHiGHS.cmake`); empty must leave the patch command byte-identical, and no consumer's patch content lives here.
 
 ## Testing (Catch2 v3)
 
 - `TEST_CASE("name", "[tag]")` with `[tag]` filters, in `tests/`. Not GoogleTest.
-- Instances come from HiGHS's own `check/instances/` (path injected as the `INSTANCES_DIR` compile definition).
+- Instances come from HiGHS's own `check/instances/` (path injected as the `INSTANCES_DIR` compile definition on `tests/test_paths.cpp` alone); read them through `instances_dir()`. Characterization tests pin known optimal objectives.
 - `ctest --progress` collapses the running list and `CMAKE_INSTALL_MESSAGE=LAZY` suppresses install chatter. Don't remove these.
 - **`[libstdcxx-stream]` is a reserved tag**: it marks a case that pins what one seed draws. Our engine (`Rng`) is portable, but `std::uniform_int_distribution` and `std::shuffle` over it are implementation-defined, and libc++ draws other values (`uniform_real` and `bernoulli` agree). Where the standard library is libc++ (configure's `MIP_HEURISTICS_LIBCXX`, i.e. macOS), `CMakeLists.txt` appends `~[libstdcxx-stream]` to every `TEST_SPEC`; with libstdc++ (Linux, the gate) nothing is left out. Tag a case only for that reason, never for a failure that a different seed would not explain: FJ finding nothing on egout under arm64 was FMA contraction, fixed by `-ffp-contract=off` on our targets, not a tag.
 - **Building on macOS** (Apple clang, libc++) needs `brew install cmake coreutils doxygen` (ccache optional) and uv, then `uv sync`. coreutils is there for `nproc`, which macOS does not ship: the gate's blocks, which the pre-push hook runs, and the README's build lines take their job count from `nproc`, and on Linux the hook pins the local CI to `hooks.localCiCpus` with taskset, which `nproc` follows and `getconf` would not, so don't replace it. The build works, with two things skipped there and nowhere else: those cases, and `core_boundary`, since upstream unity-builds `libhighs` on Apple and it reads the archive by source-named member. Our targets build with `-ffp-contract=off` (a no-op on baseline x86-64), so arm64 rounds as Linux does. The tidy gate sets `SDKROOT` from `xcrun` itself, since the pinned PyPI clang-tidy finds no SDK on its own. Linux stays the platform the gate is written for.
@@ -50,7 +52,7 @@ Nothing formats on save or at commit. `pre-commit` (wcp's) only **checks**: `cla
 
 **Use the venv's clang tools, not PATH.** The pinned 22.1.8 pair lives in `.venv/bin`, which is the exact path `cmake/Lint.cmake` searches; a different major version formats differently and fails the `clang_format` ctest gate. Both hooks put the main checkout's `.venv/bin` first on PATH for the same reason. `pyproject.toml`'s `[project]` is the Python package (below, *Python package*), but uv never builds it (`package = false`): `uv sync` installs the toolchain and the package's runtime dependency, it carries `requires-python`, so the committed `uv.lock` is the same on every interpreter, and the dev dependency group is the whole Python toolchain. mypy reads `[tool.mypy]`, which names `bench`, `cmake` and `python` and excludes the build trees, whose `_deps` hold HiGHS's and Catch2's own Python; the weekly GitHub run repeats the check.
 
-The hooks are wcp's, in `.githooks/` (CLAUDE.md, Git, Hooks and the Review Receipt). `cmake -B build` also points `core.hooksPath` at them (option `MIP_HEURISTICS_INSTALL_GIT_HOOKS`, ON as the top-level project), leaving an existing `.githooks` value alone and warning rather than clobbering a hooksPath someone else set. `.claude/` is gitignored and not part of the published artifact; `wcp init` writes its permission rules and statusline. A new Claude Code hook must read its file path and command from the hook JSON **on stdin**, never `$CLAUDE_FILE_PATH` (unset by Claude Code — a hook reading it no-ops silently rather than failing). The clang-format and clang-tidy gates deliberately live outside the hooks, as ctest tests labelled `lint` (also run by the weekly GitHub check-up), so a fresh clone still runs them.
+The hooks are wcp's, in `.githooks/` (AGENTS.md, Git, Hooks and the Review Receipt), plain shell that calls no wcp. `pre-push` carries this project's own edit, the Markdown that counts as code (AGENTS.md, README.md, `dev/options.md` and everything under `docs/`): never replace it with wcp's copy whole (`wcp init --force`). The hooks' and AGENTS.md's `wcp:` lines stay, because `wcp doctor` (read-only; run it after a pull or before editing either) reads them to tell an edit from an old version. `cmake -B build` also points `core.hooksPath` at them (option `MIP_HEURISTICS_INSTALL_GIT_HOOKS`, ON as the top-level project), leaving an existing `.githooks` value alone and warning rather than clobbering a hooksPath someone else set. `.claude/` is gitignored and not part of the published artifact; `wcp init` writes its permission rules and statusline. A new Claude Code hook must read its file path and command from the hook JSON **on stdin**, never `$CLAUDE_FILE_PATH` (unset by Claude Code — a hook reading it no-ops silently rather than failing). The clang-format and clang-tidy gates deliberately live outside the hooks, as ctest tests labelled `lint` (also run by the weekly GitHub check-up), so a fresh clone still runs them.
 
 **A push is a clean build and the full suite, in a fresh worktree** under `~/.cache/local-ci`, not in this checkout: it leaves `build/` alone, so pushing during a benchmark no longer deletes the binary under it, but it does load the machine for the length of a HiGHS build. On a shared machine take the lock and cap it: `xk lock -- git push ...`, with `git config hooks.localCiCpus 0-3` in the clone so `-j"$(nproc)"` follows the pin. xk runs on Linux only and refuses on macOS, where the push is the same line without `xk lock --`. ccache makes the second worktree's build cheap only because no compile command carries a worktree-specific path: the user-level `base_dir` rewrites path *arguments*, not `-D` values, so `INSTANCES_DIR` is defined only on `tests/test_paths.cpp` and read through `instances_dir()`. Keep new path-valued defines off target-wide compile definitions.
 
@@ -107,7 +109,24 @@ uv run --only-group docs sphinx-build -W -b html docs build/docs/html
 
 `-W` turns warnings into errors; the build is warning-free. `--only-group docs` installs the Sphinx packages into the venv without building anything.
 
-What each page holds (CLAUDE.md, Docs, has the writing rules and the regenerate commands):
+### Writing rules
+
+- **Every page under `docs/` and the README read as finished at the commit, and stay short** (bullets, tables, near one-liners; each fact once): no issue or PR numbers, no commit hashes (release tags only), no development status. Every code fence names its language. The README never mentions agents or LLMs. History goes to `CHANGELOG.md` and the issues, contributor detail to `dev/`. Update the page when the behaviour it describes moves.
+- Option descriptions live in `_patch_options` in `apply_patch.cmake` and read as finished text too. A new option also needs its table in `GROUPS` in `bench/options_doc.py`.
+- `docs/cpp.md`'s `GIT_TAG` is the latest release (`docs_cpp_pin`).
+
+### Generated numbers and tables
+
+**Every number from runs is written by a committed script** from committed per-run rows (`bench/headline/`, `bench/hard25/`, `bench/ablation_fprlp/`) and checked by a ctest. Only setup facts and code constants are typed by hand. Regenerate, never edit by hand:
+
+| Content (its ctest) | Command |
+|---|---|
+| `docs/options.md` (`options_doc`) | `.venv/bin/python bench/options_doc.py --dump build/options_dump --doc docs/options.md --patch third_party/highs_patch/apply_patch.cmake --write` |
+| results tables, README and `docs/results.md` (`results_tables`) | `.venv/bin/python bench/analyze_results.py --check README.md docs/results.md --write` |
+| figure alt text, README and `docs/index.md` (`figure_numbers`) | `.venv/bin/python docs/figures/make_figure.py check --write README.md docs/index.md` |
+| numbers in `docs/method.md` (`method_numbers`) | `.venv/bin/python bench/method_numbers.py --write` |
+
+### What each page holds
 
 | Page | Holds |
 |---|---|
@@ -118,9 +137,11 @@ What each page holds (CLAUDE.md, Docs, has the writing rules and the regenerate 
 | `docs/method.md` | short math and `{pcode}` pseudocode per heuristic, and the feature table; its run numbers sit between `<!-- num:NAME -->` markers |
 | `docs/cpp.md` | the CMake use and the core's API |
 
+### Rendering, the gate and publishing
+
 The pseudocode is sphinxcontrib-pseudocode with MathJax 3 and pseudocode.js vendored in `docs/_static/`; `-W` misses a block that fails to typeset, so look at the page. `bench/ablation_fprlp/runs.csv`, behind the Method page's numbers, is written by `bench/analyze_ablation_c.py rows`.
 
-The gate keeps it warning-free: the ctest test `docs_build` (label `docs`) runs the same build, into the build directory's `docs/html`, when configure finds `doxygen` and the venv's Python has the `docs` group, and a push changing the README or a file under `docs/` runs the gate. Without either, configure warns and the test is not registered. On macOS `brew install doxygen` is enough; `uv sync` installs the `docs` group beside `dev`. A README link to a repository file that is not a page is an absolute GitHub URL, since the site has no copy of it; a relative one fails the build.
+The gate keeps it warning-free: the ctest test `docs_build` (label `docs`) runs the same build, into the build directory's `docs/html`, when configure finds `doxygen` and the venv's Python has the `docs` group, and a push changing the README or a file under `docs/` runs the gate. Without either, configure warns and the test is not registered, so on a host without doxygen the gate skips the site: build it by hand, on a host that has doxygen, before landing a docs change. On macOS `brew install doxygen` is enough; `uv sync` installs the `docs` group beside `dev`. A README link to a repository file that is not a page is an absolute GitHub URL, since the site has no copy of it; a relative one fails the build.
 
 The `docs` workflow (`.github/workflows/docs.yml`) builds and deploys the site to GitHub Pages; it runs on a push to `main` that changes what the site is built from (`docs/`, the README, the documented headers, `pyproject.toml` and `uv.lock`, or the workflow itself), on a release tag (`v` and a digit, `v[0-9]*`), or by hand (`gh workflow run docs.yml`). Pages is set to deploy from Actions, and the repository's `github-pages` environment allows `main` and tags matching `v*`: GitHub creates it allowing the default branch only, so without the tag rule a release-tag run builds and its deploy is refused. It only builds and deploys, runs no tests, and never runs on another branch or a pull request: the local gate stays the CI. A header added to `CPP_HEADERS` in `docs/conf.py` goes into the workflow's `paths` too. The sidebar and `llms.txt` name the version the site was built from, read from `git describe` over the release tags: the tag for a tag deploy, or `main (after v0.1.11, abc1234)` for a build from main.
 
@@ -128,6 +149,8 @@ The `docs` workflow (`.github/workflows/docs.yml`) builds and deploys the site t
 ## Python package
 
 `pip install .` (or the git URL, README *Use from Python*) builds the root `CMakeLists.txt` through scikit-build-core with `MIP_HEURISTICS_PYTHON=ON` and the tests and hook installation off (`[tool.scikit-build.cmake.define]` in `pyproject.toml`). The switch, in `cmake/FetchHiGHS.cmake`, sets upstream's `HIPO_PYTHON` so HiGHS adds `highspy/`, turns PIC on for our objects, and refuses `MIP_HEURISTICS_CUDA`; `cmake/Python.cmake` installs highspy's Python files, its stubs (with `highspy.` respelled `mip_heuristics.`) and `_core` into `mip_heuristics/`, under the one install component the wheel takes, and fails the configure if a HiGHS bump changes highspy's file list. `python/mip_heuristics/options.py` joins them through `wheel.packages`. The version is `git describe`'s, via setuptools-scm.
+
+To try it by hand, run `pip install .` in a venv of your own, then `python -c "import mip_heuristics.options as o; print(o.heuristic_options())"`.
 
 The ctest test `python_package` (label `python`) is the smoke test: `python/tests/run_package_smoke.py` makes a clean venv under the build directory, `pip install`s the source tree into it, which fetches, patches and builds HiGHS a second time, and runs `python/tests/test_python_package.py` there. It adds a HiGHS build to the gate, holding 4 of ctest's slots and capping its build at 4 jobs (`CMAKE_BUILD_PARALLEL_LEVEL`) so it does not starve the timing-sensitive tests beside it; `ctest -LE 'lint|python'` leaves it out of a fast loop. Configure skips it with a warning when the Python it would use has no `venv`/`ensurepip`. The wheel carries HiGHS's `LICENSE.txt` (as `HIGHS_LICENSE.txt`) and `THIRD_PARTY_NOTICES.md` beside this repository's licence, since `_core` contains HiGHS.
 
